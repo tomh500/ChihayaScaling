@@ -109,7 +109,7 @@ Json preset(Json s, int index) {
     struct Preset {
         int model, size, mode, target, latency, depth, sync, filter, strength;
     };
-    static constexpr Preset options[] = {{2, 2, 4, 144, 1, 2, 1, 1, 0},
+    static constexpr Preset options[] = {{2, 2, 0, 144, 1, 2, 1, 1, 0},
                                          {2, 3, 0, 120, 1, 3, 0, 0, 85},
                                          {1, 1, 1, 120, 2, 3, 0, 4, 60},
                                          {1, 1, 0, 60, 3, 3, 0, 3, 0}};

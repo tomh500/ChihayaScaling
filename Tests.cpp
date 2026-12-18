@@ -82,7 +82,9 @@ int testCore() {
         fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f)
         return 8;
     auto s = settings();
-    if (request(preset(s, 0))["pacer"] != true || request(preset(s, 1))["internal"] != 480 ||
+    auto competitive = request(preset(settings({{"Mode", 4}}), 0));
+    if (competitive["pacer"] != false || competitive["adaptive"] != false || competitive["factor"] != 2 ||
+        competitive["target"] != 144 || request(preset(s, 1))["internal"] != 480 ||
         request(preset(s, 2))["filter"] != 4 || request(preset(s, 3))["contrail"] != "on")
         return 9;
     if (request({{"SuperResolutionEnabled", false}})["filter"] != 1 || settings({{"Nearest", true}})["Filter"] != 2)

@@ -31,7 +31,7 @@
   ],
   "config": [
     {"id":"defaults","profile":{},"expected":{"model":"flyhighfg","fg":true,"target":120,"queue":3,"latency":1,"full":true,"filter":0,"show":true}},
-    {"id":"competitive","profile":{},"expected":{"model":"flyhighfg2s","pacer":true,"fast":true,"target":144,"internal":360,"responsive":true,"queue":2,"nosync":true,"filter":1},"preset":0},
+    {"id":"competitive","profile":{},"expected":{"model":"flyhighfg2s","pacer":false,"adaptive":false,"factor":2,"fast":true,"target":144,"internal":360,"responsive":true,"queue":2,"nosync":true,"filter":1},"preset":0},
     {"id":"balanced","profile":{},"expected":{"model":"flyhighfg2s","pacer":false,"fast":true,"target":120,"internal":480,"responsive":false,"queue":3,"filter":0,"strength":0.85},"preset":1},
     {"id":"casual","profile":{},"expected":{"model":"flyhighfg2","adaptive":true,"fast":false,"internal":2,"latency":2,"filter":4,"strength":0.6},"preset":2},
     {"id":"video","profile":{},"expected":{"model":"flyhighfg2","contrail":"on","pin":false,"internal":2,"target":60,"latency":3,"filter":3},"preset":3},

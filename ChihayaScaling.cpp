@@ -489,8 +489,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"Corner", corner.value()},
                     {"Color", color.value()}});
         Json order = Json::array();
-        for (auto& row : rows)
-            if (row.value() >= 0) order.push_back(row.value());
+        for (auto& row : rows) {
+            int value = row.value();
+            if (value >= 0 && std::find(order.begin(), order.end(), value) == order.end()) order.push_back(value);
+        }
         if (!next["Rows"].is_null() || order != Json::array({0, 1, 2, 3})) next["Rows"] = order;
         next["StaticHud"] = staticHud.checked();
         next["HudPin"] = pin.checked();
