@@ -3,7 +3,8 @@
 Texture2D<float4> first : register(t0);
 Texture2D<float4> second : register(t1);
 SamplerState bilinear : register(s0);
-StructuredBuffer<float> weights : register(t2);
+StructuredBuffer<float4> weights : register(t2);
+float scalarWeight(uint i) { return weights[i>>2][i&3]; }
 RWStructuredBuffer<float> mem : register(u0);
 StructuredBuffer<float> maps : register(t3);
 Texture2D<float> protection : register(t4);
@@ -74,7 +75,8 @@ void convolution(uint3 id : SV_DispatchThreadID) {
     if (x>=width || y>=height) return;
     int2 p=int2(x,y)*stride-1;
     float4 sum[4];
-    [unroll] for (int k=0;k<4;++k) sum[k]=weights[bias+min(c+k,count-1)];
+    [unroll] for (int outPlane=0;outPlane<4;++outPlane) sum[outPlane]=scalarWeight(bias+min(c+outPlane,count-1));
+    int start=kernel+id.z*channels*9;
     // Concatenations may include a zero-initialized hidden state. Skip its
     // exact zero terms while keeping the original weight and input strides.
     [loop] for (int ci=0;ci<channels-param;++ci) {
@@ -93,19 +95,20 @@ void convolution(uint3 id : SV_DispatchThreadID) {
                 b=float4(pixelAt(row,p.x+1),pixelAt(row,p.x+3),pixelAt(row,p.x+5),pixelAt(row,p.x+7));
                 d=float4(a.yzw,pixelAt(row,p.x+8));
             }
+            int tap=start+i*9+j*3;
+            float4 ka=weights[tap],kb=weights[tap+1],kd=weights[tap+2];
             [unroll] for (int k=0;k<4;++k) {
-                int start=kernel+(min(c+k,count-1)*channels+i)*9+j*3;
-                sum[k]+=a*weights[start];
-                sum[k]+=b*weights[start+1];
-                sum[k]+=d*weights[start+2];
+                sum[k]+=a*ka[k];
+                sum[k]+=b*kb[k];
+                sum[k]+=d*kd[k];
             }
         }
     }
-    [unroll] for (int k=0;k<4;++k) {
-        if (c+k>=count) break;
-        float4 v=sum[k];
-        if (slope>=0) v=v<0 ? v*weights[slope+c+k] : v;
-        int base=dst+((c+k)*height+y)*width+x;
+    [unroll] for (int plane=0;plane<4;++plane) {
+        if (c+plane>=count) break;
+        float4 v=sum[plane];
+        if (slope>=0) v=v<0 ? v*scalarWeight(slope+c+plane) : v;
+        int base=dst+((c+plane)*height+y)*width+x;
         [unroll] for (int l=0;l<4;++l) if (x+l<width) mem[base+l]=v[l];
     }
 }
@@ -135,7 +138,7 @@ void matchCells(uint3 group : SV_GroupID,uint tid : SV_GroupIndex) {
         float4 v=queries[row*17+j];
         norm+=dot(v,v);
     }
-    float gain=exp(weights[kernel])/max(sqrt(norm),1e-12);
+    float gain=exp(scalarWeight(kernel))/max(sqrt(norm),1e-12);
     [loop] for (uint tile=0;tile<n;tile+=32) {
         uint size=min(32u,n-tile);
         GroupMemoryBarrierWithGroupSync();
@@ -237,9 +240,9 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
         break;
     }
     case 12: {
-        v=weights[param+c];
+        v=scalarWeight(param+c);
         [unroll] for (int k=0;k<64;++k)
-            v+=weights[slope+c*64+k]*max(0,weights[kernel+k]*t+weights[bias+k]);
+            v+=scalarWeight(slope+c*64+k)*max(0,scalarWeight(kernel+k)*t+scalarWeight(bias+k));
         break;
     }
     case 13: v=mem[input0+j]*(1+mem[input1+c])+mem[input1+c+channels]; break;

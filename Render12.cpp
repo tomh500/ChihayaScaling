@@ -158,21 +158,21 @@ struct Render12::Data {
         return {views->GetGPUDescriptorHandleForHeapStart().ptr + stride * i};
     }
     // Structured views carry element bounds, including for optional HUD reads.
-    void structured(int i, const Resource& res, bool writable) {
-        UINT count = UINT(res->GetDesc().Width / 4);
+    void structured(int i, const Resource& res, bool writable, UINT elementBytes = 4) {
+        UINT count = UINT(res->GetDesc().Width / elementBytes);
         D3D12_CPU_DESCRIPTOR_HANDLE handle{views->GetCPUDescriptorHandleForHeapStart().ptr + stride * i};
         if (writable) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
             desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
             desc.Buffer.NumElements = count;
-            desc.Buffer.StructureByteStride = 4;
+            desc.Buffer.StructureByteStride = elementBytes;
             d->CreateUnorderedAccessView(res.get(), nullptr, &desc, handle);
         } else {
             D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
             desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
             desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
             desc.Buffer.NumElements = count;
-            desc.Buffer.StructureByteStride = 4;
+            desc.Buffer.StructureByteStride = elementBytes;
             d->CreateShaderResourceView(res.get(), &desc, handle);
         }
     }
@@ -421,7 +421,7 @@ void Render12::model(Network& net) {
     a.wait(a.serial);
     a.weights = std::move(weights);
     a.arena = std::move(arena);
-    a.structured(22, a.weights, false);
+    a.structured(22, a.weights, false, 16);
     a.structured(23, a.arena, false);
     a.structured(24, a.history, false);
     a.structured(25, a.arena, true);
