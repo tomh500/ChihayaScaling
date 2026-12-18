@@ -75,7 +75,10 @@ void convolution(uint3 id : SV_DispatchThreadID) {
     int2 p=int2(x,y)*stride-1;
     float4 sum[4];
     [unroll] for (int k=0;k<4;++k) sum[k]=weights[bias+min(c+k,count-1)];
-    [loop] for (int i=0;i<channels;++i) {
+    // Concatenations may include a zero-initialized hidden state. Skip its
+    // exact zero terms while keeping the original weight and input strides.
+    [loop] for (int ci=0;ci<channels-param;++ci) {
+        int i=ci<offset ? ci : ci+param;
         [unroll] for (int j=0;j<3;++j) {
             int sy0=p.y+j;
             if (sy0<0 || sy0>=ih) continue;
