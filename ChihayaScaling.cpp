@@ -52,6 +52,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ULONGLONG deadline = 0;
 
     RegionEdit editHud;
+    std::shared_ptr<CropEditor> editor;
     ui::Window win({PRODUCT_NAME, {1000, 680}, false});
     ui::Window options(ui::WindowOptions{"Options", {730, 460}, false, ui::GraphicsBackend::Auto, {}, true});
     embedOptions(win, options, {{248, 148}, {730, 460}});
@@ -149,6 +150,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::CheckBox fps(options, tr("showFps"));
     ui::Button game(win, tr("allSettings")), appPage(win, tr("appPage")), stats(options, tr("monitor"));
     ui::Button advanced(options, tr("advancedFrames"));
+    ui::Button cropStart(options, tr("cropStart")), cropClear(options, tr("cropClear"));
+    style(cropStart, true);
+    style(cropClear);
     advanced.position(18, 618).size(308, 36);
     ui::Button hud(options, tr("editHud")), reference(win, tr("reference")), undo(win, tr("undo")),
         clear(win, tr("clearRegions")), revert(win, tr("revertRegions"));
@@ -261,7 +265,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto item : advancedItems) item->visible(expanded);
         style(advanced,expanded);
         outputTop = expanded ? 1294 : 686;
-        const int y = outputTop;
+        int y = outputTop;
         full.position(18,y+78).size(308,32);
         screen.position(18,y+142).size(308,32);
         ratio.position(18,y+206).size(308,32);
@@ -270,6 +274,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         clip.position(376,y+54).size(308,28);
         cursor.position(376,y+112).size(308,32);
         pointerScale.position(376,y+176).size(308,32);
+        cropStart.position(452,y+423).size(124,32);
+        cropClear.position(586,y+423).size(98,32);
+        y += 116;
         api.position(18,y+454).size(308,32);
         hdr.position(18,y+504).size(308,30);
         sync.position(18,y+570).size(308,32);
@@ -286,17 +293,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fov.position(376,y+884).size(308,32);
         for (int i=0;i<3;++i) {
             keys[i].position(18,y+1008+i*42).size(150,30);
-            shortcuts[i].position(182,y+1008+i*42).size(210,30);
+            shortcuts[i].position(180,y+1008+i*42).size(146,30);
         }
-        osd.position(18,y+1238).size(158,32);
-        corner.position(188,y+1238).size(158,32);
-        color.position(358,y+1238).size(158,32);
-        fontSize.position(528,y+1238).size(156,32);
-        alpha.position(18,y+1304).size(308,30);
-        csv.position(376,y+1304).size(308,30);
-        for (int i=0;i<4;++i) rows[i].position(18+i*170,y+1370).size(156,32);
-        stats.position(18,y+1418).size(308,32);
-        ui::column(options,{ui::fixed(extent,y+1472)},{0,0});
+        osd.position(376,y+1028).size(149,32);
+        corner.position(535,y+1028).size(149,32);
+        color.position(376,y+1092).size(149,32);
+        fontSize.position(535,y+1092).size(149,32);
+        alpha.position(376,y+1158).size(308,30);
+        csv.position(376,y+1196).size(308,30);
+        for (int i=0;i<4;++i) rows[i].position(376+i%2*159,y+1260+i/2*42).size(149,32);
+        stats.position(376,y+1348).size(308,32);
+        ui::column(options,{ui::fixed(extent,y+1408)},{0,0});
         options.redraw();
     };
     advanced.on_click([&]{expanded=!expanded;layout();});
@@ -314,7 +321,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     auto redrawChart = [&] { win.redraw({{234, 218}, {694, 184}}); };
     series.on_change(redrawChart);
-    alpha.on_change([&] { options.redraw({{18,outputTop+1278-options.scroll_offset()},{308,26}}); });
+    alpha.on_change([&] { options.redraw({{376,outputTop+1248-options.scroll_offset()},{308,26}}); });
     exportFile.on_click([&] {
         try {
             auto path = logPath("history");
@@ -433,6 +440,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (profiles) profiles->enabled(edit);
         if (target) target->enabled(edit && !targets.empty());
         bool chosen = target && target->value() > 0;
+        cropStart.enabled(edit && chosen);
+        cropClear.enabled(edit && !cfg["Crop"].is_null());
         add.enabled(edit && chosen);
         bool custom = profiles && profiles->value() > 0;
         profileName.enabled(edit);
@@ -938,6 +947,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         update();
         options.redraw({{376,444-options.scroll_offset()},{308,40}});
     });
+    auto cropChanged = [&] {
+        update();
+        options.redraw();
+    };
+    cropClear.on_click([&] {
+        cfg["Crop"] = nullptr;
+        cropChanged();
+    });
+    cropStart.on_click([&] {
+        if (running || editor || !target || target->value() <= 0) return;
+        try {
+            editor = openCrop(host, targets.at(target->value() - 1), api.value() == 1, cfg["Crop"]);
+            win.enabled(false);
+            showInfo(tr("cropWait"));
+        } catch (...) {
+            showInfo(tr("cropError"));
+        }
+    });
     auto launch = [&] {
         auto r = request(cfg);
         auto& item = targets.at(target->value() - 1);
@@ -1050,7 +1077,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         };
         label(0,5,tr("quick"),703,20,true);
         label(0,128,tr("presetHint"),703,12);
-        const int y=outputTop;
+        int y=outputTop;
         card(1,162,343,y-176,"generation");
         card(358,162,344,y-176,"scaling");
         label(18,247,tr("frameModel"));
@@ -1078,6 +1105,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         label(18,y+287,tr("countdown"));
         label(376,y+87,tr("pointer"));
         label(376,y+151,tr("cursorScale"));
+        card(1,y+376,701,102,"crop");
+        label(18,y+426,cropSummary(cfg["Crop"]),424);
+        y+=116;
         card(1,y+376,343,375,"render");
         card(358,y+376,344,375,"gpuCursor");
         label(18,y+429,tr("api"));
@@ -1091,14 +1121,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         card(1,y+765,701,171,"camera");
         label(18,y+859,tr("warpStrength"));
         label(376,y+859,tr("fov"));
-        card(1,y+950,701,194,"keys");
-        card(1,y+1158,701,310,"monitor");
-        label(18,y+1213,tr("osd"),158);
-        label(188,y+1213,tr("corner"),158);
-        label(358,y+1213,tr("color"),158);
-        label(528,y+1213,tr("font"),156);
-        label(18,y+1278,tr("opacity")+"  "+std::to_string(alpha.value()));
-        label(18,y+1345,tr("osdRows"),656);
+        card(1,y+950,343,194,"keys");
+        card(358,y+950,344,450,"monitor");
+        label(376,y+1003,tr("osd"),149);
+        label(535,y+1003,tr("corner"),149);
+        label(376,y+1067,tr("color"),149);
+        label(535,y+1067,tr("font"),149);
+        label(376,y+1132,tr("opacity")+"  "+std::to_string(alpha.value()));
+        label(376,y+1235,tr("osdRows"));
     });
     win.on_paint([&](ui::Canvas& c) {
         auto text = [&](int x, int y, int width, std::string label, float size = 14, bool bold = false,
@@ -1190,7 +1220,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     uint64_t auxiliaryTimer = 0;
     if (!smoke)
         auxiliaryTimer = ui::start_timer(3000, [&] {
-            if (!win.valid() || picking || running || files.size() < 2) return;
+            if (!win.valid() || picking || editor || running || files.size() < 2) return;
             std::set<DWORD> active;
             Json list;
             int selected = profiles->value();
@@ -1239,6 +1269,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
     auto timer = ui::start_timer(100, [&, sample = 0]() mutable {
         if (!win.valid() || picking) return;
+        if (editor) {
+            hotkeys.pending = 0;
+            std::string error;
+            if (pollCrop(editor, cfg["Crop"], error)) {
+                win.enabled(true);
+                cropChanged();
+                auto message = tr("ready");
+                message.replace(message.find("{0}"), 3, std::to_string(targets.size()));
+                showInfo(error.empty() ? message : error);
+            }
+            return;
+        }
         if (++sample == 3) {
             sample = 0;
             saveDefault(false);

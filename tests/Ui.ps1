@@ -33,13 +33,20 @@ public static class ChihayaControls {
             if(owner==pid) { PostMessageW(h,16,0,0); return; }
         }
     }
-    static IntPtr window;
+    static IntPtr window,parent,options;
     static double scale;
     public static void Attach(IntPtr h) {
-        window=h;
+        parent=window=h;
         GetClientRect(h,out var bounds);
-        scale=bounds.r/960.0;
+        scale=bounds.r/1000.0;
         if(scale<=0) throw new Exception("Missing UI window");
+        options=at(280,190);
+    }
+    public static void MainPanel(){window=parent;}
+    public static void Options(int lines) {
+        window=options;
+        SendMessageW(window,277,6,0);
+        for(int i=0;i<lines;i++) SendMessageW(window,277,1,0);
     }
     static int px(int x) => (int)Math.Round(x*scale);
     static IntPtr at(int x,int y) {
@@ -76,15 +83,13 @@ public static class ChihayaControls {
         GetCursorPos(out var pt);
         try {
             GetClientRect(window,out var b);
-            var end=new Point{x=b.r/2,y=(int)Math.Round(351*b.r/960.0)};
+            var end=new Point{x=px(480),y=px(351)};
             ClientToScreen(window,ref end);
             SetCursorPos(end.x,end.y);
             // The actual canvas reads the cursor on its next paint.
-            SendMessageW(window,513,1,(int)Math.Round(360*b.r/960.0) |
-                ((int)Math.Round(270*b.r/960.0)<<16));
+            SendMessageW(window,513,1,px(360) | (px(270)<<16));
             RedrawWindow(window,IntPtr.Zero,IntPtr.Zero,0x101);
-            SendMessageW(window,514,0,(int)Math.Round(480*b.r/960.0) |
-                ((int)Math.Round(351*b.r/960.0)<<16));
+            SendMessageW(window,514,0,px(480) | (px(351)<<16));
         } finally {
             SetCursorPos(pt.x,pt.y);
             SetThreadDpiAwarenessContext(old);
@@ -160,43 +165,61 @@ try {
     $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "startup"
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
-    [ChihayaControls]::Select(650,472,2)
+    [ChihayaControls]::Select(889,70,1)
+    [ChihayaControls]::Options(31)
+    [ChihayaControls]::Select(100,162,2)
     $null=Wait-UiEvent {param($s) $s.saved.Ratio -eq 2} "unbound autosave"
-    [ChihayaControls]::Select(650,472,3)
+    [ChihayaControls]::Select(100,162,3)
     Stop-TestUi
     $process=Start-TestUi
     $initial=Wait-UiEvent {param($s) $s.state -eq "idle"} "restart"
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
+    $evidence.language=(Get-Content -Raw "$root/settings.yml") -match 'en-US' -and [ChihayaControls]::Index(889,70) -eq 1
+    [ChihayaControls]::Options(31)
     $evidence.defaultYaml=(Test-Path "$root/Profiles/default.yml") -and !$initial.saved.Executable -and
-        $initial.saved.Ratio -eq 3 -and [ChihayaControls]::Index(650,472) -eq 3
-    $disabled=![ChihayaControls]::Enabled(860,580)
-    [ChihayaControls]::Select(340,30,1)
-    $selected=[ChihayaControls]::Enabled(860,580)
-    [ChihayaControls]::Click(460,125) # Balanced
-    [ChihayaControls]::Select(450,470,0) # preview
-    [ChihayaControls]::Click(800,77)
-    [ChihayaControls]::Select(350,489,@("dx12","dx11-enhanced","dx11").IndexOf($Renderer))
-    [ChihayaControls]::Select(330,224,3)
-    [ChihayaControls]::Select(340,310,2)
-    $route=![ChihayaControls]::Enabled(660,225) -and ![ChihayaControls]::Enabled(660,310)
-    [ChihayaControls]::Select(340,310,0)
-    $route=$route -and ([ChihayaControls]::Enabled(660,225) -eq ($Renderer -ne "dx11")) -and
-        [ChihayaControls]::Enabled(660,310)
-    [ChihayaControls]::Click(900,76)
+        $initial.saved.Ratio -eq 3 -and [ChihayaControls]::Index(100,162) -eq 3
+    [ChihayaControls]::MainPanel()
+    $disabled=![ChihayaControls]::Enabled(880,640)
+    [ChihayaControls]::Select(340,70,1)
+    $selected=[ChihayaControls]::Enabled(880,640)
+    [ChihayaControls]::Options(0)
+    [ChihayaControls]::Click(260,80) # Balanced
+    [ChihayaControls]::Options(31)
+    [ChihayaControls]::Select(110,34,0) # preview
+    [ChihayaControls]::MainPanel()
+    [ChihayaControls]::Click(440,120)
+    [ChihayaControls]::Select(360,246,@("dx12","dx11-enhanced","dx11").IndexOf($Renderer))
+    [ChihayaControls]::Click(310,120)
+    [ChihayaControls]::Options(50)
+    [ChihayaControls]::Select(430,70,3)
+    [ChihayaControls]::Select(430,134,2)
+    $route=![ChihayaControls]::Enabled(430,198) -and ![ChihayaControls]::Enabled(430,262)
+    [ChihayaControls]::Select(430,134,0)
+    $route=$route -and ([ChihayaControls]::Enabled(430,198) -eq ($Renderer -ne "dx11")) -and
+        [ChihayaControls]::Enabled(430,262)
+    [ChihayaControls]::Options(15)
+    [ChihayaControls]::Click(100,270)
+    [ChihayaControls]::Options(42)
+    [ChihayaControls]::Click(100,198)
+    [ChihayaControls]::MainPanel()
     [ChihayaControls]::Region()
-    [ChihayaControls]::Click(540,77)
-    [ChihayaControls]::Select(650,472,1)
+    [ChihayaControls]::Click(310,120)
+    [ChihayaControls]::Options(15)
+    [ChihayaControls]::Click(100,270)
+    [ChihayaControls]::Options(70)
+    [ChihayaControls]::Select(430,164,1)
     $free=[ChihayaControls]::Available(134) -and [ChihayaControls]::Available(135)
     if ($free) {
-        [ChihayaControls]::Text(810,278,"F23")
-        [ChihayaControls]::Text(810,325,"F24")
-        [ChihayaControls]::Click(624,278)
-        [ChihayaControls]::Click(624,325)
+        [ChihayaControls]::Text(215,185,"F23")
+        [ChihayaControls]::Text(215,227,"F24")
+        [ChihayaControls]::Click(85,185)
+        [ChihayaControls]::Click(85,227)
     }
-    [ChihayaControls]::Click(84,140)
+    [ChihayaControls]::MainPanel()
+    [ChihayaControls]::Click(84,170)
     $saved=(Wait-UiEvent {param($s) $s.saved.Executable} "saved game YAML").saved
-    [ChihayaControls]::Click(860,580)
+    [ChihayaControls]::Click(880,640)
     $launch=Wait-UiEvent {param($s) $s.request} "start"
     $r=$launch.request
     $evidence.launch=$launch
@@ -209,9 +232,9 @@ try {
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
     $result['hud-region-to-engine']=$live.regions -eq 1 -and $r.regions.Count -eq 1 -and
         ($r.regions[0] -join ',') -eq '2500,2000,5000,5000'
-    [ChihayaControls]::Click(748,580)
+    [ChihayaControls]::Click(760,640)
     $paused=Wait-UiEvent {param($s) $s.state -eq "paused" -and $s.manual} "pause"
-    [ChihayaControls]::Click(748,580)
+    [ChihayaControls]::Click(760,640)
     $resumed=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.frames -gt $paused.frames} "resume"
     $result['pause-resume']=$resumed.frames -gt $paused.frames
     $evidence.pauseFrames=@($paused.frames,$resumed.frames)
@@ -228,11 +251,11 @@ try {
         $null=Wait-UiEvent {param($s) !$s.hidden} "show OSD"
         $result['osd-toggle']=$registered -and $r.osd -eq 1 -and !$live.hidden
     }
-    [ChihayaControls]::Click(860,580)
+    [ChihayaControls]::Click(880,640)
     $null=Wait-UiEvent {param($s) $s.state -eq "idle" -and !$s.active} "stop"
-    $result['start-stop']=$live.active -and $live.generated -gt 0 -and [ChihayaControls]::Enabled(860,580)
-    [ChihayaControls]::Click(62,175)
-    [ChihayaControls]::Click(84,469)
+    $result['start-stop']=$live.active -and $live.generated -gt 0 -and [ChihayaControls]::Enabled(880,640)
+    [ChihayaControls]::Click(62,212)
+    [ChihayaControls]::Click(85,537)
     $bound=(Wait-UiEvent {param($s) $s.saved.AutoStart} "saved binding").saved
     Stop-TestUi
     $process=Start-TestUi
