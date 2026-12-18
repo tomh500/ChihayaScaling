@@ -10,5 +10,4 @@ if [[ ! -f "$nina/CMakeLists.txt" ]]; then
 fi
 cmake -S "$root" -B "$build" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_CXX_COMPILER="$(command -v g++)" -DNINA_SOURCE="$(realpath "$nina")"
-cmake --build "$build" --target portable --parallel "${JOBS:-$(nproc)}"
-(cd "$build" && cpack -G DEB)
+cmake --build "$build" --target portable deb --parallel "${JOBS:-$(nproc)}"

@@ -34,6 +34,10 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 ## 构建与模型
 
+Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。Linux 使用 [BuildForLinux.sh](BuildForLinux.sh)，详见 [Linux.md](Linux.md)。
+
+Windows Vulkan 路径用 GDI 读取客户区，GPU 插帧、缩放和呈现均使用 Vulkan。部分硬件加速游戏可能无法捕获。此路径尚未接入 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时，比较时应考虑捕获方式不同。
+
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
 - 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows` 和 `nlohmann-json:x64-windows` 3.12.0。使用 [NinaUI 公开主线](https://github.com/tomh500/NinaUI/commit/f8471f7b09d42b99082d75c28c84b8fba833a1bf) 含 `Window::redraw(Rect)` 和窗口双缓冲的版本。早期 1.0.0 发行包缺少该接口，开发端口的版本号仍为 1.0.0，需核对源码提交。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。

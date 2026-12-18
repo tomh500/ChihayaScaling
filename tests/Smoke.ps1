@@ -16,7 +16,7 @@ if($ReferenceEngine){
 
 # A synthetic, animated window owned by this test. Never select a user's window.
 Add-Type -AssemblyName System.Windows.Forms
-if ($CursorWarp -or (!$NoCursor -and !$Desktop -and !$Images -and !$Scenes -and !$Motion)) {
+if ($Renderer -eq 'vulkan' -or $CursorWarp -or (!$NoCursor -and !$Desktop -and !$Images -and !$Scenes -and !$Motion)) {
     if (!('CursorTarget' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -122,10 +122,10 @@ function Invoke-EngineRequest($request) {
     if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
         if ($reply.result.plus_optimizations -ne $PlusOptimizations.IsPresent) {throw "Unexpected Plus mode"}
         if ($reply.result.filter -eq 3) {
-            $shader=if ($PlusOptimizations) {'lanczosPlus'} else {'lanczos'}
+            $shader=if ($PlusOptimizations -or $Renderer -eq 'vulkan') {'lanczosPlus'} else {'lanczos'}
             if ($reply.result.scale_shader -cne $shader) {throw 'Unexpected Lanczos shader'}
         }
-        $compute=if ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
+        $compute=if ($Renderer -eq 'vulkan') {'Vulkan'} elseif ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
         $present=if ($Renderer -eq 'vulkan') {'Vulkan'} elseif ($Renderer -eq 'dx11') {'D3D11'} else {'D3D12'}
         if ($reply.result.compute_api -ne $compute -or $reply.result.present_api -ne $present) {throw "Unexpected API path"}
     }

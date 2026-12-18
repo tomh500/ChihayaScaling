@@ -5,6 +5,7 @@ param(
     [string]$Candidate="",
     [switch]$PlusOptimizations,
     [switch]$ComparePlus,
+    [switch]$IncludeVulkan,
     [string]$BasedCandidate="",
     [guid]$RoundId=[guid]::NewGuid()
 )
@@ -85,7 +86,7 @@ function Measure-Preview($exe,$name,$variant) {
                     if (($timer.Elapsed.TotalSeconds-$ready) -ge 3 -and $s.frames -ne $prev) {
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $s.generation.width -ne 1280 -or
                             $s.generation.height -ne 720 -or $s.generation.model -ne 'flyhighfg2s' -or
-                            $s.generation.blend -ne 'soft' -or $s.capture_api -ne 'WGC' -or
+                            $s.generation.blend -ne 'soft' -or $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
                             ($name -ne 'FluxScale' -and $s.renderer -ne $name) -or
                             ($variant -in 'base','plus' -and $s.plus_optimizations -ne ($variant -eq 'plus'))) {
@@ -124,6 +125,13 @@ function Measure-Preview($exe,$name,$variant) {
         $engine.Dispose()
     }
 }
+if (!('BenchmarkDpi' -as [type])) {
+    Add-Type 'public static class BenchmarkDpi {
+        [System.Runtime.InteropServices.DllImport("user32")]
+        public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr value);
+    }'
+}
+$oldDpi=[BenchmarkDpi]::SetThreadDpiAwarenessContext(-4)
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling 720p test"
 $form.StartPosition="CenterScreen"
@@ -142,10 +150,13 @@ try {
     $baseline=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
     if ($baseline.sha256 -ne $spec.referenceSha256) {throw 'Reference changed during measurement'}
     $rows=@($baseline)
-    foreach ($name in 'dx12','dx11-enhanced','dx11') {
+    $backends=@('dx12','dx11-enhanced','dx11')
+    if ($IncludeVulkan) {$backends+='vulkan'}
+    foreach ($name in $backends) {
         foreach ($variant in $runs.Keys) {
             $path=$runs[$variant]
             $row=Measure-Preview $path $name $variant
+            if ($name -eq 'vulkan' -and ($row.presentApi -ne 'Vulkan' -or $row.computeApi -ne 'Vulkan')) {throw 'Expected native Vulkan'}
             if ($baseline.gpu -ne $row.gpu -or $hashes[$path] -ne $row.sha256) {throw 'Adapter or executable changed'}
             $rows+=$row
         }
@@ -167,7 +178,7 @@ try {
                 $required=[Math]::Max(108.0,1.01*($base | Where-Object name -eq 'dx11-enhanced').percent)
             }
             if ($ComparePlus -and $row.name -eq 'dx12') {
-                $required=1.12*($base | Measure-Object percent -Maximum).Maximum
+                $required=1.12*($base | Where-Object name -ne 'vulkan' | Measure-Object percent -Maximum).Maximum
             }
         }
         $row | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $required
@@ -178,5 +189,6 @@ try {
     $rows | Select-Object variant,name,frames,generated,outputFps,medianGpuMs,percent,requiredPercent,performancePass | Format-Table
 } finally {
     $form.Dispose()
+    if ($oldDpi) {$null=[BenchmarkDpi]::SetThreadDpiAwarenessContext($oldDpi)}
     foreach ($bmp in $pictures) {$bmp.Dispose()}
 }

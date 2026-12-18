@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ChihayaScaling VERSION 0.0.0 LANGUAGES CXX)
+project(ChihayaScaling VERSION 0.1.0 LANGUAGES CXX)
 set(NINA_SOURCE "" CACHE PATH "Local NinaUI source tree")
 if(NINA_SOURCE)
   add_subdirectory("${NINA_SOURCE}" nina EXCLUDE_FROM_ALL)
@@ -10,6 +10,33 @@ find_package(X11 REQUIRED COMPONENTS Xcomposite Xext)
 find_package(Threads REQUIRED)
 find_package(Vulkan REQUIRED)
 add_executable(ChihayaScaling LinuxMain.cpp VulkanOutput.cpp)
+find_program(CHI_GLSLANG NAMES glslangValidator glslang)
+set(filters_default OFF)
+if(CHI_GLSLANG)
+  set(filters_default ON)
+endif()
+option(CHI_FILTERS "Compile Vulkan spatial filters" ${filters_default})
+if(CHI_FILTERS)
+  if(NOT CHI_GLSLANG)
+    message(FATAL_ERROR "Install glslang-tools or configure -DCHI_FILTERS=OFF")
+  endif()
+  foreach(entry screen enhance lanczosPlus bicubic easu rcas nis)
+    set(stage -S frag --shift-sampler-binding 1 --shift-UBO-binding 2)
+    if(entry STREQUAL screen)
+      set(stage -S vert --invert-y)
+    endif()
+    set(header "${CMAKE_CURRENT_BINARY_DIR}/${entry}.spv.h")
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${CHI_GLSLANG}" -D -V ${stage} -e ${entry} --vn shader_${entry}
+              "${CMAKE_CURRENT_SOURCE_DIR}/Scaling.hlsl" -o "${header}"
+      DEPENDS Scaling.hlsl VERBATIM)
+    target_sources(ChihayaScaling PRIVATE "${header}")
+  endforeach()
+  target_include_directories(ChihayaScaling PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(ChihayaScaling PRIVATE CHI_FILTERS)
+else()
+  message(STATUS "Vulkan blit only (install glslang-tools for spatial filters)")
+endif()
 target_compile_features(ChihayaScaling PRIVATE cxx_std_20)
 target_link_libraries(ChihayaScaling PRIVATE NinaUI::NinaUI X11::X11 X11::Xcomposite X11::Xext Threads::Threads Vulkan::Vulkan)
 configure_file(linux/strings.tsv strings.tsv COPYONLY)
@@ -22,13 +49,11 @@ set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_NAME chihayascaling)
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_GENERATOR DEB)
+set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_SOURCE_DIR}/linux/CheckPermissions.cmake")
 include(CPack)
-add_custom_target(portable
-  COMMAND ${CMAKE_COMMAND} -E make_directory portable
-  COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:ChihayaScaling> strings.tsv
-    "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.txt" "${CMAKE_CURRENT_SOURCE_DIR}/ChihayaScaling-LICENSE.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE" portable
-  COMMAND ${CMAKE_COMMAND} -E copy "${NINA_SOURCE}/LICENSE" portable/NinaUI-LICENSE
-  COMMAND ${CMAKE_COMMAND} -E chdir portable ${CMAKE_COMMAND} -E tar czf
-    ../ChihayaScaling-linux-x86_64.tar.gz ChihayaScaling strings.tsv NOTICE.txt ChihayaScaling-LICENSE.txt LICENSE NinaUI-LICENSE
-  DEPENDS ChihayaScaling)
+foreach(kind portable deb)
+  add_custom_target(${kind}
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/linux/package.sh" ${kind}
+      "$<TARGET_FILE:ChihayaScaling>" "${CMAKE_CURRENT_SOURCE_DIR}" "${NINA_SOURCE}"
+    DEPENDS ChihayaScaling VERBATIM)
+endforeach()

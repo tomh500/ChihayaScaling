@@ -1,7 +1,13 @@
 // 与 Generation.h 的 Args 和原版卷积共享常量布局、四通道权重和张量存储区。
 StructuredBuffer<float4> weights : register(t2);
 float scalarWeight(uint i) { return weights[i>>2][i&3]; }
+#ifdef CHI_SPIRV
+[[vk::binding(7)]]
+#endif
 RWStructuredBuffer<float> mem : register(u0);
+#ifdef CHI_SPIRV
+[[vk::push_constant]]
+#endif
 cbuffer Step : register(b0) {
     int op, dst, width, height;
     int input0, input1, iw, ih;

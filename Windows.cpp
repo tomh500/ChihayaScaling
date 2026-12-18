@@ -9,6 +9,7 @@
 #include <dxgi1_2.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <winrt/base.h>
 #include <format>
 #include <set>
 #include <commctrl.h>
@@ -47,6 +48,88 @@ fs::path program(DWORD pid) {
 // NinaUI 1.0 has no window icon, global hotkey or pointer-up API.
 // Keep the borrowed native handle local to the Windows adapter.
 static HWND handle(ui::Window& win) { return static_cast<HWND>(ui::native::handle(win)); }
+
+// NinaUI has no notification-area API or cancellable close event.
+static constexpr wchar_t instanceKey[]=L"ChihayaScaling.Main.72eb8469";
+static constexpr UINT trayEvent=WM_APP+431, wakeEvent=WM_APP+432;
+static const UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
+bool firstInstance() {
+    auto raw=CreateMutexW(nullptr,FALSE,L"Local\\ChihayaScaling.Main.72eb8469");
+    auto error=GetLastError();
+    static winrt::handle mutex(raw);
+    if (!mutex) throw std::runtime_error("CreateMutex");
+    if (error!=ERROR_ALREADY_EXISTS) return true;
+    HWND main{};
+    for (int i=0;i<60 && !main;++i) {
+        EnumWindows([](HWND h,LPARAM out)->BOOL {
+            if (!GetPropW(h,instanceKey)) return TRUE;
+            *reinterpret_cast<HWND*>(out)=h;
+            return FALSE;
+        },LPARAM(&main));
+        if (!main) Sleep(50);
+    }
+    if (main) {
+        DWORD pid{};
+        GetWindowThreadProcessId(main,&pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(main,wakeEvent,0,0);
+    }
+    return false;
+}
+static bool notify(HWND owner,DWORD action) {
+    NOTIFYICONDATAW icon{sizeof icon};
+    icon.hWnd=owner;
+    icon.uID=1;
+    icon.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;
+    icon.hIcon=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_CHIHAYASCALING));
+    icon.uCallbackMessage=trayEvent;
+    wcscpy_s(icon.szTip,L"ChihayaScaling");
+    return Shell_NotifyIconW(action,&icon)!=FALSE;
+}
+bool Tray::hide() {
+    if (!notify(owner,NIM_ADD)) return false;
+    ShowWindow(owner,SW_HIDE);
+    return true;
+}
+void Tray::restore() {
+    notify(owner,NIM_DELETE);
+    ShowWindow(owner,IsIconic(owner) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(GetLastActivePopup(owner));
+}
+static LRESULT CALLBACK trayProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& tray=*reinterpret_cast<Tray*>(data);
+    if (msg==WM_CLOSE) {tray.close(); return 0;}
+    if (msg==wakeEvent) {tray.restore(); return 0;}
+    if (msg==taskbarCreated && !IsWindowVisible(h) && !notify(h,NIM_ADD)) tray.restore();
+    if (msg!=trayEvent) return DefSubclassProc(h,msg,wp,lp);
+    if (lp==WM_LBUTTONDBLCLK) tray.restore();
+    if (lp==WM_RBUTTONUP) {
+        POINT p{};
+        GetCursorPos(&p);
+        auto menu=CreatePopupMenu();
+        AppendMenuW(menu,MF_STRING,1,wide(tr("restoreWindow")).c_str());
+        AppendMenuW(menu,MF_STRING,2,wide(tr("exitApp")).c_str());
+        SetMenuDefaultItem(menu,1,FALSE);
+        SetForegroundWindow(h);
+        auto choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,h,nullptr);
+        DestroyMenu(menu);
+        PostMessageW(h,WM_NULL,0,0);
+        if (choice==1) tray.restore();
+        if (choice==2) tray.quit();
+    }
+    return 0;
+}
+void Tray::attach(ui::Window& win) {
+    owner=handle(win);
+    if (!SetWindowSubclass(owner,trayProc,87,DWORD_PTR(this)) || !SetPropW(owner,instanceKey,HANDLE(1)))
+        throw std::runtime_error("Tray");
+}
+Tray::~Tray() {
+    if (!owner) return;
+    RemovePropW(owner,instanceKey);
+    RemoveWindowSubclass(owner,trayProc,87);
+    notify(owner,NIM_DELETE);
+}
 static LOGFONTW messageFont(UINT dpi) {
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0,dpi) ||
@@ -480,6 +563,9 @@ static LRESULT CALLBACK regionProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PT
     if (msg == WM_LBUTTONDOWN && edit.dragging) SetCapture(h);
     return result;
 }
+void styleToggleParent(ui::Window& win,bool& dark) {
+    SetWindowSubclass(handle(win),formProc,2,DWORD_PTR(&dark));
+}
 void embedForm(ui::Window& parent, ui::Window& form, bool& dark, RegionEdit& edit) {
     auto child = handle(form);
     auto px = [dpi = GetDpiForWindow(handle(parent))](int n) { return MulDiv(n, dpi, 96); };
@@ -514,19 +600,28 @@ bool openLicense(ui::Window& win) {
     return INT_PTR(ShellExecuteW(handle(win),L"open",(fs::path(system)/L"notepad.exe").c_str(),
                                 (L"\""+file.wstring()+L"\"").c_str(),nullptr,SW_SHOWNORMAL))>32;
 }
-static LRESULT CALLBACK badgeProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR app) {
+std::string comparisonPath() {
+    auto file=badgePath().parent_path()/L"comparison.png";
+    std::error_code ec;
+    return fs::is_regular_file(file,ec) ? utf8(file.wstring()) : "";
+}
+void openFluxLink(ui::Window& win) {
+    ShellExecuteW(handle(win),L"open",wide(fluxLink).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+}
+static LRESULT CALLBACK badgeProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR action) {
     if (msg==WM_SETCURSOR) {
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
         return TRUE;
     }
     if (msg==WM_LBUTTONUP) {
-        ShellExecuteW(h,L"open",badgePath(app!=0).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        if (action) (*reinterpret_cast<std::function<void()>*>(action))();
+        else ShellExecuteW(h,L"open",badgePath(true).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return 0;
     }
     if (msg==WM_DESTROY) DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,0)));
     return DefSubclassProc(h,msg,wp,lp);
 }
-static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int size,bool dark) {
+static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int size,bool dark,std::function<void()>* action=nullptr) {
     using Microsoft::WRL::ComPtr;
     const int id=app ? 0x5c11 : 0x5c12;
     HWND parent=handle(win), h=GetDlgItem(parent,id);
@@ -580,7 +675,7 @@ static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int siz
             h=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_BITMAP|SS_NOTIFY,0,0,side,side,parent,
                               reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
             if (!h) {DeleteObject(image); return false;}
-            SetWindowSubclass(h,badgeProc,id,app);
+            SetWindowSubclass(h,badgeProc,id,DWORD_PTR(action));
         }
         SetWindowLongPtrW(h,GWLP_USERDATA,dark);
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,LPARAM(image))));
@@ -592,8 +687,8 @@ static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int siz
 void showAppIcon(ui::Window& win,bool visible,int x,int y,int size,bool dark) {
     aboutImage(win,visible,true,x,y,size,dark);
 }
-bool showBadge(ui::Window& win,bool visible,int layout,int offset,bool dark) {
-    return aboutImage(win,visible,false,layout ? 134 : 667,(layout ? 114 : 80)-offset,layout ? 104 : 152,dark);
+bool showBadge(ui::Window& win,bool visible,int layout,int offset,bool dark,std::function<void()>& action) {
+    return aboutImage(win,visible,false,layout ? 134 : 667,(layout ? 114 : 80)-offset,layout ? 104 : 152,dark,&action);
 }
 // DWM excludes the invisible resize border, matching WGC's physical pixel origin.
 std::optional<CropRect> detectClient(HWND hwnd, int w, int h) {

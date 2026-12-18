@@ -435,7 +435,144 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     return reply;
 }
 
+#ifdef CHI_VULKAN
+// Obtain CPU pixels without initializing WGC, DXGI duplication or a D3D device.
+// The capture DC is released before waiting on the Vulkan queue.
+static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,const Config& c) {
+    static const auto loader=LoadLibraryExW(L"vulkan-1.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!loader || c.hdr) throw std::runtime_error("engine.gpuInit");
+    RECT client{};
+    if (!GetClientRect(hwnd,&client) || !client.right || !client.bottom) throw std::runtime_error("engine.capture");
+    auto [x,y,w,h]=resolveCrop(c.crop,client.right,client.bottom);
+    struct CaptureDib {
+        HDC dc=CreateCompatibleDC(nullptr);
+        HBITMAP bitmap{};
+        ~CaptureDib() {DeleteDC(dc); DeleteObject(bitmap);}
+    } dib;
+    BITMAPINFO bi{};
+    bi.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+    void* pixels{};
+    dib.bitmap=CreateDIBSection(dib.dc,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if (!dib.bitmap || !SelectObject(dib.dc,dib.bitmap)) throw std::runtime_error("engine.captureInit");
+    auto monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);
+    POINT point{};
+    if (sscanf_s(c.screen.c_str(),"%ld,%ld",&point.x,&point.y)==2)
+        monitor=MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi{};
+    mi.cbSize=sizeof mi;
+    if (!GetMonitorInfoW(monitor,&mi)) throw std::runtime_error("engine.surface");
+    DEVMODEW dm{};
+    dm.dmSize=sizeof dm;
+    EnumDisplaySettingsW(mi.szDevice,ENUM_CURRENT_SETTINGS,&dm);
+    double hz=dm.dmDisplayFrequency>1 ? dm.dmDisplayFrequency : 60.;
+    double target=c.followRefresh ? hz : c.target;
+    auto surface=std::make_shared<Surface>();
+    surface->bounds=mi.rcMonitor;
+    surface->full=c.full;
+    surface->dxgi=false;
+    {
+        std::lock_guard lock(host.mutex);
+        host.surface=surface;
+    }
+    HWND output{};
+    while (!(output=surface->hwnd.load())) {
+        if (surface->closed || stop.stop_requested()) return;
+        if (surface->failed) throw std::runtime_error("engine.surface");
+        Sleep(1);
+    }
+    RECT out{};
+    GetClientRect(output,&out);
+    Network net;
+    auto scale=fitScale(float(out.right),float(out.bottom),float(w),float(h),c.ratio);
+    VulkanOutput vk(nullptr,uintptr_t(output),w,h,!c.nosync && !c.vrr,scale);
+    if (c.fg) {
+        net=loadNetwork(nullptr,w,h,c);
+        vk.model(net,c);
+    }
+    constexpr ScaleFilter filters[]={ScaleFilter::Enhance,ScaleFilter::Linear,ScaleFilter::Nearest,
+        ScaleFilter::LanczosPlus,ScaleFilter::Fsr,ScaleFilter::Nis,ScaleFilter::Bicubic};
+    auto filter=(!c.filter && !c.sharp) ? ScaleFilter::Linear : filters[c.filter];
+    std::vector<unsigned char> previous(size_t(w)*h*4);
+    auto timer=frameTimer();
+    bool have=false,paused=false;
+    int frames=0,generated=0,inputs=0,outputs=0;
+    double start=milliseconds(),last=start,period=1000./60,age=0;
+    while (!stop.stop_requested() && !surface->closed && alive(hwnd,pid)) {
+        if (host.pause || IsIconic(hwnd) || (c.full && GetForegroundWindow()!=hwnd)) {
+            if (!paused) {
+                surface->visible=false;
+                publish(host,{{"state","paused"},{"manual",host.pause.load()},{"frames",frames}});
+                paused=true;
+            }
+            Sleep(25);
+            continue;
+        }
+        if (paused) {
+            paused=have=net.previousPair=false;
+            start=milliseconds();
+            inputs=outputs=0;
+            age=0;
+            publish(host,{{"state","resuming"}});
+        }
+        RECT now{};
+        if (!GetClientRect(hwnd,&now) || !EqualRect(&client,&now)) throw std::runtime_error("engine.resize");
+        double begin=milliseconds();
+        auto source=GetDC(hwnd);
+        BOOL ok=source && BitBlt(dib.dc,0,0,w,h,source,x,y,SRCCOPY);
+        if (source) ReleaseDC(hwnd,source);
+        GdiFlush();
+        if (!ok) throw std::runtime_error("engine.capture");
+        if (have && !std::memcmp(previous.data(),pixels,previous.size())) {
+            waitMs(timer.get(),2);
+            continue;
+        }
+        age+=milliseconds()-begin;
+        if (have) period=std::clamp(.8*period+.2*(begin-last),4.,100.);
+        last=begin;
+        int factor=have && c.fg ? (c.adaptive ? std::clamp(int(std::round(target*period/1000)),1,4) : c.factor) : 1;
+        for (int phase=1;phase<factor;++phase) {
+            vk.interpolate(previous.data(),phase,factor);
+            vk.present(pixels,w*4,filter,c.strength);
+            ++generated;
+            ++outputs;
+            waitMs(timer.get(),begin+phase*period/factor-milliseconds());
+        }
+        vk.present(pixels,w*4,filter,c.strength);
+        surface->visible=!c.captureOnly;
+        net.previousPair=factor>1;
+        have=true;
+        std::memcpy(previous.data(),pixels,previous.size());
+        ++outputs;
+        ++frames;
+        ++inputs;
+        double elapsed=milliseconds()-start;
+        if (elapsed>=500 || frames<=2 || (inputs==1 && !c.fg)) {
+            double fps=elapsed>=500 ? 1000.*inputs/elapsed : 0.;
+            Json report={{"state","running"},{"renderer","vulkan"},{"requested_renderer",c.requestedRenderer},
+                {"compute_api","Vulkan"},{"present_api","Vulkan"},{"capture_api","GDI"},{"transfer_path","CPU"},
+                {"plus_optimizations",c.plusOptimizations},{"recovered",false},{"gpu",vk.deviceName()},
+                {"frames",frames},{"generated",generated},{"width",w},{"height",h},{"factor",factor},
+                {"output_width",out.right},{"output_height",out.bottom},{"output_scale",scale},{"filter",c.filter},
+                {"scale_shader",c.filter==3 ? "lanczosPlus" : c.scaleShader()},
+                {"gpu_pair_ms",vk.pairMs()},{"gpu_mid_ms",vk.midMs()},{"pair_ms",vk.pairMs()},{"mid_ms",vk.midMs()},
+                {"fps",fps},{"output_fps",fps*outputs/inputs},{"generated_fps",fps*(outputs-inputs)/inputs},
+                {"capture_ms",age/inputs},{"smart",false},{"monitor_hz",hz},{"target_fps",target}};
+            if (c.fg) report["generation"]={{"model",net.model},{"width",net.width},{"height",net.height},
+                {"blend",c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},{"k",net.passes}};
+            publish(host,std::move(report));
+            if (elapsed>=500) {
+                inputs=outputs=0;
+                age=0;
+                start=milliseconds();
+            }
+        }
+    }
+}
+#endif
 void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config& c) {
+#ifdef CHI_VULKAN
+    if (c.renderer=="vulkan") return renderVulkan(stop,host,hwnd,pid,c);
+#endif
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     com_ptr<IDXGIFactory2> factory;
     check(CreateDXGIFactory1(__uuidof(IDXGIFactory2), factory.put_void()));
@@ -578,23 +715,6 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     auto& a = cross ? remote : cap.src;
     bool native = c.renderer == "dx12";
     std::unique_ptr<Render12> output12;
-#ifdef CHI_VULKAN
-    std::unique_ptr<VulkanOutput> vk;
-    com_ptr<ID3D11Texture2D> readback;
-    if (c.renderer == "vulkan") {
-        static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!loader || c.hdr) throw std::runtime_error("engine.surface");
-        vk = std::make_unique<VulkanOutput>(nullptr, reinterpret_cast<uintptr_t>(outputWindow),
-                                             dst.w, dst.h, !c.nosync && !c.vrr);
-        dst = image(d.get(), dst.w, dst.h, true);
-        D3D11_TEXTURE2D_DESC staging{};
-        dst.texture->GetDesc(&staging);
-        staging.Usage = D3D11_USAGE_STAGING;
-        staging.BindFlags = staging.MiscFlags = 0;
-        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        check(d->CreateTexture2D(&staging, nullptr, readback.put()));
-    } else
-#endif
     if (c.renderer != "dx11") {
         output12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), outputWindow, desc, a.w, a.h, c);
         chain = output12->chain;
@@ -678,20 +798,6 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
         }
         double begin = milliseconds();
-#ifdef CHI_VULKAN
-        if (vk) {
-            ctx->CopyResource(readback.get(), dst.texture.get());
-            D3D11_MAPPED_SUBRESOURCE data{};
-            check(ctx->Map(readback.get(), 0, D3D11_MAP_READ, 0, &data));
-            try {
-                vk->present(data.pData, data.RowPitch, false);
-            } catch (...) {
-                ctx->Unmap(readback.get(), 0);
-                throw;
-            }
-            ctx->Unmap(readback.get(), 0);
-        } else
-#endif
         check(chain->Present(c.nosync || c.vrr ? 0 : 1, desc.Flags ? DXGI_PRESENT_ALLOW_TEARING : 0), "engine.surface");
         double current = milliseconds();
         surface = std::max(surface, current - begin);
@@ -950,7 +1056,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                            {"requested_renderer", c.requestedRenderer},
                            {"plus_optimizations", c.plusOptimizations},
                            {"compute_api", native ? "D3D12" : "D3D11"},
-                           {"present_api", c.renderer == "vulkan" ? "Vulkan" : output12 ? "D3D12" : "D3D11"},
+                           {"present_api", output12 ? "D3D12" : "D3D11"},
                            {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
                            {"p95_ms", captureAge[(95 * count - 1) / 100]},
                            {"surface_ms", presentTime / std::max(1, submitted)},

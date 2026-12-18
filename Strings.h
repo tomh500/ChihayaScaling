@@ -16,6 +16,11 @@ inline constexpr auto japanesePromptPlain = "没关系";
 inline constexpr auto japanesePromptAnnotated = "说得有道理";
 inline constexpr auto japanesePromptEnglish = "帮我切换到英语吧";
 inline constexpr auto japanesePromptCancel = "取消";
+inline constexpr auto fluxLink="https://github.com/kldhsh123/FluxScale";
+inline constexpr const char* fluxNotice[]={
+    "© 2026 kldhsh123。FluxScale 按 GNU GPL 第 3 版发布，允许依照许可使用、修改和再分发。",
+    "本软件不提供任何担保，包括适销性和特定用途适用性担保。第三方组件及模型由各自权利人持有，适用各自的许可。"
+};
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
     {"crop","Border crop","边框裁剪"},
@@ -79,8 +84,18 @@ inline constexpr Translation dictionary[] = {
     {"experimental","Experimental features","实验功能"},
     {"license","Licenses","许可声明"},
     {"thirdParty","Third-party licenses","第三方许可"},
-    {"fluxTerms","GPL3 (invalid license)","GPL3(无效许可)"},
-    {"fluxOpinion","“Invalid license” is the project author's assessment. See NOTICE.txt for sources.","“无效许可”为本项目作者的评价。完整来源声明见 NOTICE.txt。"},
+    {"fluxTerms","Invalid license","无效许可"},
+    {"ack","OK","确定"},
+    {"reportError","Unable to load the report.","报告图加载失败。"},
+    {"gdiHint","GDI capture may miss hardware-accelerated games.","GDI 捕获部分硬件加速游戏时可能出现黑屏。"},
+    {"closeAction","On close","关闭窗口时"},
+    {"askClose","Ask every time","每次询问"},
+    {"closeTitle","Close ChihayaScaling?","要如何关闭 ChihayaScaling？"},
+    {"toTray","Minimize to tray","退到托盘"},
+    {"exitApp","Exit","退出程序"},
+    {"rememberClose","Remember my choice","记住我的选择"},
+    {"restoreWindow","Show window","显示主窗口"},
+    {"trayFailed","Cannot add the tray icon.","无法添加托盘图标。"},
     {"fullLicense","View full license","查看完整许可"},
     {"licenseError","Cannot open LICENSE","无法打开 LICENSE"},
     {"licenseSummary","© 2026 tomh500. Original contributions to ChihayaScaling are licensed under Nina 1.0 (Apache 2.0 with additional terms). Use, modification and redistribution are subject to those terms, including restrictions on copyleft distribution. No warranty of merchantability or fitness for a particular purpose is provided. Third-party components and models remain subject to their respective licenses.",

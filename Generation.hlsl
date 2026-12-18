@@ -5,18 +5,29 @@ Texture2D<float4> second : register(t1);
 SamplerState bilinear : register(s0);
 StructuredBuffer<float4> weights : register(t2);
 float scalarWeight(uint i) { return weights[i>>2][i&3]; }
+#ifdef CHI_SPIRV
+[[vk::binding(7)]]
+#endif
 RWStructuredBuffer<float> mem : register(u0);
 StructuredBuffer<float> maps : register(t3);
 Texture2D<float> protection : register(t4);
 
+#ifdef CHI_SPIRV
+[[vk::push_constant]]
+#endif
 cbuffer Step : register(b0) {
     int op, dst, width, height;
     int input0, input1, iw, ih;
     int channels, stride, kernel, bias;
     int slope, param, offset, count;
     float scale, value, sx, sy;
+#ifdef CHI_SPIRV
+    float t, previousPair, linearPhase, padding;
+};
+#else
 };
 cbuffer Time : register(b1) { float t, previousPair, linearPhase, padding; };
+#endif
 
 int indexAt(int base,int2 p,int c) {
     p=clamp(p,0,int2(iw,ih)-1);
@@ -321,6 +332,9 @@ float mapAt(int base,float2 p,int c) {
 }
 // FluxScale 的 StaticHud 使用 FlyHigh 的四帧全分辨率检测。
 // 持续帧数、观察到的移动次数和分块锁定状态单独存储，避免与模型内存混用。
+#ifdef CHI_SPIRV
+[[vk::binding(8)]]
+#endif
 RWStructuredBuffer<uint> hudState : register(u1);
 StructuredBuffer<uint> ages : register(t5);
 int2 pixel(int2 p) { return clamp(p,0,int2(width,height)-1); }
@@ -506,3 +520,13 @@ float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
     if(op&2)rgb=lerp(rgb,0.5*(first[here].rgb+second[here].rgb),pinWeight(here,error));
     return float4(saturate(lerp(rgb,raw,held)),1);
 }
+#ifdef CHI_SPIRV
+[[vk::binding(9)]] RWStructuredBuffer<uint> composed;
+[numthreads(8,8,1)]
+void compose(uint3 id : SV_DispatchThreadID) {
+    if (id.x>=width || id.y>=height) return;
+    float2 pos=float2(id.xy)+0.5;
+    uint3 rgb=uint3(round(saturate(generate(float4(pos,0,1),pos/float2(width,height)).rgb)*255));
+    composed[id.y*width+id.x]=0xff000000u|(rgb.r<<16)|(rgb.g<<8)|rgb.b;
+}
+#endif

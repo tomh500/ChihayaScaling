@@ -20,6 +20,7 @@ bool supportsEnhancedRenderer();
 std::string systemFont();
 bool styleInput(ui::Widget&,bool dark);
 void titleTheme(ui::Window&,bool dark);
+void styleToggleParent(ui::Window&,bool&);
 void replaceLabels(ui::ComboBox&, const ui::WidgetOptions&);
 void centerDialog(ui::Window& owner, ui::Window& shade, ui::Window& dialog);
 void hudShortcuts(ui::Window&, ui::Window&, ui::Button&, ui::Button&);
@@ -34,7 +35,18 @@ bool inputFocused(ui::Widget&);
 struct RegionEdit;
 void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
 void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
-bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark);
+bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark,std::function<void()>&);
+std::string comparisonPath();
+void openFluxLink(ui::Window&);
+bool firstInstance();
+struct Tray {
+    HWND owner{};
+    std::function<void()> close,quit;
+    void attach(ui::Window&);
+    bool hide();
+    void restore();
+    ~Tray();
+};
 bool openLicense(ui::Window&);
 struct Hotkeys {
     unsigned pending = 0, registered = 0;

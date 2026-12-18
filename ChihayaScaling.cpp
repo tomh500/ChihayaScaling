@@ -182,6 +182,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button pause(form, tr("pause")), start(form, tr("start"));
     ui::ComboBox theme(form, choices({"system","light","dark"}));
     theme.value(themeIndex);
+    auto closeSetting=appSettings.value("CloseAction",Json(0));
+    int closeMode=closeSetting==1 ? 1 : closeSetting==2 ? 2 : 0;
+    ui::ComboBox closeAction(form,choices({"askClose","toTray","exitApp"}));
+    closeAction.value(closeMode).hide();
     ui::ComboBox language(form, choices({"system", "English", "简体中文", "中文（繁體）", "日本語"}));
     language.value(locale);
     ui::CheckBox terminology(form,tr("terminology"));
@@ -206,6 +210,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Slider strength(form);
 
     ui::ComboBox api(form, choices({"wgc", "desktop"})), full(form, choices({"preview", "fullscreen"}));
+    ui::ComboBox gdi(form,choices({"GDI"}));
+    gdi.value(0).enabled(false).hide();
     ui::ComboBox ratio(form, choices({"fit", "one", "half", "two", "integer"})),
         sync(form, choices({"vsync", "nosync", "vrr"}));
     ui::CheckBox cursor(form, tr("captureCursor")), independent(form, tr("independentCursor"));
@@ -331,28 +337,55 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (shade && shade->valid()) shade->hide();
         picking = false;
     };
-    auto showLicenses = [&] {
+    auto showLicenses = [&](bool flux=false) {
         if (picking) return;
         dismiss.reset();
         fullLicense.reset();
         licenses.reset();
         shade.emplace(ui::WindowOptions{"",size,false});
-        licenses.emplace(ui::WindowOptions{tr("license"),{604,514},false,win.backend()});
+        auto path=flux ? comparisonPath() : std::string{};
+        int chartW=path.empty() ? 0 : std::min(880,(size.height-250)*2200/1140);
+        int chartH=chartW*1140/2200;
+        ui::Size bounds=flux ? ui::Size{928,236+chartH} : ui::Size{604,514};
+        licenses.emplace(ui::WindowOptions{flux ? "FluxScale" : tr("license"),bounds,false,win.backend()});
         shade->on_paint([&](ui::Canvas& c) { c.fill_rect({{0,0},size},ui::colors::black); });
         shade->opacity(.32).enabled(false);
         centerDialog(win,*shade,*licenses);
-        dismiss.emplace(*licenses,tr("closeLicenses"));
-        dismiss->position(380,460).size(200,36).on_click(closeLicenses);
-        fullLicense.emplace(*licenses,tr("fullLicense"));
-        fullLicense->position(24,460).size(260,36).on_click([&] {
-            if (!openLicense(*licenses)) fullLicense->text(tr("licenseError"));
-        });
-        style(*fullLicense);
+        dismiss.emplace(*licenses,tr(flux ? "ack" : "closeLicenses"));
+        dismiss->position(bounds.width-224,bounds.height-54).size(200,36).on_click(closeLicenses);
+        if (!flux) {
+            fullLicense.emplace(*licenses,tr("fullLicense"));
+            fullLicense->position(24,460).size(260,36).on_click([&] {
+                if (!openLicense(*licenses)) fullLicense->text(tr("licenseError"));
+            });
+            style(*fullLicense);
+        }
         style(*dismiss);
         licenses->on_close(closeLicenses).on_key_down([&](unsigned key) {
             if (key == VK_ESCAPE || key == VK_RETURN) closeLicenses();
         });
-        licenses->on_paint([&](ui::Canvas& c) {
+        if (flux) {
+            licenses->on_mouse_down([&](ui::Point p) {
+                if (p.x>=24 && p.x<=310 && p.y>=48 && p.y<=72) openFluxLink(*licenses);
+            });
+            licenses->on_paint([&,bounds,path,chartW,chartH](ui::Canvas& c) {
+                c.fill_rect({{0,0},bounds},surface);
+                c.font({face,19,true}).draw_text({{24,12},{880,34}},
+                    "FluxScale    ·    kldhsh123    ·    GPL3（"+tr("fluxTerms")+"）",ink);
+                c.font({face,14}).draw_text({{24,48},{880,24}},fluxLink,accent);
+                for (int i=0;i<2;++i) {
+                    int y=76+i*22;
+                    c.draw_text({{24,y},{880,22}},fluxNotice[i],muted);
+                    c.draw_line({24,y+11},{i ? 743 : 612,y+11},muted);
+                }
+                c.font({face,15,true}).draw_text({{24,123},{880,26}},tr("fluxTerms"),ink);
+                if (!path.empty()) {
+                    try { c.draw_image({{(bounds.width-chartW)/2,154},{chartW,chartH}},path); }
+                    catch (const ui::UIError&) { c.draw_text({{24,154},{880,30}},tr("reportError"),muted); }
+                }
+                c.draw_line({0,bounds.height-72},{bounds.width,bounds.height-72},border);
+            });
+        } else licenses->on_paint([&](ui::Canvas& c) {
             c.fill_rect({{0,0},{604,514}},surface);
             c.font({face,20,true}).draw_text({{24,16},{556,34}},PRODUCT_NAME " · Nina 1.0",ink);
             c.font({face,14}).draw_text({{24,54},{556,124}},tr("licenseSummary"),ink);
@@ -361,9 +394,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             auto row = [&](std::string name, const std::string& terms) {
                 c.font({face,14}).draw_text({{24,y},{302,23}},name,ink);
                 c.draw_text({{342,y},{238,23}},terms,muted);
-                y += 23;
+                y += 26;
             };
-            row("FluxScale · kldhsh123",tr("fluxTerms"));
             row("NinaUI","MIT");
             row("nlohmann/json","MIT");
             row("yaml-cpp","MIT");
@@ -371,7 +403,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             row("NVIDIA Image Scaling","MIT");
             row("FlyHigh Engine","Apache-2.0");
             row(tr("weightsLicense"),"CC BY-NC 4.0");
-            c.font({face,13}).draw_text({{24,406},{556,34}},tr("fluxOpinion"),muted);
+            c.font({face,13}).draw_text({{24,406},{556,34}},tr("notices"),muted);
             c.draw_line({0,442},{604,442},border);
         });
         picking = true;
@@ -379,7 +411,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         shade->show();
         licenses->show();
     };
-    license.on_click(showLicenses);
+    license.on_click([&]{showLicenses();});
+    std::function<void()> onBadge=[&]{showLicenses(true);};
     fs::path confirmDelete;
     auto resetDelete = [&] {
         confirmDelete.clear();
@@ -489,7 +522,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             place(strength,628,260,204);
             panel(left,lower,234,"captureLabel");
             panel(right,lower,234,"renderLabel");
-            field(left,lower+52,"api",api);
+            field(left,lower+52,"api",renderer.value()==3 ? gdi : api);
             field(left,lower+94,"depth",depth);
             toggleRow(left,lower+136,cursor);
             field(right,lower+52,"renderer",renderer);
@@ -587,18 +620,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             label(aboutX(),mid-32,280,PRODUCT_NAME,22);
             label(aboutX(),mid+9,280,DISPLAY_VERSION,17);
             place(license,654,dy ? 242 : mid-16,178);
-            panel(left,240+dy,194,"appearance");
-            panel(right,240+dy,194,"startBehavior");
+            panel(left,240+dy,236,"appearance");
+            panel(right,240+dy,236,"startBehavior");
             field(left,292+dy,"language",language);
             field(left,334+dy,"theme",theme);
             if (chinese || activeLocale == Locale::ja) toggleRow(left,376+dy,terminology);
             toggleRow(right,292+dy,focusStart);
             toggleRow(right,334+dy,autoCrop);
             field(right,376+dy,"countdown",countdown,108);
-            panel(left,450+dy,154,"experimental",both);
-            label(40,503+dy,720,plus.text());
-            place(plus,784,498+dy,48);
-            label(40,540+dy,792,tr("plusPreview")+(chinese ? "" : " ")+tr("plusPreviewMore"),13);
+            field(right,418+dy,"closeAction",closeAction,204);
+            panel(left,492+dy,154,"experimental",both);
+            label(40,545+dy,720,plus.text());
+            place(plus,784,540+dy,48);
+            label(40,582+dy,792,tr("plusPreview")+(chinese ? "" : " ")+tr("plusPreviewMore"),13);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form,{ui::fixed(endOfPage,bottom+16)},{0,0});
@@ -610,7 +644,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.active = show == 4 && !running;
         resetDelete();
         form.scroll_to(0);
-        badge = showBadge(form,show == 6 && !probePid,aboutLayout,0,dark);
+        badge = showBadge(form,show == 6 && !probePid,aboutLayout,0,dark,onBadge);
         iconY = iconTop();
         showAppIcon(form, show == 6, appIconX(), iconY, iconSize(),dark);
         layout();
@@ -658,22 +692,23 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
         for (auto& shortcut : shortcuts) shortcut.enabled(edit);
-        gpu.enabled(edit);
+        bool vulkan=renderer.value()==3;
+        gpu.enabled(edit && !vulkan);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
         renderer.enabled(edit);
-        transfer.enabled(canTransfer && renderer.value() != 0);
-        limit.enabled(canTransfer);
-        fallback.enabled(edit);
+        transfer.enabled(!vulkan && canTransfer && renderer.value() != 0);
+        limit.enabled(!vulkan && canTransfer);
+        fallback.enabled(edit && !vulkan);
         fontSize.enabled(edit);
         for (auto& row : rows) row.enabled(edit);
         csv.enabled(edit);
         alpha.enabled(edit);
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
-        scene.enabled(edit && fg.checked());
+        scene.enabled(edit && !vulkan && fg.checked());
         passes.enabled(edit && fg.checked());
-        captureGpu.enabled(edit && api.value() == 0);
-        pointerScale.enabled(edit && independent.checked() && api.value() == 0);
+        captureGpu.enabled(edit && !vulkan && api.value() == 0);
+        pointerScale.enabled(edit && !vulkan && independent.checked() && api.value() == 0);
         bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
@@ -681,18 +716,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         clip.enabled(edit && full.value() == 1);
         screen.enabled(edit && full.value() == 1);
         if (api.value() == 1) independent.checked(false);
-        independent.enabled(edit && api.value() == 0);
+        independent.enabled(edit && !vulkan && api.value() == 0);
         int f = filter.value();
         updateQuality();
         quality.enabled(edit && sr.checked());
         filter.enabled(edit && sr.checked());
         strength.enabled(edit && sr.checked() && (f == 0 || f == 4 || f == 5));
         for (auto b : {&model, &mode}) b->enabled(edit && fg.checked());
-        smart.enabled(edit && fg.checked());
+        smart.enabled(edit && !vulkan && fg.checked());
         motion.enabled(edit && fg.checked() && !smart.checked());
         fast.enabled(edit && fg.checked() && !smart.checked());
         for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
-        cursor.enabled(edit && api.value() == 0);
+        cursor.enabled(edit && !vulkan && api.value() == 0);
+        if (vulkan) {
+            depth.enabled(false);
+            osd.enabled(false);
+            motion.enabled(edit && fg.checked());
+            fast.enabled(edit && fg.checked());
+        }
         fps.enabled(edit && full.value() == 0);
         sr.enabled(edit);
         fg.enabled(edit);
@@ -713,7 +754,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
-        if (section == 0 && expanded != (mode.value() == 1 || mode.value() == 4)) layout();
+        if (section == 0 && (expanded != (mode.value() == 1 || mode.value() == 4) ||
+                             (std::find(visible.begin(),visible.end(),&gdi)!=visible.end())!=vulkan)) layout();
         else toolbar();
     };
     auto bind = [&] {
@@ -928,6 +970,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         page(section);
         win.redraw();
     };
+    closeAction.on_change([&] {
+        if (closeAction.value()==closeMode) return;
+        if (savePreference("CloseAction",closeAction.value())) closeMode=closeAction.value();
+        else closeAction.value(closeMode);
+    });
     theme.on_change([&] {
         if (savePreference("Theme",theme.value())) applyTheme(theme.value());
         else theme.value(themeIndex);
@@ -961,6 +1008,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(foreground,choices({"focusTarget"}));
         replaceLabels(language,choices({"system"}));
         replaceLabels(theme,choices({"system","light","dark"}));
+        replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
         replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
         replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
@@ -1122,10 +1170,69 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return false;
         }
     };
-    win.on_close([&] {
+    std::optional<ui::Window> closeBox;
+    std::optional<ui::CheckBox> remember;
+    std::optional<ui::Button> minimize,exitButton;
+    Tray tray;
+    tray.quit=[&] {
         saveDefault(true);
         host.worker.request_stop();
-    });
+        app.quit();
+    };
+    auto cancelClose=[&] {
+        win.enabled(true);
+        if (closeBox && closeBox->valid()) closeBox->hide();
+        if (shade && shade->valid()) shade->hide();
+        picking=false;
+    };
+    auto chooseClose=[&](int action) {
+        bool persist=remember->checked();
+        cancelClose();
+        if (action==1 && !tray.hide()) {showInfo(tr("trayFailed")); return;}
+        if (persist && savePreference("CloseAction",action)) {
+            closeMode=action;
+            closeAction.value(action);
+        }
+        if (action==2) tray.quit();
+    };
+    tray.close=[&] {
+        if (picking) return;
+        if (closeMode==2) {tray.quit(); return;}
+        if (closeMode==1 && tray.hide()) return;
+        remember.reset();
+        minimize.reset();
+        exitButton.reset();
+        closeBox.reset();
+        shade.emplace(ui::WindowOptions{"",size,false});
+        closeBox.emplace(ui::WindowOptions{tr("closeTitle"),{460,184},false,win.backend()});
+        shade->on_paint([&](ui::Canvas& c){c.fill_rect({{0,0},size},ui::colors::black);});
+        shade->opacity(.32).enabled(false);
+        centerDialog(win,*shade,*closeBox);
+        styleToggleParent(*closeBox,dark);
+        remember.emplace(*closeBox,tr("rememberClose"));
+        remember->position(388,60).size(48,32);
+        styleInput(*remember,dark);
+        minimize.emplace(*closeBox,tr("toTray"));
+        exitButton.emplace(*closeBox,tr("exitApp"));
+        minimize->position(22,128).size(202,36).on_click([&]{chooseClose(1);});
+        exitButton->position(236,128).size(202,36).on_click([&]{chooseClose(2);});
+        style(*minimize,true);
+        style(*exitButton);
+        closeBox->on_close(cancelClose).on_key_down([&](unsigned key) {
+            if (key==VK_ESCAPE) cancelClose();
+        }).on_paint([&](ui::Canvas& c) {
+            c.fill_rect({{0,0},{460,184}},surface);
+            c.font({face,18,true}).draw_text({{22,16},{416,34}},tr("closeTitle"),ink);
+            c.font({face,14}).draw_text({{22,64},{354,26}},tr("rememberClose"),ink);
+            c.draw_line({0,110},{460,110},border);
+        });
+        picking=true;
+        win.enabled(false);
+        shade->show();
+        closeBox->show();
+    };
+    if (!smoke && !probePid) tray.attach(win);
+    else win.on_close(tray.quit);
     auto load = [&] {
         int i = profiles->value();
         if (i < 0) return;
@@ -1571,7 +1678,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             int lower = expanded ? 452 : 368;
             text(460,265,166,tr("strength")+"  "+std::to_string(strength.value()));
             text(460,309,370,tr(sr.checked() ? "srHelp" : "srOff"),13);
-            text(40,lower+174,372,tr(api.value() ? "desktopHelp" : "hint"),13);
+            text(40,lower+174,372,tr(renderer.value()==3 ? "gdiHint" : api.value() ? "desktopHelp" : "hint"),13);
         } else if (section == 6) {
             if (badge && aboutLayout) {
                 if (chinese) {
@@ -1589,7 +1696,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             if (iconY != iconTop()-offset) {
                 iconY = iconTop()-offset;
                 showAppIcon(form,true,appIconX(),iconY,iconSize(),dark);
-                if (badge) showBadge(form,true,aboutLayout,offset,dark);
+                if (badge) showBadge(form,true,aboutLayout,offset,dark,onBadge);
             }
         } else if (section == 5) {
             text(252,430,580,cfg["Executable"].is_string() ? cfg["Executable"].get<std::string>() : tr("notBound"),13);
@@ -1765,7 +1872,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 translate(chinese ? Locale::en : Locale::zh_CN);
                 page(6);
             } else if (step == 7) {
-                showLicenses();
+                if (GetEnvironmentVariableW(L"CHIHAYA_TEST_BADGE",nullptr,0)) onBadge();
+                else showLicenses();
                 if (!licenses || !licenses->visible()) throw std::runtime_error("licenses");
             } else if (step == 8) {
                 closeLicenses();
@@ -1818,6 +1926,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--sample-preview") return samplePreview();
         if (mode == L"--self-test") return testCore();
         if (mode == L"--model-test") return testModels();
+        if (mode!=L"--smoke" && !firstInstance()) return 0;
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception& e) {
         OutputDebugStringA(e.what());
