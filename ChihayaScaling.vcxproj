@@ -79,13 +79,25 @@
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='dev' or '$(ProductBranch)'=='main'">ChihayaScalingPlus</TargetName>
+    <ReleaseVersion>0.0.0.0</ReleaseVersion>
+    <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
+    <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
+    <BuildRevision Condition="'$(GITHUB_ACTIONS)'=='true'">$(GITHUB_SHA)</BuildRevision>
+    <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
+    <BuildRevision Condition="'$(BuildRevision)'==''">$(GitHead)</BuildRevision>
+    <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
+    <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
+  <Target Name="ValidateChannel" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(BuildChannel)'=='Nightly' and '$(Configuration)'!='Debug'" Text="Nightly requires Configuration=Debug." />
+    <Error Condition="'$(BuildChannel)'=='Nightly' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))" Text="Nightly requires a Git revision. Set BuildRevision to the commit SHA." />
+  </Target>
   <ItemDefinitionGroup>
     <ResourceCompile>
-      <PreprocessorDefinitions>PRODUCT_NAME=\"$(TargetName)\";PRODUCT_FILE=\"$(TargetName).exe\";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PRODUCT_NAME=\"$(TargetName)\";PRODUCT_FILE=\"$(TargetName).exe\";DISPLAY_VERSION=\"$(DisplayVersion)\";RELEASE_VERSION=$(ReleaseVersion.Replace('.',','));%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
     <ClCompile>
-      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";DISPLAY_VERSION="$(DisplayVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -187,6 +199,7 @@
     <ClCompile Include="Preview.cpp" />
     <ClCompile Include="Profiles.cpp" />
     <ClCompile Include="Settings.cpp" />
+    <ClCompile Include="Strings.cpp" />
     <ClCompile Include="Camera.cpp" />
     <ClInclude Include="Camera.h" />
     <ClCompile Include="Render.cpp" />
@@ -229,6 +242,7 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
+    <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
   <ImportGroup Label="ExtensionTargets">

@@ -3,12 +3,23 @@
 #include "Resource.h"
 #include <nina/native.h>
 #include <shlobj.h>
+#include <shellapi.h>
+#include <wincodec.h>
 #include <dwmapi.h>
 #include <dxgi1_2.h>
+#include <d3d12.h>
 #include <wrl/client.h>
 #include <format>
 #include <set>
 #include <commctrl.h>
+#include <map>
+#include <condition_variable>
+#include <uxtheme.h>
+#pragma comment(lib,"uxtheme.lib")
+#include <algorithm>
+using std::min;
+using std::max;
+#include <gdiplus.h>
 #include <charconv>
 #include <bcrypt.h>
 #include "Strings.h"
@@ -36,28 +47,553 @@ fs::path program(DWORD pid) {
 // NinaUI 1.0 has no window icon, global hotkey or pointer-up API.
 // Keep the borrowed native handle local to the Windows adapter.
 static HWND handle(ui::Window& win) { return static_cast<HWND>(ui::native::handle(win)); }
-void setIcon(ui::Window& win) {
-    SendMessageW(handle(win), WM_SETICON, ICON_SMALL,
-                 LPARAM(LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_SMALL))));
+static LOGFONTW messageFont(UINT dpi) {
+    NONCLIENTMETRICSW metrics{sizeof(metrics)};
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS,sizeof(metrics),&metrics,0,dpi) ||
+        !metrics.lfMessageFont.lfFaceName[0])
+        wcscpy_s(metrics.lfMessageFont.lfFaceName,L"Segoe UI");
+    auto font = metrics.lfMessageFont;
+    font.lfHeight = -MulDiv(14,dpi,96);
+    return font;
 }
-// NinaUI Canvas accepts image paths, while the VS application icon lives in the executable.
-void showAppIcon(ui::Window& win, bool visible, int x, int y, int size) {
-    constexpr int iconId = 0x5c11;
-    auto parent = handle(win);
-    HWND control = GetDlgItem(parent, iconId);
-    if (!visible) {
-        if (control) ShowWindow(control, SW_HIDE);
-        return;
+std::string systemFont() { return utf8(messageFont(96).lfFaceName); }
+void titleTheme(ui::Window& win,bool dark) {
+    BOOL enabled = dark;
+    DwmSetWindowAttribute(handle(win),20,&enabled,sizeof(enabled));
+}
+
+// NinaUI only accepts items at construction. Update the localized prefix
+// without touching device names, profile names or the selection callback.
+void replaceLabels(ui::ComboBox& box, const ui::WidgetOptions& labels) {
+    auto h = static_cast<HWND>(ui::native::handle(box));
+    int selected = box.value();
+    for (int i = 0; i < int(labels.items.size()); ++i) {
+        auto text = wide(labels.items[i]);
+        if (SendMessageW(h, CB_INSERTSTRING, i, LPARAM(text.c_str())) == i)
+            SendMessageW(h, CB_DELETESTRING, i + 1, 0);
     }
-    auto px = [dpi = GetDpiForWindow(parent)](int n) { return MulDiv(n, dpi, 96); };
-    auto module = GetModuleHandleW(nullptr);
-    if (!control)
-        control = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | SS_ICON | SS_REALSIZECONTROL, 0, 0, 0, 0,
-                                  parent, reinterpret_cast<HMENU>(INT_PTR(iconId)), module, nullptr);
-    if (!control) return;
-    auto icon = LoadImageW(module, MAKEINTRESOURCEW(IDI_CHIHAYASCALING), IMAGE_ICON, px(size), px(size), LR_SHARED);
-    SendMessageW(control, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
-    SetWindowPos(control, nullptr, px(x), px(y), px(size), px(size), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    box.value(selected);
+    InvalidateRect(h,nullptr,FALSE);
+}
+
+// NinaUI has no owned, borderless modal window option.
+void centerDialog(ui::Window& owner, ui::Window& shade, ui::Window& dialog) {
+    RECT r{};
+    GetClientRect(handle(owner), &r);
+    MapWindowPoints(handle(owner), nullptr, reinterpret_cast<POINT*>(&r), 2);
+    auto popup = [&](ui::Window& window, HWND parent, int w, int h) {
+        auto hwnd = handle(window);
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, LONG_PTR(parent));
+        SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN);
+        SetWindowPos(hwnd, HWND_TOP, (r.left+r.right-w)/2, (r.top+r.bottom-h)/2, w, h,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE);
+    };
+    popup(shade, handle(owner), r.right-r.left, r.bottom-r.top);
+    auto dpi = GetDpiForWindow(handle(owner));
+    popup(dialog, handle(shade), MulDiv(dialog.size().width,dpi,96), MulDiv(dialog.size().height,dpi,96));
+    int rounded = 2;
+    DwmSetWindowAttribute(handle(dialog), 33, &rounded, sizeof(rounded));
+}
+
+// NinaUI 1.0 schedules request_frame at a fixed 16 ms. Only queue dirty
+// controls during transitions. The worker never calls NinaUI or draws.
+class FrameClock {
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::set<HWND> pending;
+    std::jthread thread;
+public:
+    FrameClock() : thread([this](std::stop_token stop) {
+        using Clock = std::chrono::steady_clock;
+        HANDLE timer = CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               SYNCHRONIZE|TIMER_MODIFY_STATE);
+        HMONITOR previous{};
+        int hz = 120;
+        auto next = Clock::now();
+        std::unique_lock lock(mutex);
+        while (true) {
+            wake.wait(lock,[&]{return !pending.empty() || stop.stop_requested();});
+            if (stop.stop_requested()) break;
+            auto hwnd = *pending.begin();
+            lock.unlock();
+            auto monitor = MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);
+            if (monitor != previous) {
+                MONITORINFOEXW info{};
+                info.cbSize = sizeof(info);
+                DEVMODEW mode{};
+                mode.dmSize = sizeof(mode);
+                if (GetMonitorInfoW(monitor,&info) && EnumDisplaySettingsW(info.szDevice,ENUM_CURRENT_SETTINGS,&mode))
+                    hz = std::clamp(int(mode.dmDisplayFrequency),120,500);
+                previous = monitor;
+            }
+            auto period = std::chrono::nanoseconds(1000000000/hz);
+            next += period;
+            if (next < Clock::now()) next = Clock::now()+period;
+            LARGE_INTEGER due{};
+            due.QuadPart = -std::max(1LL,std::chrono::duration_cast<std::chrono::nanoseconds>(next-Clock::now()).count()/100);
+            if (timer && SetWaitableTimer(timer,&due,0,nullptr,nullptr,FALSE)) WaitForSingleObject(timer,20);
+            else std::this_thread::sleep_until(next);
+            lock.lock();
+            std::set<HWND> dirty;
+            dirty.swap(pending);
+            lock.unlock();
+            for (auto h : dirty) {
+                DWORD pid{};
+                GetWindowThreadProcessId(h,&pid);
+                if (pid==GetCurrentProcessId() && IsWindowVisible(h)) InvalidateRect(h,nullptr,FALSE);
+            }
+            lock.lock();
+        }
+        if (timer) CloseHandle(timer);
+    }) {}
+    ~FrameClock() {
+        std::lock_guard lock(mutex);
+        thread.request_stop();
+        wake.notify_one();
+    }
+    void request(HWND hwnd) {
+        std::lock_guard lock(mutex);
+        pending.insert(hwnd);
+        wake.notify_one();
+    }
+};
+static void queueFrame(HWND hwnd) {
+    static FrameClock clock;
+    clock.request(hwnd);
+}
+void animate(ui::Widget& item) { queueFrame(static_cast<HWND>(ui::native::handle(item))); }
+float Transition::sample(float value,float milliseconds) {
+    auto now = Clock::now();
+    if (since == Clock::time_point{}) {
+        since = now;
+        start = target = value;
+    }
+    float t = std::min(1.f,std::chrono::duration<float,std::milli>(now-since).count()/milliseconds);
+    float current = t==1 ? target : target+(start-target)*(1-t)*(1-t)*(1-t);
+    if (target != value) {
+        since = now;
+        start = current;
+        target = value;
+    }
+    return current;
+}
+
+// TODO: replace the GDI+ adapters when the cross-platform controls expose
+// Canvas painting for combo boxes, check boxes and slider thumbs.
+static bool graphicsReady() {
+    struct Session {
+        ULONG_PTR token{};
+        Session() {
+            Gdiplus::GdiplusStartupInput input;
+            Gdiplus::GdiplusStartup(&token,&input,nullptr);
+        }
+        ~Session() { if (token) Gdiplus::GdiplusShutdown(token); }
+    };
+    static Session session;
+    return session.token != 0;
+}
+static std::map<HWND,Transition> transitions;
+static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kind,DWORD_PTR data) {
+    bool dark = (data & 1) != 0;
+    if (msg==WM_NCDESTROY) {
+        transitions.erase(h);
+        RemoveWindowSubclass(h,inputProc,kind);
+    }
+    if (msg==WM_MOUSEMOVE) {
+        TRACKMOUSEEVENT event{sizeof(event),TME_LEAVE,h};
+        TrackMouseEvent(&event);
+    }
+    if (msg==WM_MOUSELEAVE || msg==WM_MOUSEMOVE || msg==WM_SETFOCUS || msg==WM_KILLFOCUS ||
+        msg==WM_ENABLE || msg==CB_SETCURSEL || msg==TBM_SETPOS)
+        InvalidateRect(h,nullptr,FALSE);
+    if (msg != WM_PAINT || !graphicsReady()) return DefSubclassProc(h,msg,w,l);
+    PAINTSTRUCT ps{};
+    auto dc = BeginPaint(h,&ps);
+    RECT r{};
+    GetClientRect(h,&r);
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(h,&pt);
+    bool enabled = IsWindowEnabled(h);
+    bool active = enabled && (PtInRect(&r,pt) || GetFocus()==h);
+    float hover = transitions[h].sample(active ? 1.f : 0.f);
+    if (hover != float(active)) queueFrame(h);
+    float scale = GetDpiForWindow(h)/96.f;
+    if (kind==1) {
+        // Windows resets the combo region on resize. Paint all four corners
+        // and the border in this same DC, independent of the parent's clip.
+        auto old = SelectObject(dc,HFONT(SendMessageW(h,WM_GETFONT,0,0)));
+        auto bg = dark ? RGB(57,57,60) : RGB(255,255,255);
+        auto fg = !enabled ? (dark ? RGB(172,174,180) : RGB(113,119,128)) :
+                  dark ? RGB(245,245,245) : RGB(32,36,42);
+        {
+            Gdiplus::Graphics g(dc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            g.Clear((data & 2) ? (dark ? Gdiplus::Color(32,32,32) : Gdiplus::Color(248,249,251)) :
+                                (dark ? Gdiplus::Color(45,45,48) : Gdiplus::Color(255,255,255)));
+            float d=12*scale, x=r.right-d-.5f, y=r.bottom-d-.5f;
+            Gdiplus::GraphicsPath path;
+            path.AddArc(.5f,.5f,d,d,180.f,90.f);
+            path.AddArc(x,.5f,d,d,270.f,90.f);
+            path.AddArc(x,y,d,d,0.f,90.f);
+            path.AddArc(.5f,y,d,d,90.f,90.f);
+            path.CloseFigure();
+            Gdiplus::Color fill;
+            fill.SetFromCOLORREF(bg);
+            Gdiplus::SolidBrush brush(fill);
+            auto edge = GetFocus()==h ? (dark ? Gdiplus::Color(99,189,255) : Gdiplus::Color(0,103,177)) :
+                        (dark ? Gdiplus::Color(117,120,125) : Gdiplus::Color(196,202,211));
+            Gdiplus::Pen pen(edge,1.f);
+            g.FillPath(&brush,&path);
+            g.DrawPath(&pen,&path);
+        }
+        SetTextColor(dc,fg);
+        SetBkMode(dc,TRANSPARENT);
+        wchar_t text[1024]{};
+        GetWindowTextW(h,text,1024);
+        RECT label{LONG(10*scale),0,r.right-LONG(30*scale),r.bottom};
+        // The collapsed native combo has no NinaUI Canvas callback.
+        if (annotateJapanese && activeLocale == Locale::ja) {
+            std::wstring_view line(text);
+            auto first = size_t(std::find_if(line.begin(),line.end(),katakana)-line.begin());
+            if (first < line.size()) {
+                auto end=first+1;
+                while (end<line.size() && katakana(line[end])) ++end;
+                auto reading=wide(katakanaEnglish(utf8(line.substr(first,end-first))));
+                if (!reading.empty()) {
+                    SIZE before{},run{};
+                    GetTextExtentPoint32W(dc,text,int(first),&before);
+                    GetTextExtentPoint32W(dc,text+first,int(end-first),&run);
+                    auto readingFont=CreateFontW(-int(9*scale),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                                           0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+                    if (readingFont) {
+                        auto normal=SelectObject(dc,readingFont);
+                        RECT top{label.left+before.cx,1,std::min(label.right,label.left+before.cx+run.cx),LONG(12*scale)};
+                        DrawTextW(dc,reading.c_str(),-1,&top,DT_CENTER|DT_NOPREFIX|DT_SINGLELINE);
+                        SelectObject(dc,normal);
+                        DeleteObject(readingFont);
+                        label.top=LONG(9*scale);
+                    }
+                }
+            }
+        }
+        DrawTextW(dc,text,-1,&label,DT_NOPREFIX|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        SelectObject(dc,old);
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        Gdiplus::Color color;
+        color.SetFromCOLORREF(fg);
+        Gdiplus::Pen pen(color,1.2f*scale);
+        float x = r.right-15*scale, y = r.bottom/2.f + hover*scale;
+        float d = SendMessageW(h,CB_GETDROPPEDSTATE,0,0) ? -scale : scale;
+        g.DrawLine(&pen,x-4*scale,y-2*d,x,y+2*d);
+        g.DrawLine(&pen,x,y+2*d,x+4*scale,y-2*d);
+    } else {
+        RECT thumb{};
+        SendMessageW(h,TBM_GETTHUMBRECT,0,LPARAM(&thumb));
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.Clear(dark ? Gdiplus::Color(45,45,48) : Gdiplus::Color(255,255,255));
+        float x=(thumb.left+thumb.right)/2.f, y=r.bottom/2.f;
+        auto accent = !enabled ? Gdiplus::Color(143,145,148) :
+                      dark ? Gdiplus::Color(99,189,255) : Gdiplus::Color(0,103,183);
+        Gdiplus::Pen rail(Gdiplus::Color(157,161,168),3*scale),progress(accent,3*scale);
+        Gdiplus::SolidBrush knob(accent),ring(dark ? Gdiplus::Color(65,65,68) : Gdiplus::Color(255,255,255));
+        g.DrawLine(&rail,9*scale,y,r.right-9*scale,y);
+        g.DrawLine(&progress,9*scale,y,x,y);
+        float radius=(5+hover*2)*scale;
+        g.FillEllipse(&ring,x-9*scale,y-9*scale,18*scale,18*scale);
+        g.FillEllipse(&knob,x-radius,y-radius,2*radius,2*radius);
+    }
+    EndPaint(h,&ps);
+    return 0;
+}
+
+// NinaUI has no font or collapsed selection-height setter for native inputs.
+bool inputFocused(ui::Widget& widget) { return ui::native::handle(widget) == GetFocus(); }
+bool styleInput(ui::Widget& widget,bool dark) {
+    auto hwnd = static_cast<HWND>(ui::native::handle(widget));
+    wchar_t type[32]{};
+    GetClassNameW(hwnd,type,32);
+    bool combo = !_wcsicmp(type,L"ComboBox");
+    if (!_wcsicmp(type,TRACKBAR_CLASSW)) {
+        SetWindowSubclass(hwnd,inputProc,2,dark);
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return false;
+    }
+    if (!combo && _wcsicmp(type,L"Edit")) return false;
+    auto dpi = GetDpiForWindow(hwnd);
+    struct Fonts {
+        std::map<UINT,HFONT> handles;
+        ~Fonts() { for (auto [key,font] : handles) DeleteObject(font); }
+    };
+    static Fonts fonts;
+    auto& font = fonts.handles[dpi];
+    if (!font) {
+        auto face = messageFont(dpi);
+        font = CreateFontIndirectW(&face);
+    }
+    if (font && SendMessageW(hwnd,WM_GETFONT,0,0) != LRESULT(font))
+        SendMessageW(hwnd,WM_SETFONT,WPARAM(font),TRUE);
+    if (combo) {
+        SetWindowSubclass(hwnd,inputProc,1,int(dark) | (widget.position().y < 110 ? 2 : 0));
+        COMBOBOXINFO ci{sizeof(ci)};
+        if (GetComboBoxInfo(hwnd,&ci)) SetWindowTheme(ci.hwndList,dark ? L"DarkMode_Explorer" : L"Explorer",nullptr);
+        auto height = MulDiv(widget.size().height,dpi,96)-6;
+        if (SendMessageW(hwnd,CB_GETITEMHEIGHT,-1,0) != height)
+            SendMessageW(hwnd,CB_SETITEMHEIGHT,-1,height);
+        InvalidateRect(hwnd,nullptr,FALSE);
+        return false;
+    } else {
+        int pad = MulDiv(7,dpi,96);
+        SendMessageW(hwnd,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(pad,pad));
+    }
+    // Leave the outer border to the parent Canvas. Retain the native hit
+    // target, drop-down menu, caret and selection inside the rounded frame.
+    RECT r{};
+    GetWindowRect(hwnd,&r);
+    int inset = MulDiv(5,dpi,96);
+    auto region = CreateRectRgn(inset,3,r.right-r.left-inset,r.bottom-r.top-3);
+    if (region && !SetWindowRgn(hwnd,region,TRUE)) DeleteObject(region);
+    return true;
+}
+ui::Size mainSize() {
+    RECT area{};
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0)) return {1080, 700};
+    return {1080, std::clamp(MulDiv(area.bottom - area.top, 96, GetDpiForSystem()) - 60, 480, 784)};
+}
+
+// NinaUI exposes scrolling at window level only. Keep navigation outside the
+// scrollable child, and repaint its fixed Canvas when native controls move.
+static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    bool dark = *reinterpret_cast<bool*>(data);
+    COLORREF surface = dark ? RGB(45, 45, 48) : RGB(255, 255, 255);
+    if (msg == WM_COMMAND && (HIWORD(w)==CBN_SETFOCUS || HIWORD(w)==CBN_KILLFOCUS ||
+                              HIWORD(w)==EN_SETFOCUS || HIWORD(w)==EN_KILLFOCUS))
+        InvalidateRect(hwnd,nullptr,FALSE);
+    if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORSTATIC) {
+        auto dc = reinterpret_cast<HDC>(w);
+        auto fill = dark ? RGB(57,57,60) : RGB(255,255,255);
+        SetTextColor(dc,dark ? RGB(245,245,245) : RGB(32,36,42));
+        SetBkColor(dc, fill);
+        SetDCBrushColor(dc, fill);
+        return LRESULT(GetStockObject(DC_BRUSH));
+    }
+    // Native check boxes have no NinaUI paint hook. Preserve BM_GETCHECK,
+    // keyboard focus and accessibility while replacing only the indicator.
+    if (msg == WM_NOTIFY) {
+        auto draw = reinterpret_cast<NMCUSTOMDRAW*>(l);
+        auto control = draw->hdr.hwndFrom;
+        if (draw->hdr.code == NM_CUSTOMDRAW && draw->dwDrawStage == CDDS_PREPAINT &&
+            (GetWindowLongPtrW(control, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX) {
+            auto dc = draw->hdc;
+            auto r = draw->rc;
+            auto px = [dpi = GetDpiForWindow(hwnd)](int n) { return MulDiv(n, dpi, 96); };
+            bool on = SendMessageW(control, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            bool enabled = IsWindowEnabled(control);
+            SetDCBrushColor(dc, surface);
+            FillRect(dc, &r, HBRUSH(GetStockObject(DC_BRUSH)));
+            auto edge = !enabled ? RGB(154,154,154) : on ? RGB(0,103,183) :
+                        dark ? RGB(210,210,210) : RGB(93,98,105);
+            if (!graphicsReady()) return CDRF_DODEFAULT;
+            float phase = transitions[control].sample(float(on));
+            if (phase != float(on)) queueFrame(control);
+            {
+                Gdiplus::Graphics g(dc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                g.TranslateTransform((r.right-px(40))/2.f,(r.bottom-px(20))/2.f);
+                float scale = GetDpiForWindow(hwnd)/96.f;
+                g.ScaleTransform(scale,scale);
+                auto fill = [&](float x,float y,float width,float height,COLORREF rgb) {
+                    Gdiplus::Color color;
+                    color.SetFromCOLORREF(rgb);
+                    Gdiplus::SolidBrush brush(color);
+                    Gdiplus::GraphicsPath path;
+                    path.AddArc(x,y,height,height,90.f,180.f);
+                    path.AddArc(x+width-height,y,height,height,270.f,180.f);
+                    path.CloseFigure();
+                    g.FillPath(&brush,&path);
+                };
+                if ((draw->uItemState & CDIS_FOCUS) &&
+                    !(SendMessageW(control,WM_QUERYUISTATE,0,0) & UISF_HIDEFOCUS)) {
+                    fill(-3,-3,46,26,dark ? RGB(99,189,255) : RGB(0,103,177));
+                    fill(-1.5f,-1.5f,43,23,surface);
+                }
+                fill(0,0,40,20,edge);
+                if (!on) fill(1,1,38,18,surface);
+                fill(4+20*phase,4,12,12,on ? RGB(255,255,255) : edge);
+            }
+            return CDRF_SKIPDEFAULT;
+        }
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, formProc, id);
+    auto result = DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_MOUSEWHEEL || (msg == WM_VSCROLL && !l)) InvalidateRect(hwnd, nullptr, FALSE);
+    return result;
+}
+// NinaUI key events do not bubble from focused child controls. Keep these
+// accelerators local to the visible HUD tools and leave text editing alone.
+static LRESULT CALLBACK hudKeyProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data) {
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(h,hudKeyProc,id);
+    if (msg==WM_LBUTTONDOWN)
+        SendMessageW(h,WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEFOCUS),0);
+    if (msg==WM_KEYDOWN && (w=='Z' || w=='Y') && GetKeyState(VK_CONTROL)<0 &&
+        GetKeyState(VK_MENU)>=0 && GetKeyState(VK_SHIFT)>=0) {
+        HWND button = reinterpret_cast<HWND>(w=='Z' ? id : data);
+        if (IsWindowVisible(button) && IsWindowEnabled(button)) {
+            SendMessageW(button,BM_CLICK,0,0);
+            return 0;
+        }
+    }
+    return DefSubclassProc(h,msg,w,l);
+}
+void hudShortcuts(ui::Window& parent,ui::Window& form,ui::Button& undo,ui::Button& redo) {
+    for (auto root : {handle(parent),handle(form)}) {
+        auto attach = [&](HWND h) {
+            SetWindowSubclass(h,hudKeyProc,UINT_PTR(ui::native::handle(undo)),DWORD_PTR(ui::native::handle(redo)));
+        };
+        attach(root);
+        for (auto child=GetWindow(root,GW_CHILD); child; child=GetWindow(child,GW_HWNDNEXT)) {
+            wchar_t type[32]{};
+            GetClassNameW(child,type,32);
+            if (!_wcsicmp(type,L"Button") || !_wcsicmp(type,L"ComboBox")) attach(child);
+        }
+    }
+}
+// NinaUI 1.0 exposes mouse-down but not mouse-up. Capture until release
+// so a drag can finish outside the preview, even between two paints.
+static LRESULT CALLBACK regionProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    auto& edit = *reinterpret_cast<RegionEdit*>(data);
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(h,regionProc,id);
+    if (edit.dragging && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
+        auto dpi = GetDpiForWindow(h);
+        ui::Point point{MulDiv(short(LOWORD(l)),96,dpi),MulDiv(short(HIWORD(l)),96,dpi)};
+        point.y += reinterpret_cast<ui::Window*>(id)->scroll_offset();
+        moveRegion(edit,point,msg == WM_MOUSEMOVE);
+        InvalidateRect(h,nullptr,FALSE);
+    }
+    if (msg == WM_CAPTURECHANGED) edit.dragging = false;
+    if (msg == WM_LBUTTONUP && GetCapture()==h) ReleaseCapture();
+    auto result = DefSubclassProc(h,msg,w,l);
+    if (msg == WM_LBUTTONDOWN && edit.dragging) SetCapture(h);
+    return result;
+}
+void embedForm(ui::Window& parent, ui::Window& form, bool& dark, RegionEdit& edit) {
+    auto child = handle(form);
+    auto px = [dpi = GetDpiForWindow(handle(parent))](int n) { return MulDiv(n, dpi, 96); };
+    SetWindowLongPtrW(child, GWL_STYLE, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VSCROLL);
+    SetWindowLongPtrW(child, GWL_EXSTYLE, WS_EX_CONTROLPARENT);
+    SetParent(child, handle(parent));
+    if (GetParent(child) != handle(parent) || !SetWindowSubclass(child, formProc, 2, DWORD_PTR(&dark)) ||
+        !SetWindowSubclass(child,regionProc,UINT_PTR(&form),DWORD_PTR(&edit)) ||
+        !SetWindowPos(child, nullptr, px(192), 0, px(888), px(parent.size().height - 40),
+                      SWP_FRAMECHANGED | SWP_NOACTIVATE))
+        throw std::runtime_error("form");
+}
+void setIcon(ui::Window& win) {
+    auto hwnd = handle(win);
+    for (int kind : {ICON_SMALL,ICON_BIG}) {
+        int size = GetSystemMetricsForDpi(kind == ICON_SMALL ? SM_CXSMICON : SM_CXICON,GetDpiForWindow(hwnd));
+        auto icon = LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(IDI_CHIHAYASCALING),IMAGE_ICON,size,size,LR_SHARED);
+        SendMessageW(hwnd,WM_SETICON,kind,LPARAM(icon));
+    }
+}
+// NinaUI Canvas does not yet expose area filtering or cached image handles.
+// TODO: move thumbnail sampling to NinaUI when Canvas supports it.
+static fs::path badgePath(bool app=false) {
+    wchar_t module[32768]{};
+    if (!GetModuleFileNameW(nullptr,module,32768)) return {};
+    return fs::path(module).parent_path() / (app ? L"ChihayaScaling.png" : L"qualification.jpg");
+}
+bool openLicense(ui::Window& win) {
+    auto file=badgePath().parent_path()/L"LICENSE";
+    wchar_t system[MAX_PATH]{};
+    if (!GetSystemDirectoryW(system,MAX_PATH) || GetFileAttributesW(file.c_str())==INVALID_FILE_ATTRIBUTES) return false;
+    return INT_PTR(ShellExecuteW(handle(win),L"open",(fs::path(system)/L"notepad.exe").c_str(),
+                                (L"\""+file.wstring()+L"\"").c_str(),nullptr,SW_SHOWNORMAL))>32;
+}
+static LRESULT CALLBACK badgeProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR app) {
+    if (msg==WM_SETCURSOR) {
+        SetCursor(LoadCursorW(nullptr,IDC_HAND));
+        return TRUE;
+    }
+    if (msg==WM_LBUTTONUP) {
+        ShellExecuteW(h,L"open",badgePath(app!=0).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        return 0;
+    }
+    if (msg==WM_DESTROY) DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,0)));
+    return DefSubclassProc(h,msg,wp,lp);
+}
+static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int size,bool dark) {
+    using Microsoft::WRL::ComPtr;
+    const int id=app ? 0x5c11 : 0x5c12;
+    HWND parent=handle(win), h=GetDlgItem(parent,id);
+    if (!visible) {
+        if (h) ShowWindow(h,SW_HIDE);
+        return false;
+    }
+    auto px=[dpi=GetDpiForWindow(parent)](int n){return MulDiv(n,dpi,96);};
+    const int side=px(size);
+    RECT bounds{};
+    if (!h || !GetClientRect(h,&bounds) || bounds.right!=side || GetWindowLongPtrW(h,GWLP_USERDATA)!=LONG_PTR(dark)) {
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        ComPtr<IWICBitmapScaler> scaler;
+        ComPtr<IWICBitmapSource> pixels;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->CreateDecoderFromFilename(badgePath(app).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder)) ||
+            FAILED(decoder->GetFrame(0,&frame)) || FAILED(factory->CreateBitmapScaler(&scaler)) ||
+            FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA,frame.Get(),&pixels)) ||
+            FAILED(scaler->Initialize(pixels.Get(),side,side,WICBitmapInterpolationModeFant))) return false;
+        BITMAPINFO bi{};
+        bi.bmiHeader={sizeof(BITMAPINFOHEADER),side,-side,1,32,BI_RGB};
+        void* data=nullptr;
+        HBITMAP image=CreateDIBSection(nullptr,&bi,DIB_RGB_COLORS,&data,nullptr,0);
+        if (!image) return false;
+        if (FAILED(scaler->CopyPixels(nullptr,side*4,side*side*4,static_cast<BYTE*>(data)))) {
+            DeleteObject(image);
+            return false;
+        }
+        // SS_BITMAP needs opaque pixels. Remove the JPEG's white matte and
+        // composite premultiplied edges onto the same surface as the card.
+        auto p=static_cast<BYTE*>(data);
+        for (int j=0;j<side;++j) for (int i=0;i<side;++i,p+=4) {
+            if (app && i>=side*96/100 && j>=side/5 && j<side*42/100)
+                std::fill_n(p,4,0);
+            int white=app ? 0 : std::min({p[0],p[1],p[2]});
+            int transparent=app ? 255-p[3] : white;
+            if (!app && dark) {
+                // Give dark blue lettering a readable minimum luminance at its original coverage.
+                int opacity=255-white;
+                p[0]=BYTE(std::max(int(p[0]),white+opacity*240/255));
+                p[1]=BYTE(std::max(int(p[1]),white+opacity*183/255));
+                p[2]=BYTE(std::max(int(p[2]),white+opacity*72/255));
+            }
+            for (int k=0;k<3;++k)
+                p[k]=BYTE(p[k]-white+(transparent*(dark ? (k ? 45 : 48) : 255)+127)/255);
+            p[3]=0;
+        }
+        if (!h) {
+            h=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_BITMAP|SS_NOTIFY,0,0,side,side,parent,
+                              reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
+            if (!h) {DeleteObject(image); return false;}
+            SetWindowSubclass(h,badgeProc,id,app);
+        }
+        SetWindowLongPtrW(h,GWLP_USERDATA,dark);
+        DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,LPARAM(image))));
+        if (SendMessageW(h,STM_GETIMAGE,IMAGE_BITMAP,0)!=LRESULT(image)) DeleteObject(image);
+    }
+    SetWindowPos(h,nullptr,px(x),px(y),side,side,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    return true;
+}
+void showAppIcon(ui::Window& win,bool visible,int x,int y,int size,bool dark) {
+    aboutImage(win,visible,true,x,y,size,dark);
+}
+bool showBadge(ui::Window& win,bool visible,int layout,int offset,bool dark) {
+    return aboutImage(win,visible,false,layout ? 134 : 667,(layout ? 114 : 80)-offset,layout ? 104 : 152,dark);
 }
 // DWM excludes the invisible resize border, matching WGC's physical pixel origin.
 std::optional<CropRect> detectClient(HWND hwnd, int w, int h) {
@@ -121,6 +657,35 @@ std::wstring wide(std::string_view s) {
     return text;
 }
 
+// NinaUI does not expose system language selection or script conversion.
+bool japaneseEnvironment(unsigned short id) {
+    return PRIMARYLANGID(id) == LANG_JAPANESE ||
+           PRIMARYLANGID(GetUserDefaultLangID()) == LANG_JAPANESE;
+}
+Locale resolveLocale(int selection,bool alternate,unsigned short id) {
+    if (!selection) {
+        if (!id) id = GetUserDefaultUILanguage();
+        if (PRIMARYLANGID(id) == LANG_JAPANESE) return Locale::ja;
+        if (PRIMARYLANGID(id) != LANG_CHINESE) return Locale::en;
+        auto sub = SUBLANGID(id);
+        selection = sub == SUBLANG_CHINESE_TRADITIONAL || sub == SUBLANG_CHINESE_HONGKONG ||
+                    sub == SUBLANG_CHINESE_MACAU ? 3 : 2;
+    }
+    if (selection == 2) return alternate ? Locale::zh_CN2 : Locale::zh_CN;
+    if (selection == 3) return alternate ? Locale::zh_TW2 : Locale::zh_TW;
+    return selection == 4 ? Locale::ja : Locale::en;
+}
+std::string traditionalText(std::string_view text) {
+    if (text.empty()) return {};
+    auto source = wide(text);
+    int n = LCMapStringEx(L"zh-Hant",LCMAP_TRADITIONAL_CHINESE,source.data(),int(source.size()),
+                          nullptr,0,nullptr,nullptr,0);
+    std::wstring result(n,0);
+    if (!n || !LCMapStringEx(L"zh-Hant",LCMAP_TRADITIONAL_CHINESE,source.data(),int(source.size()),
+                             result.data(),n,nullptr,nullptr,0)) return std::string(text);
+    return utf8(result);
+}
+
 static BOOL CALLBACK collect(HWND window, LPARAM data) {
     DWORD pid = 0, cloaked = 0;
     GetWindowThreadProcessId(window, &pid);
@@ -152,6 +717,11 @@ std::string foregroundTarget() {
 bool alive(HWND window, DWORD pid) {
     DWORD current = 0;
     return pid && pid != GetCurrentProcessId() && GetWindowThreadProcessId(window, &current) && pid == current;
+}
+bool supportsEnhancedRenderer() {
+    // Match Render12's minimum feature level. A null output probes the
+    // default adapter without allocating a persistent D3D12 device.
+    return SUCCEEDED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr));
 }
 Json adapters() {
     using Microsoft::WRL::ComPtr;

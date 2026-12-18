@@ -5,6 +5,9 @@ param(
     [string[]]$Capture=@(),
     [switch]$Images,
     [switch]$Motion,
+    [switch]$CursorWarp,
+    [string]$RetryPrefix="",
+    [switch]$RetryHud,
     [switch]$Scenes,
     [ValidateRange(1,3)][int]$ModelWorkers=1,
     [switch]$Ui,
@@ -19,6 +22,9 @@ param(
     [string]$BasedCandidate=""
 )
 $ErrorActionPreference="Stop"
+if ($RetryPrefix -and ($RequireBase -or $Performance -or $ComparePlus -or $PlusOptimizations -or $Images -or $Motion -or $Scenes -or $Ui)) {
+    throw 'Focused retries only support capture, cursor warp and HUD diagnostics on the standard build'
+}
 if (($ComparePlus -or $Performance) -and !$AllRenderers) {throw 'Use -AllRenderers for a paired or performance run'}
 if ($PlusOptimizations -and ($ComparePlus -or $RequireBase)) {throw 'Plus-only runs are diagnostic'}
 if ($BasedCandidate -and !$Performance) {throw 'Use -Performance with -BasedCandidate'}
@@ -93,6 +99,26 @@ foreach ($t in $spec.ui) { Add-Case "ui/$t" }
 if ($results.Count -ne 200) { throw "Expected 200 distinct cases" }
 # 仅普通版按固定 200 项的 98% 验收。实验版照常记录偏差，未测不计通过。
 $requiredPasses=if (!$PlusOptimizations) {196}
+$total=$results.Count
+if ($RetryPrefix) {
+    $previous="$RetryPrefix-$Renderer.json"
+    if ($Report -and [IO.Path]::GetFullPath($Report) -eq [IO.Path]::GetFullPath($previous)) {throw 'Choose a new report name'}
+    $prior=Get-Content -LiteralPath $previous -Raw | ConvertFrom-Json -AsHashtable
+    if ($prior.renderer -ne $Renderer -or $prior.manifestSha256 -ne $manifestHash -or
+        $prior.referenceSha256 -ne $spec.referenceSha256 -or $prior.plusOptimizations -or
+        $prior.configuration -ne $Configuration) {throw 'Incompatible retry source'}
+    $Capture=@($Capture | Where-Object { $mode=$_
+        @($spec.capture.checks | Where-Object {$prior.cases["capture/$mode/$_"] -in 'fail','untested'}).Count
+    })
+    foreach ($key in @($results.Keys)) {
+        if ($prior.cases[$key] -notin 'fail','untested' -or !(
+            ($key.StartsWith('capture/') -and $key.Split('/')[1] -in $Capture) -or
+            ($CursorWarp -and $key.EndsWith('/cursor-warp')) -or ($RetryHud -and $key -eq 'ui/hud-region-to-engine')
+        )) {$results.Remove($key)}
+    }
+    $total=$results.Count
+    $requiredPasses=$null
+}
 
 function Invoke-Probe($path,$mode,$lines,$count) {
     $p=[Diagnostics.Process]::new()
@@ -142,6 +168,7 @@ function Test-Same($a,$b,[switch]$Subset) {
     }
     return $a.Equals($b)
 }
+if (!$RetryPrefix) {
 $lines=foreach ($t in $spec.protocol) { if ($null -ne $t.line) { $t.line } }
 $ref=Invoke-Probe $ReferenceEngine "" $lines $spec.protocol.Count
 $cpp=Invoke-Probe $exe "--engine" $lines $spec.protocol.Count
@@ -164,6 +191,7 @@ for ($i=0;$i -lt $cpp.Count;$i++) {
     if (!$ok) { $notes[$key]=@{reference=$t.expected;candidate=$b} }
 }
 
+}
 function Test-PathUsed($s,$mode,$original) {
     $api=if ($mode.StartsWith("dxgi")) {"DXGI"} else {"WGC"}
     if ($s.capture_api -ne $api -or $s.hdr -ne ($mode -eq "wgc-hdr")) { return $false }
@@ -177,6 +205,7 @@ function Test-PathUsed($s,$mode,$original) {
 foreach ($m in $Capture) {
     if ($m -cnotin $spec.capture.modes) { throw "Invalid capture mode $m" }
     $options=@{Configuration=$Configuration;Desktop=$m.StartsWith("dxgi");Full=$m.EndsWith("-full")
+               FocusedRetry=[bool]$RetryPrefix
                Hdr=($m -eq "wgc-hdr");NoCursor=($m -ne "wgc-independent")}
     if ($m -in "wgc-cpu","wgc-d3d12") {
         if (!$Gpu) { throw "Provide a second adapter with -Gpu for $m" }
@@ -184,19 +213,23 @@ foreach ($m in $Capture) {
         $options.Transfer=if ($m -eq "wgc-cpu") {1} else {2}
     }
     $key="capture/$m"
+    $fpsOnly=$RetryPrefix -and $results.Contains("$key/positive-fps-and-output") -and
+        @($results.Keys -like "$key/*").Count -eq 1
+    $options.FpsOnly=$fpsOnly
+    $expectedCount=if ($fpsOnly) {1} else {4}
     try {
         if (!$referenceSamples.ContainsKey($key)) {
             $referenceSamples[$key]=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine | ConvertFrom-Json)
         }
         $a=$referenceSamples[$key]
-        if ($a.Count -ne 4 -or !(Test-PathUsed $a[0] $m $true)) { throw "Reference route not confirmed" }
+        if ($a.Count -ne $expectedCount -or !(Test-PathUsed $a[0] $m $true)) { throw "Reference route not confirmed" }
     } catch {
         $notes[$key]="Reference unavailable. $($_.Exception.Message)"
         continue
     }
     try {
         $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations | ConvertFrom-Json)
-        if ($b.Count -ne 4 -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
+        if ($b.Count -ne $expectedCount -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
     } catch {
         $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
         continue
@@ -209,7 +242,8 @@ foreach ($m in $Capture) {
         ($a[3].width -gt $a[0].width -and $a[3].width -eq $b[3].width -and $a[3].height -eq $b[3].height)
     )
     for ($i=0;$i -lt $checks.Count;$i++) {
-        Set-Verdict "$key/$($spec.capture.checks[$i])" $checks[$i]
+        $id="$key/$($spec.capture.checks[$i])"
+        if ($results.Contains($id)) {Set-Verdict $id $checks[$i]}
     }
     $notes[$key]=@{reference=$a;candidate=$b}
 }
@@ -250,7 +284,7 @@ if ($Images) {
     foreach ($j in 0..4) { Compare-Preview "image/geometry/$($spec.image.geometry[$j])" @(1,7,8,9,10)[$j] -1 }
 }
 
-if ($Motion -or $Scenes) {
+if ($Motion -or $Scenes -or $CursorWarp) {
     $criteria=$spec.generation.motion
     function Measure-Phases($s,$model,$factor) {
         $g=$s.generation
@@ -285,6 +319,7 @@ if ($Motion -or $Scenes) {
         }
     }
     $models=foreach ($model in $spec.generation.models) {
+        if ($RetryPrefix -and !$results.Contains("generation/$model/cursor-warp")) {continue}
         try {
             Test-ModelFiles $ReferenceEngine $model
             Test-ModelFiles $exe $model
@@ -293,9 +328,27 @@ if ($Motion -or $Scenes) {
     }
     if ($Scenes) { . "$PSScriptRoot/Scenes.ps1" }
     $smoke="$PSScriptRoot/Smoke.ps1"
+    if ($CursorWarp) {
+        foreach ($model in $models) {
+            $key="generation/$model/cursor-warp"
+            $options=@{Configuration=$Configuration;Model=$model;CursorWarp=$true;FocusedRetry=[bool]$RetryPrefix}
+            try {
+                if (!$referenceSamples.ContainsKey($key)) {
+                    $referenceSamples[$key]=& $smoke @options -ReferenceEngine $ReferenceEngine
+                }
+                $a=$referenceSamples[$key]
+                $notes[$key]=@{reference=$a}
+                if ([math]::Abs($a.points[1]-$a.points[0]-0.7*$a.width/0.97) -gt 2) {throw 'Reference warp displacement mismatch'}
+                $b=& $smoke @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations
+                $notes[$key].candidate=$b
+                Set-Verdict $key ($a.width -eq $b.width -and [math]::Abs($a.points[0]-$b.points[0]) -le 2 -and
+                    [math]::Abs($a.points[1]-$b.points[1]) -le 2)
+            } catch {$notes["$key/error"]=$_.Exception.Message}
+        }
+    }
     # Workers only collect WGC data for their own HWND. All scoring and
     # duplicate checks stay on the main thread, along with DXGI and UI.
-    $runs=$models | ForEach-Object -Parallel {
+    $runs=$models | Where-Object {$Motion -or $Scenes} | ForEach-Object -Parallel {
         $ErrorActionPreference="Stop"
         $model=$_
         $cache=$using:referenceSamples
@@ -365,8 +418,8 @@ if ($Motion -or $Scenes) {
     }
 }
 
-if ($Ui) {
-    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations
+if ($Ui -or ($RetryPrefix -and $results.Contains('ui/hud-region-to-engine'))) {
+    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations -HudOnly:([bool]$RetryPrefix)
     foreach ($name in $uiResult.cases.Keys) { Set-Verdict "ui/$name" $uiResult.cases[$name] }
     $notes.ui=$uiResult.notes
 }
@@ -375,7 +428,7 @@ $failed=@($results.Values -eq "fail").Count
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
 if ((Get-FileHash -LiteralPath $manifest).Hash -ne $manifestHash) {throw "Manifest changed during the run"}
 Assert-FluxReference $spec
-$eligible=if (!$PlusOptimizations) {$passed -ge $requiredPasses}
+$eligible=if (!$PlusOptimizations -and !$RetryPrefix) {$passed -ge $requiredPasses}
 $summary=[ordered]@{
     round=$round;renderer=$Renderer;referenceVersion=$spec.referenceVersion
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
@@ -384,15 +437,16 @@ $summary=[ordered]@{
     manifestSha256=$manifestHash
     candidateSha256=$candidateHash
     utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration;modelWorkers=$ModelWorkers
-    passed=$passed;failed=$failed;untested=200-$passed-$failed
-    plusOptimizations=$PlusOptimizations.IsPresent;diagnosticOnly=$PlusOptimizations.IsPresent
-    percent=$passed/2;requiredPasses=$requiredPasses;checkpoint=$eligible
+    passed=$passed;failed=$failed;untested=$total-$passed-$failed
+    plusOptimizations=$PlusOptimizations.IsPresent;diagnosticOnly=($PlusOptimizations -or $RetryPrefix)
+    percent=if (!$RetryPrefix) {$passed/2};requiredPasses=$requiredPasses;checkpoint=$eligible
     eligible=$eligible;cases=$results;notes=$notes
 }
+if ($RetryPrefix) { $summary.retryOf=$prior.round }
 if ($Report) { $summary | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $Report -Encoding utf8 }
 foreach ($group in "protocol","config","capture","image","generation","ui") {
     $values=@(foreach ($key in $results.Keys) { if ($key.StartsWith("$group/")) { $results[$key] } })
     "$group  $(@($values -eq 'pass').Count)/$($values.Count) passed, $(@($values -eq 'fail').Count) failed"
 }
-"$passed/200 ($($summary.percent)%), $failed failed, $($summary.untested) untested"
+"$passed/$total passed, $failed failed, $($summary.untested) untested"
 if ($RequireBase -and !$summary.eligible) { throw "base requires at least $requiredPasses/200 passes (98%)" }

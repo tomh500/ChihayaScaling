@@ -1,7 +1,21 @@
 // FluxScale UI strings adapted for NinaUI. See NOTICE.txt.
 #pragma once
+#include <atomic>
 #include <string>
+#include <string_view>
 namespace chihaya {
+enum class Locale { en, zh_CN, zh_CN2, zh_TW, zh_TW2, ja };
+Locale resolveLocale(int selection,bool alternate,unsigned short id = 0);
+bool japaneseEnvironment(unsigned short id);
+std::string traditionalText(std::string_view text);
+inline std::atomic<Locale> activeLocale{resolveLocale(0,false)};
+inline bool annotateJapanese = false;
+inline bool isChinese(Locale locale) { return locale != Locale::en && locale != Locale::ja; }
+inline constexpr auto japanesePrompt = "何意味？这里全是片假名，还不如看英语呢";
+inline constexpr auto japanesePromptPlain = "没关系";
+inline constexpr auto japanesePromptAnnotated = "说得有道理";
+inline constexpr auto japanesePromptEnglish = "帮我切换到英语吧";
+inline constexpr auto japanesePromptCancel = "取消";
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
     {"crop","Border crop","边框裁剪"},
@@ -38,8 +52,8 @@ inline constexpr Translation dictionary[] = {
     {"settings","Settings","设置"},
     {"appearance","Interface","界面"},
     {"language","Language","语言"},
+    {"terminology","Terminology","为简体中文启用国语支持"},
     {"system","System default","跟随系统"},
-    {"restart","The new language takes effect on restart.","语言设置将在下次启动时生效。"},
     {"about","About","软件信息"},
     {"engineInfo","Frame generation","插帧引擎"},
     {"uiInfo","Interface library","界面库"},
@@ -51,7 +65,36 @@ inline constexpr Translation dictionary[] = {
     {"qualityLabel","Quality","画质"},
     {"captureLabel","Capture","捕获"},
     {"renderLabel","Rendering","渲染选项"},
-    {"manage","Manage","管理"},
+    {"manage","Profiles","配置管理"},
+    {"displayPage","Display & output","显示与输出"},
+    {"gpuPage","GPU & transfer","GPU 与传输"},
+    {"renderGpu","Render GPU","渲染显卡"},
+    {"transfer","Transfer","跨卡传输"},
+    {"transferLimit","Resolution limit","传输分辨率"},
+    {"present","Presentation","呈现策略"},
+    {"blend","Blending","混合策略"},
+    {"theme","Theme","主题"},
+    {"light","Light","浅色"},
+    {"dark","Dark","深色"},
+    {"experimental","Experimental features","实验功能"},
+    {"license","Licenses","许可声明"},
+    {"thirdParty","Third-party licenses","第三方许可"},
+    {"fullLicense","View full license","查看完整许可"},
+    {"licenseError","Cannot open LICENSE","无法打开 LICENSE"},
+    {"licenseSummary","© 2026 tomh500. Original contributions to ChihayaScaling are licensed under Nina 1.0 (Apache 2.0 with additional terms). Use, modification and redistribution are subject to those terms, including restrictions on copyleft distribution. No warranty of merchantability or fitness for a particular purpose is provided. Third-party components and models remain subject to their respective licenses.",
+     "© 2026 tomh500。ChihayaScaling 的原创部分按 Nina 1.0（Apache 2.0 加附加条款）许可使用、修改和再分发，禁止按许可中列明的受限条款再分发。本软件不提供任何担保，包括适销性和特定用途适用性担保。第三方组件及模型归各自权利人所有，适用各自的许可。"},
+    {"closeLicenses","Close","关闭"},
+    {"credits","Acknowledgments · FluxScale by kldhsh123 and contributors","鸣谢 · FluxScale 的 kldhsh123 及贡献者"},
+    {"notices","Full notices are in NOTICE.txt beside the executable.","完整声明见程序目录下的 NOTICE.txt。"},
+    {"weightsLicense","FlyHigh model weights","FlyHigh 模型权重"},
+    {"focusTarget","Capture foreground window after 5 seconds","5 秒后捕获前台窗口"},
+    {"cancelIn","Cancel ({0} s)","取消（{0} 秒）"},
+    {"newProfile","New profile","新建配置"},
+    {"captureCursor","Capture cursor","捕获光标"},
+    {"independentCursor","Independent cursor","独立光标"},
+    {"curve","Performance chart","性能曲线"},
+    {"row","Row ","第 "},
+    {"rowEnd",""," 行"},
     {"copyProfile","Make copy","创建副本"},
     {"renameProfile","Rename","重命名"},
     {"removeProfile","Delete profile","删除配置"},
@@ -76,7 +119,8 @@ inline constexpr Translation dictionary[] = {
     {"regionHint","Drag over HUD elements to keep them out of interpolation.","拖动框选 HUD 区域，插帧时将保留这些区域的原始画面。"},
     {"regionTitle","Protected regions","HUD 保护区域"},
     {"reference","Reference image","选择参考图片"},
-    {"undo","Undo last","撤销上一个"},
+    {"undo","Undo","撤销"},
+    {"redo","Redo","重做"},
     {"clearRegions","Clear all","清除全部"},
     {"revertRegions","Revert edits","还原本次修改"},
     {"imageError","Cannot load reference image","无法加载参考图片"},
@@ -88,7 +132,7 @@ inline constexpr Translation dictionary[] = {
     {"reset", "Reset settings", "恢复默认值"},
     {"generation", "Frame generation", "帧生成"},
     {"mode", "Frame generation mode", "插帧方式"},
-    {"target", "Target output FPS", "目标输出帧率（FPS）"},
+    {"target", "Target FPS", "目标帧率"},
     {"fast", "Performance mode (lower GPU load)", "性能模式（降低显卡负载）"},
     {"scaling", "Super resolution", "超分辨率"},
     {"outputSettings", "Output settings", "输出设置"},
@@ -136,9 +180,6 @@ inline constexpr Translation dictionary[] = {
     {"engine.lost", "Graphics device lost", "图形设备丢失"},
     {"engine.dx12", "DX12 initialization failed", "DX12 引擎初始化失败"},
     {"renderer", "Rendering engine", "渲染引擎"},
-    {"dx12", "DX12 · Performance", "DX12 · 最新技术与性能优化"},
-    {"dx11-enhanced", "DX11 Enhanced · Balanced", "DX11E · 性能与兼容平衡"},
-    {"dx11", "DX11 · Stable", "DX11 · 稳定兼容"},
     {"engine.timeout", "Capture timed out", "捕获超时"},
     {"engine.resize", "Source size changed. Restart capture.", "源窗口尺寸变化，请重新启动"},
     {"engine.active", "Session already running", "已有会话"},
@@ -168,7 +209,7 @@ inline constexpr Translation dictionary[] = {
     {"adaptive", "Adaptive · up to 4×", "自适应 · 最高 4×"},
     {"fixed3", "Fixed 3×", "固定 3×"},
     {"fixed4", "Fixed 4×", "固定 4×"},
-    {"pacer", "FlyHigh Pacer · low latency auto", "FlyHigh Pacer · 低延迟自适应"},
+    {"pacer", "FlyHigh Pacer", "FlyHigh Pacer · 低延迟自适应"},
     {"quick", "Quick presets", "快速预设"},
     {"Competitive", "Competitive", "竞技游戏"},
     {"Balanced", "Balanced", "平衡"},
@@ -197,15 +238,7 @@ inline constexpr Translation dictionary[] = {
     {"manualPause","Paused","已手动暂停"},
     {"gpu", "Frame generation and scaling GPU", "插帧与缩放 GPU"},
     {"gpuCursor", "GPU and cursor", "GPU 与光标"},
-    {"auto", "Auto · Recommended", "Auto · 推荐"},
-    {"rendererAutoInfo", "Auto selects DX11 Enhanced and falls back to DX11 if needed.",
-     "Auto 默认使用 DX11E，遇到兼容问题时回退到 DX11。"},
-    {"rendererDx12Info", "DX12 · Newest technology; broad stability testing is ongoing.",
-     "DX12 · 最新技术与优化，稳定性仍在扩大测试。"},
-    {"rendererDx11eInfo", "DX11 Enhanced · Balanced performance and compatibility.",
-     "DX11E · 性能与兼容性平衡，适合大多数设备。"},
-    {"rendererDx11Info", "DX11 · Most stable and compatible.",
-     "DX11 · 最稳定、兼容性最高。"},
+    {"auto", "Auto", "自动"},
     {"high", "High performance", "高性能"},
     {"low", "Power saving", "节能"},
     {"captureCard", "Capture GPU", "捕获 GPU"},
@@ -224,7 +257,6 @@ inline constexpr Translation dictionary[] = {
     {"font", "Font size", "字号"},
     {"color", "Text color", "文字颜色"},
     {"motionPasses", "Motion passes", "运动估计次数"},
-    {"smart", "Adaptive motion resolution (experimental)", "智能调节运动分辨率（实验性）"},
     {"cursorScale", "Cursor size (%)", "光标大小 (%)"},
     {"osdFps","Input / output FPS","输入 / 输出 FPS"},
     {"osdCapture","Capture / P95","捕获延迟 / P95"},
@@ -287,9 +319,7 @@ inline constexpr Translation dictionary[] = {
     {"engine.capture","Capture failed.","捕获失败。"},
     {"engine.pending","This option is not available in the C++ port yet.","此选项尚未移植到 C++。"},
 };
-inline bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
-inline std::string tr(std::string_view key) {
-    for (auto& row : dictionary) if (key == row.key) return chinese ? row.zh : row.en;
-    return std::string(key);
-}
+std::string tr(std::string_view key);
+std::string_view katakanaEnglish(std::string_view word);
+inline bool katakana(wchar_t c) { return c >= L'ァ' && c <= L'ヿ' && c != L'・'; }
 }

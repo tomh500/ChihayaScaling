@@ -4,7 +4,24 @@
 #include "Strings.h"
 
 namespace chihaya {
-constexpr int leftHud = 240, topHud = 216, hudWidth = 480, hudHeight = 270;
+constexpr int leftHud = 40, topHud = 256, hudWidth = 480, hudHeight = 270;
+
+void RegionEdit::replace(Json next) {
+    if (areas == next) return;
+    if (past.size() >= 64) past.erase(past.begin());
+    past.push_back(std::move(areas));
+    areas = std::move(next);
+    future.clear();
+}
+
+void RegionEdit::step(bool redo) {
+    auto& from = redo ? future : past;
+    auto& to = redo ? past : future;
+    if (from.empty() || dragging || !active) return;
+    to.push_back(std::move(areas));
+    areas = std::move(from.back());
+    from.pop_back();
+}
 
 void beginRegion(RegionEdit& edit, ui::Point p) {
     if (!edit.active || edit.areas.size() >= 16 || p.x < leftHud || p.x > leftHud + hudWidth || p.y < topHud ||
@@ -22,16 +39,14 @@ void moveRegion(RegionEdit& edit, ui::Point p, bool held) {
     edit.ty = normalize(p.y - topHud, hudHeight);
     if (!held) {
         edit.dragging = false;
-        if (abs(edit.x - edit.tx) > 20 && abs(edit.y - edit.ty) > 20) edit.areas.push_back(edit.bounds());
+        if (abs(edit.x - edit.tx) > 20 && abs(edit.y - edit.ty) > 20) {
+            auto next = edit.areas;
+            next.push_back(edit.bounds());
+            edit.replace(std::move(next));
+        }
     }
 }
 void drawRegions(ui::Canvas& canvas, ui::Window& win, RegionEdit& edit) {
-    if (edit.dragging && edit.active) {
-        ui::Point p{};
-        bool down = pointerPosition(win, p);
-        moveRegion(edit, p, down);
-        if (down) canvas.request_frame();
-    }
     ui::Rect area{{leftHud, topHud}, {hudWidth, hudHeight}};
     canvas.fill_rect(area, {28, 38, 55});
     if (!edit.reference.empty()) {
@@ -46,7 +61,7 @@ void drawRegions(ui::Canvas& canvas, ui::Window& win, RegionEdit& edit) {
         int left = MulDiv(x, hudWidth, 10000), top = MulDiv(y, hudHeight, 10000);
         ui::Rect box{{leftHud + left, topHud + top},
                      {std::max(1, MulDiv(u, hudWidth, 10000) - left), std::max(1, MulDiv(v, hudHeight, 10000) - top)}};
-        if (win.backend() == ui::GraphicsBackend::GDIPlus)
+        if (win.backend() != ui::GraphicsBackend::GDI)
             canvas.fill_rect(box, {68, 231, 212, 70});
         else if (edit.reference.empty())
             canvas.fill_rect(box, {39, 91, 98});

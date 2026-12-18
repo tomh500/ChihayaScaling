@@ -38,6 +38,7 @@
     <ClCompile Include="Preview.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Profiles.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Settings.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="Strings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Camera.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Camera.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Render.cpp"><Filter>源文件</Filter></ClCompile>

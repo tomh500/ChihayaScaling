@@ -1,5 +1,6 @@
 param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$Desktop, [string]$Model="", [string]$Gpu="", [ValidateRange(0,2)][int]$Transfer=0, [switch]$Full, [switch]$Smart, [switch]$Hdr, [switch]$NoCursor, [string]$ReferenceEngine="", [switch]$Images, [ValidateRange(0,10)][int[]]$ImageCases=(0..10), [ValidateRange(2,4)][int[]]$Motion,
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
+    [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations)
 $ErrorActionPreference="Stop"
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
@@ -7,13 +8,32 @@ $sampler=$exe
 if($ReferenceEngine){
     if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne (Get-Content -Raw "$PSScriptRoot/Parity.json"|ConvertFrom-Json).referenceSha256) { throw "Unexpected reference binary" }
     $exe=$ReferenceEngine
-}else{
+}elseif (!$FocusedRetry){
     $test=Start-Process $exe -ArgumentList "--self-test" -WindowStyle Hidden -PassThru -Wait
     if ($test.ExitCode) { throw "Core test failed $($test.ExitCode)" }
 }
 
 # A synthetic, animated window owned by this test. Never select a user's window.
 Add-Type -AssemblyName System.Windows.Forms
+if ($CursorWarp -or (!$NoCursor -and !$Desktop -and !$Images -and !$Scenes -and !$Motion)) {
+    if (!('CursorTarget' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class CursorTarget {
+    [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpi);
+    [DllImport("user32")] static extern bool SetWindowPos(IntPtr h,IntPtr z,int x,int y,int w,int height,int flags);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(long p);
+    public static bool Place(IntPtr h,int x,int y,int dx,int dy) {
+        SetWindowPos(h,(IntPtr)(-1),x-dx,y-dy,0,0,0x11);
+        return WindowFromPoint(((long)y<<32)|(uint)x)==h;
+    }
+}
+'@
+    }
+    $oldDpi=[CursorTarget]::SetThreadDpiAwarenessContext(-4)
+}
+if ($Desktop -or $Full) { & "$PSScriptRoot/Ui.ps1" -ControlsOnly }
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling capture test"
 $form.StartPosition="CenterScreen"
@@ -23,6 +43,30 @@ $box=[Windows.Forms.Panel]::new()
 $box.BackColor=[Drawing.Color]::Orange
 $box.Size=[Drawing.Size]::new(72,72)
 $form.Controls.Add($box)
+if ($CursorWarp) {
+    . "$PSScriptRoot/Images.ps1"
+    if (!('CursorProbe' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class CursorProbe {
+    [DllImport("user32.dll")] static extern bool GetCursorInfo([In,Out]int[] data);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long p);
+    public static string Inspect() {
+        var data=new int[]{24,0,0,0,0,0};
+        GetCursorInfo(data);
+        var hit=WindowFromPoint(((long)data[5]<<32)|(uint)data[4]);
+        return $"flags={data[1]}, position={data[4]},{data[5]}, hit={hit}";
+    }
+}
+'@
+    }
+    $form.FormBorderStyle="None"
+    $form.StartPosition="Manual"
+    $form.Location=[Drawing.Point]::new(16,16)
+    $form.TopMost=$true
+    $form.Cursor=[Windows.Forms.Cursors]::Arrow
+}
 if ($Motion -or $Scenes) {
     if (!$Model -or $Images -or $Desktop -or $Full) { throw "Motion needs a model and WGC preview" }
     . "$PSScriptRoot/Motion.ps1"
@@ -90,6 +134,14 @@ function Wait-EngineState($expected,$width=0) {
     $timeout=if ($ReferenceEngine -and $Model -and $expected -eq "running") {240} elseif ($Model) {30} else {8}
     $timer=[Diagnostics.Stopwatch]::StartNew()
     for ($i=0;$timer.Elapsed.TotalSeconds -lt $timeout;$i++) {
+        if (($Desktop -or $Full) -and $i%30 -eq 0 -and [ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {
+            $form.Activate()
+            if (![ChihayaControls]::SetForegroundWindow($form.Handle)) {
+                $form.BringToFront()
+                try { [ChihayaControls]::FocusTestWindow($form.Handle) }
+                catch { if ($timer.Elapsed.TotalSeconds -gt 5) {throw} }
+            }
+        }
         if ($Motion -or $Scenes) { $form.BackgroundImage=$patterns[$i%2] } elseif (!$Images) { $box.Left=($i*7)%360 }
         [Windows.Forms.Application]::DoEvents()
         if ($Motion -or $Scenes) { Start-Sleep -Milliseconds 66 } else { Start-Sleep -Milliseconds 32 }
@@ -97,6 +149,13 @@ function Wait-EngineState($expected,$width=0) {
         $s=Invoke-EngineRequest @{command="status"}
         if ($s.state -eq "error") { throw ($s | ConvertTo-Json -Compress) }
         $ready=if ($Images) {$s.frames -ge 1} else {$s.frames -gt 1 -and (!$Model -or $s.generated -gt 0)}
+        # The engine initially reports zero until its first half-second FPS sample.
+        if ($FpsOnly -and $timer.Elapsed.TotalSeconds -lt 2) { $ready=$false }
+        if ($independent -and !$CursorWarp -and !$s.cursor_draws) {
+            $ready=$false
+            $pt=[Windows.Forms.Cursor]::Position
+            $null=[CursorTarget]::Place($form.Handle,$pt.X,$pt.Y,240,135)
+        }
         if ($s.state -eq $expected -and (!$width -or $s.width -ge $width) -and ($expected -ne "running" -or $ready)) {
             if (!$ReferenceEngine -and $expected -eq "running" -and $Smart -and (!$s.smart -or $s.pair_ms -le 0 -or $s.mid_ms -le 0)) { continue }
             if (!$ReferenceEngine -and !$Images -and $expected -eq "running" -and $Gpu -and (!$s.cross_gpu -or $s.recovered -or ($Transfer -eq 2 -and $s.transfer -ne "d3d12"))) { throw "Requested cross-GPU path was not used" }
@@ -108,8 +167,13 @@ function Wait-EngineState($expected,$width=0) {
 }
 $started=$false
 try {
-    if($Desktop){$form.TopMost=$true}
-    if (!$Desktop -and !$NoCursor -and !$Images -and !$Motion -and !$Scenes) {
+    if($Desktop -or $Full){$form.TopMost=$true}
+    if ($FpsOnly) {
+        $form.StartPosition="Manual"
+        $form.Location=[Drawing.Point]::new(32,32)
+    }
+    $independent=!$Desktop -and !$NoCursor -and !$Images -and !$Motion -and !$Scenes
+    if ($independent -and !$CursorWarp) {
         # Put the synthetic target under the pointer without moving the user's cursor.
         $pt=[Windows.Forms.Cursor]::Position
         $form.StartPosition="Manual"
@@ -124,7 +188,50 @@ try {
     if ((Read-EngineLine).event -ne "ready") { throw "Missing handshake" }
     $target=(Invoke-EngineRequest @{command="list_windows"}).windows | Where-Object { $_.hwnd -eq "$($form.Handle)" -and $_.pid -eq $PID }
     if (!$target) { throw "Missing test window" }
-    if ($Scenes) {
+    if ($CursorWarp) {
+        $null=Invoke-EngineRequest @{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;osd=0
+            independent=$true;cursor=$false;warp=$true;fg=$true;model=$Model;fast=$true;internal=1;factor=2}
+        $state=Wait-EngineState "running" 480 | ConvertFrom-Json
+        if ($state.generation.model -ne $Model -or $state.output_scale -ne 1) {throw 'Unexpected cursor test route'}
+        # Measure the leading white edge of the pointer on a dark background at two positions.
+        # Move the synthetic target instead of taking control of the user's pointer.
+            $points=foreach ($fraction in 0.15,0.85) {
+                $x=[int]($form.ClientSize.Width*$fraction)
+                $pt=[Windows.Forms.Cursor]::Position
+                $frame=$null
+                $before=$state.cursor_draws
+                for ($i=0;$i -lt 90;$i++) {
+                    $hit=[CursorTarget]::Place($form.Handle,$pt.X,$pt.Y,$x,135)
+                    $box.Left=($i*11)%360
+                    [Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 65
+                    $state=Invoke-EngineRequest @{command="status"}
+                    if ($hit -and $pt -eq [Windows.Forms.Cursor]::Position) {
+                        if ($state.cursor_draws -le $before+2) {continue}
+                        $sample=Read-Preview $p.Id
+                        if ($pt -eq [Windows.Forms.Cursor]::Position) { $frame=$sample; break }
+                    }
+                    $pt=[Windows.Forms.Cursor]::Position
+                    $before=$state.cursor_draws
+                }
+                if (!$frame) {throw "No stable cursor sample ($before -> $($state.cursor_draws)), $([CursorProbe]::Inspect()), target=$($form.Handle), $($form.Bounds)"}
+                $cx=[int]($frame.w/2+($fraction-0.5)*$state.width/0.97)
+                $cy=[int]($frame.h/2)
+                $first=100
+                for ($j=$cy-8;$j -lt $cy+40;$j++) {
+                    for ($k=$cx-16;$k -lt $cx+24;$k++) {
+                        $b=8+3*($j*$frame.w+$k)
+                        if ($frame.bytes[$b] -gt 180 -and $frame.bytes[$b+1] -gt 180 -and $frame.bytes[$b+2] -gt 180) {
+                            $first=[math]::Min($first,($k-$cx))
+                        }
+                    }
+                }
+                if ($first -eq 100) {throw 'No cursor pixels in preview'}
+                $first+$cx
+            }
+            @{points=$points;width=$state.width;generated=$state.generated;draws=$state.cursor_draws}
+        $null=Invoke-EngineRequest @{command="stop"}
+    } elseif ($Scenes) {
         Invoke-SceneTests
     } elseif ($Motion) {
         Invoke-MotionTests
@@ -133,12 +240,14 @@ try {
     } else {
         $null=Invoke-EngineRequest @{command="start";hwnd=$target.hwnd;pid=$PID;dxgi=$Desktop.IsPresent;filter=4;osd=2;gpu=$Gpu;capture_gpu=1;transfer=$Transfer;gpu_fallback=$false;independent=(!$Desktop -and !$NoCursor);hdr=$Hdr.IsPresent;fg=[bool]$Model;model=$Model;smart=$Smart.IsPresent;full=$Full.IsPresent}
         Wait-EngineState "running" 480
+        if (!$FpsOnly) {
         $null=Invoke-EngineRequest @{command="toggle_pause"}
         Wait-EngineState "paused"
         $null=Invoke-EngineRequest @{command="toggle_pause"}
         Wait-EngineState "running" 480
         $form.ClientSize=[Drawing.Size]::new(640,360)
         Wait-EngineState "running" 640
+        }
         if ((Invoke-EngineRequest @{command="stop"}).state -ne "idle") { throw "Stop failed" }
     }
     $null=Invoke-EngineRequest @{command="shutdown"}
@@ -148,6 +257,7 @@ try {
     if ($Motion -or $Scenes) { foreach ($bmp in $patterns) { $bmp.Dispose() } }
     if ($Images) { $form.BackgroundImage.Dispose() }
     $form.Dispose()
+    if ($oldDpi) { $null=[CursorTarget]::SetThreadDpiAwarenessContext($oldDpi) }
     if ($started -and !$p.HasExited) {
         $p.StandardInput.Close()
         if (!$p.WaitForExit(5000)) { $p.Kill() }

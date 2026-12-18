@@ -156,6 +156,8 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
         overCrop()) {
         if (ci.hCursor != o.lastCursor) cursorImage(d, o, ci.hCursor);
         float k = fitScale(float(w), float(h), float(sw), float(sh), c.ratio), scale = c.cursorScale;
+        // Match the 3% guard band of the warped frame, around the image center.
+        if (c.cursorWarp) k /= 0.97f;
         float x = w * 0.5f + ((ci.ptScreenPos.x - r.left + 0.5f) / o.crop.w - 0.5f) * sw * k - o.hotspot.x * scale;
         float y = h * 0.5f + ((ci.ptScreenPos.y - r.top + 0.5f) / o.crop.h - 0.5f) * sh * k - o.hotspot.y * scale;
         draw(o.pointer, x, y, 128 * scale, 128 * scale);

@@ -32,7 +32,7 @@ struct Config {
     int filter, factor, queue, latency;
     std::string model;
     bool pin, staticHud, decisive, coherent, contrail, linear;
-    bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent;
+    bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;
     int osd, font, corner, opacity, color;
     float cursorScale;
     std::string screen, gpu;

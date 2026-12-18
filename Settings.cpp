@@ -16,7 +16,8 @@ const Json defaults = Json::parse(R"({
     "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":false, "Cursor":false,
     "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
     "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
-    "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":0, "Corner":0, "Color":0,
+    "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":1, "Corner":0, "Color":0,
+    "CustomPreset":false,
     "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
     "Independent":false, "PointerScale":100, "ProcessName":null, "WindowKey":null,
@@ -102,6 +103,7 @@ Json settings(const Json& profile) {
 }
 
 Json preset(Json s, int index) {
+    s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key :
          {"Full", "SuperResolutionEnabled", "Generate", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
@@ -370,6 +372,7 @@ Config::Config(const Json& j) {
     pacer = j.value("pacer", false);
     full = j.value("full", false);
     fg = j.value("fg", false);
+    cursorWarp = fg && j.value("warp", false);
     sharp = j.value("sharp", false);
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);

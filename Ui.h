@@ -15,7 +15,27 @@ void syncPreview(Preview&, Host&);
 void configureOutput(ui::Window&, Surface&);
 void showOutput(ui::Window&);
 void setIcon(ui::Window&);
-void showAppIcon(ui::Window&, bool visible, int x, int y, int size);
+ui::Size mainSize();
+bool supportsEnhancedRenderer();
+std::string systemFont();
+bool styleInput(ui::Widget&,bool dark);
+void titleTheme(ui::Window&,bool dark);
+void replaceLabels(ui::ComboBox&, const ui::WidgetOptions&);
+void centerDialog(ui::Window& owner, ui::Window& shade, ui::Window& dialog);
+void hudShortcuts(ui::Window&, ui::Window&, ui::Button&, ui::Button&);
+void animate(ui::Widget&);
+struct Transition {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point since{};
+    float start = 0, target = 0;
+    float sample(float value, float milliseconds = 160);
+};
+bool inputFocused(ui::Widget&);
+struct RegionEdit;
+void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
+void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
+bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark);
+bool openLicense(ui::Window&);
 struct Hotkeys {
     unsigned pending = 0, registered = 0;
 };
@@ -29,6 +49,9 @@ std::string cropSummary(const Json&);
 
 struct RegionEdit {
     Json areas = Json::array(), initial;
+    std::vector<Json> past, future;
+    void replace(Json next);
+    void step(bool redo);
     std::string reference;
     bool active = false, dragging = false;
     int x = 0, y = 0, tx = 0, ty = 0;
