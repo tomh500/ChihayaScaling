@@ -11,6 +11,9 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#ifdef CHI_FILTERS
+#include "VulkanFilters.h"
+#endif
 
 namespace chihaya {
 static void checkVk(VkResult result) {
@@ -36,9 +39,15 @@ struct VulkanOutput::State {
     void* mapped{};
     VkPhysicalDeviceMemoryProperties memory{};
     std::string name;
+#ifdef CHI_FILTERS
+    std::unique_ptr<VulkanFilters> filters;
+#endif
     ~State() {
         if (device) {
             vkDeviceWaitIdle(device);
+#ifdef CHI_FILTERS
+            filters.reset();
+#endif
             if (mapped) vkUnmapMemory(device,host);
             vkDestroyCommandPool(device,pool,nullptr);
             vkDestroyFence(device,fence,nullptr);
@@ -98,6 +107,7 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     std::vector<VkPhysicalDevice> devices(n);
     checkVk(vkEnumeratePhysicalDevices(s.instance,&n,devices.data()));
     VkPhysicalDevice physical{};
+    int best=-1;
     for (auto candidate:devices) {
         vkGetPhysicalDeviceQueueFamilyProperties(candidate,&n,nullptr);
         std::vector<VkQueueFamilyProperties> queues(n);
@@ -108,7 +118,11 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
             if (!supported || !(queues[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
             VkPhysicalDeviceProperties props{};
             vkGetPhysicalDeviceProperties(candidate,&props);
-            if (physical && props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
+            int rank=props.deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 :
+                     props.deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                     props.deviceType==VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 1;
+            if (rank<=best) break;
+            best=rank;
             physical=candidate;
             family=i;
             s.name=props.deviceName;
@@ -147,6 +161,9 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     sc.imageExtent=s.size=caps.currentExtent;
     sc.imageArrayLayers=1;
     sc.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+#ifdef CHI_FILTERS
+    sc.imageUsage|=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+#endif
     sc.preTransform=caps.currentTransform;
     sc.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;
@@ -187,20 +204,34 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     ic.mipLevels=ic.arrayLayers=1;
     ic.samples=VK_SAMPLE_COUNT_1_BIT;
     ic.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+#ifdef CHI_FILTERS
+    ic.usage|=VK_IMAGE_USAGE_SAMPLED_BIT;
+#endif
     checkVk(vkCreateImage(s.device,&ic,nullptr,&s.image));
     vkGetImageMemoryRequirements(s.device,s.image,&req);
     s.allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,s.gpu);
     checkVk(vkBindImageMemory(s.device,s.image,s.gpu,0));
+#ifdef CHI_FILTERS
+    s.filters=std::make_unique<VulkanFilters>();
+    s.filters->init(s,physical);
+#endif
 }
 
-void VulkanOutput::present(const void* bgra,unsigned pitch,bool linear) {
+void VulkanOutput::present(const void* bgra,unsigned pitch,ScaleFilter filter,float strength) {
     auto& s=*state;
+    bool shader=filter>=ScaleFilter::Enhance;
+#ifdef CHI_FILTERS
+    if (filter>ScaleFilter::Nis) throw std::runtime_error("Invalid Vulkan filter");
+#else
+    if (shader) throw std::runtime_error("Vulkan filters unavailable");
+#endif
     const unsigned row=s.input.width*4;
     if (!bgra || pitch<row) throw std::runtime_error("Invalid BGRA input");
     checkVk(vkWaitForFences(s.device,1,&s.fence,VK_TRUE,1000000000));
     uint32_t index{};
     checkVk(vkAcquireNextImageKHR(s.device,s.swap,1000000000,s.acquired,VK_NULL_HANDLE,&index));
-    for (unsigned y=0;y<s.input.height;++y)
+    if (pitch==row) std::memcpy(s.mapped,bgra,size_t(row)*s.input.height);
+    else for (unsigned y=0;y<s.input.height;++y)
         std::memcpy(static_cast<char*>(s.mapped)+size_t(row)*y,static_cast<const char*>(bgra)+size_t(pitch)*y,row);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     checkVk(vkBeginCommandBuffer(s.cmd,&begin));
@@ -213,8 +244,9 @@ void VulkanOutput::present(const void* bgra,unsigned pitch,bool linear) {
         b.newLayout=to;
         b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
-        vkCmdPipelineBarrier(s.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
-            dst ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&b);
+        auto stage=dst==VK_ACCESS_SHADER_READ_BIT ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT :
+                   dst ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+        vkCmdPipelineBarrier(s.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,stage,0,0,nullptr,0,nullptr,1,&b);
     };
     auto target=s.targets[index];
     constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,read=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -223,16 +255,25 @@ void VulkanOutput::present(const void* bgra,unsigned pitch,bool linear) {
     copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
     copy.imageExtent={s.input.width,s.input.height,1};
     vkCmdCopyBufferToImage(s.cmd,s.upload,s.image,write,1,&copy);
-    transition(s.image,write,read,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
-    transition(target,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkImageBlit region{};
-    region.srcSubresource=region.dstSubresource=copy.imageSubresource;
-    region.srcOffsets[1]={int(s.input.width),int(s.input.height),1};
-    region.dstOffsets[1]={int(s.size.width),int(s.size.height),1};
-    vkCmdBlitImage(s.cmd,s.image,read,target,write,1,&region,linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-    transition(target,write,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0);
+#ifdef CHI_FILTERS
+    if (shader) {
+        transition(s.image,write,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+        s.filters->draw(s.cmd,index,target,filter,strength);
+    } else
+#endif
+    {
+        transition(s.image,write,read,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+        transition(target,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkImageBlit region{};
+        region.srcSubresource=region.dstSubresource=copy.imageSubresource;
+        region.srcOffsets[1]={int(s.input.width),int(s.input.height),1};
+        region.dstOffsets[1]={int(s.size.width),int(s.size.height),1};
+        vkCmdBlitImage(s.cmd,s.image,read,target,write,1,&region,
+                       filter==ScaleFilter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+        transition(target,write,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0);
+    }
     checkVk(vkEndCommandBuffer(s.cmd));
-    VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags stage=shader ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO,nullptr,1,&s.acquired,&stage,1,&s.cmd,1,&s.ready[index]};
     checkVk(vkResetFences(s.device,1,&s.fence));
     checkVk(vkQueueSubmit(s.queue,1,&submit,s.fence));

@@ -5,6 +5,12 @@ stop	Stop	停止
 filter	Scaling filter	缩放算法
 linear	Bilinear	双线性
 nearest	Nearest neighbour	最近邻
+enhance	Adaptive sharpening	自适应锐化
+lanczos	Lanczos Plus	Lanczos Plus
+bicubic	Bicubic	双三次
+fsr	FSR 1 (EASU + RCAS)	FSR 1（EASU + RCAS）
+nis	NVIDIA Image Scaling	NVIDIA 图像缩放
+strength	Sharpness	锐化强度
 empty	No visible windows	没有可用窗口
 ready	Ready	就绪
 lost	Window closed or resized	窗口已关闭或尺寸已变化
