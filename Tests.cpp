@@ -90,6 +90,29 @@ int testCore() {
         fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f)
         return 8;
     auto s = settings();
+    const char* modelNames[] = {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2"};
+    for (int i = 0; i <= lastLsfg; ++i) {
+        Config config(request({{"FrameModel", i}}));
+        if (config.model != modelNames[i] || isLsfg(config.model) != (i >= firstLsfg)) return 101;
+    }
+    try {
+        settings({{"FrameModel", retiredLsfg + 1}});
+        return 102;
+    } catch (const std::runtime_error&) {
+    }
+    if (request({{"FrameModel", retiredLsfg}})["model"] != "lsfg1" || isLsfg("lsfg1")) return 103;
+    for (int i = firstLsFilter; i <= lastLsFilter; ++i) {
+        Config only(request({{"Filter", i}, {"Generate", false}}));
+        Config both(request({{"Filter", i}, {"FrameModel", firstLsfg}}));
+        Config off(request({{"Filter", i}, {"Generate", false}, {"SuperResolutionEnabled", false}}));
+        if (!only.lossless() || only.fg || only.scaling != lsFilter(i) || !both.fg || !both.lossless() ||
+            only.scaling != both.scaling || off.lossless() || only.filter != 1) return 104;
+    }
+    try {
+        settings({{"Filter", lastLsFilter + 1}});
+        return 105;
+    } catch (const std::runtime_error&) {
+    }
     auto competitive = request(preset(settings({{"Mode", 4}}), 0));
     if (competitive["pacer"] != false || competitive["adaptive"] != false || competitive["factor"] != 2 ||
         competitive["target"] != 144 || request(preset(s, 1))["internal"] != 480 ||

@@ -33,6 +33,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Windows.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="Lsfg.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Hud.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Crop.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Preview.cpp"><Filter>源文件</Filter></ClCompile>

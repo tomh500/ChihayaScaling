@@ -740,12 +740,13 @@ Json adapters() {
     return list;
 }
 // FluxScale stores the SHA-256 of the UTF-8 window title, not a transient HWND.
-std::string titleKey(std::string text) {
+std::string sha256(std::string_view text) {
+    if (text.size() > MAXDWORD) return {};
     BCRYPT_ALG_HANDLE algorithm{};
     if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0) return {};
     BYTE digest[32];
     auto result =
-        BCryptHash(algorithm, nullptr, 0, reinterpret_cast<BYTE*>(text.data()), ULONG(text.size()), digest, 32);
+        BCryptHash(algorithm, nullptr, 0, reinterpret_cast<BYTE*>(const_cast<char*>(text.data())), ULONG(text.size()), digest, 32);
     BCryptCloseAlgorithmProvider(algorithm, 0);
     if (result < 0) return {};
     std::string hash;

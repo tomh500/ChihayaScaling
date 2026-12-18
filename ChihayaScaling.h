@@ -20,7 +20,8 @@ bool migrateProfiles(const fs::path& dir);
 fs::path restoreProfiles(const fs::path& dir, const fs::path& path);
 Json adapters();
 Json screens();
-std::string titleKey(std::string);
+std::string sha256(std::string_view);
+inline std::string titleKey(std::string_view title) { return sha256(title); }
 std::pair<UINT, UINT> parseKey(std::string);
 fs::path profilesDir();
 fs::path program(DWORD);
@@ -40,6 +41,7 @@ struct Host {
     std::mutex mutex;
     Json state = {{"state", "idle"}};
     std::atomic<bool> pause{}, hide{};
+    fs::path lsfgLibrary; // set by the UI only after an opt-in and a successful probe
     std::jthread worker;
 };
 void publish(Host&, Json);
@@ -48,6 +50,10 @@ Json command(Host&, const Json&);
 Json captureSnapshot(HWND, bool dxgi);
 int engineMain();
 void render(std::stop_token, Host&, HWND, DWORD, const Config&);
+int verifyLossless(fs::path& library, std::stop_token stop = {});
+int lsfgHost(std::wstring_view args);
+const char* lsfgMessage(int code);
+void runLsfg(std::stop_token, Host&, HWND, DWORD, const Config&);
 int testRenderer();
 int samplePreview();
 int testModels();

@@ -6,6 +6,7 @@
 #include <set>
 #include <objbase.h>
 #include <format>
+#include <future>
 #include <optional>
 #include <charconv>
 #include <iostream>
@@ -196,13 +197,37 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     // 预设收进一个下拉框，避免四个大按钮把主页面首屏切碎。
     ui::ComboBox presetChoice(form, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
     ui::CheckBox fg(form, tr("generation")), sr(form, tr("scaling")), fast(form, tr("fast"));
-    ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
+    bool hasLsfg = false, checkingLsfg = false;
+    ui::CheckBox lsEnabled(form, tr("lsSetting"));
+    const char* lsStatus = "lsDisabled";
+    std::future<std::pair<int, fs::path>> lsCheck;
+    std::stop_source cancelCheck;
+    bool silentCheck = false;
+    auto modelChoices = [&] {
+        auto list = choices({"classicModel", "fullModel", "lightModel"});
+        if (hasLsfg) list.items.insert(list.items.end(), {"LSFG 3.1", "LSFG 2"});
+        return list;
+    };
+    ui::ComboBox model(form, modelChoices());
+    auto useLsfg = [&] { return fg.checked() && model.value() >= firstLsfg; };
     ui::ComboBox mode(form, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
+    ui::ComboBox lsMode(form, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
+    ui::ComboBox lsFixed(form, choices({"fixed2", "fixed3", "fixed4"}));
+    lsMode.hide();
+    lsFixed.hide();
     ui::ComboBox motion(
         form, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800", "motionNative"}));
 
     ui::ComboBox quality(form, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
-    ui::ComboBox filter(form, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
+    auto filterChoices = [&] {
+        auto list = choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"});
+        if (hasLsfg)
+            for (auto& f : lsFilters) list.items.emplace_back(f.name);
+        return list;
+    };
+    ui::ComboBox filter(form, filterChoices());
+    auto useLsScale = [&] { return sr.checked() && lsFilter(filter.value()); };
+    auto mixed = [&] { return useLsScale() && fg.checked() && !useLsfg(); };
     ui::Slider strength(form);
 
     ui::ComboBox api(form, choices({"wgc", "desktop"})), full(form, choices({"preview", "fullscreen"}));
@@ -404,6 +429,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::vector<ui::Widget*> visible;
     std::vector<ui::Widget*> inputs;
     bool expanded = false;
+    int lsLayout = 0;
     int iconY = -1;
     bool badge = false;
     auto aboutX = [&] {return badge && aboutLayout ? 322 : badge ? 176 : 146;};
@@ -468,6 +494,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             place(box,x+340,y,48);
         };
         expanded = mode.value() == 1 || mode.value() == 4;
+        lsLayout = useLsfg() ? model.value() : 0;
         toolbar();
         if (section == 0) {
             label(578,25,108,tr("quick"));
@@ -477,7 +504,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             place(fg,364,134,48);
             place(sr,784,134,48);
             field(left,176,"modelLabel",model);
-            field(left,218,"modeLabel",mode);
+            field(left,218,"modeLabel",lsLayout == firstLsfg ? lsMode : lsLayout ? lsFixed : mode);
             field(left,260,"motionLabel",motion);
             if (expanded) {
                 field(left,302,"target",targetFps);
@@ -599,6 +626,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             label(40,503+dy,720,plus.text());
             place(plus,784,498+dy,48);
             label(40,540+dy,792,tr("plusPreview")+(chinese ? "" : " ")+tr("plusPreviewMore"),13);
+            panel(left,620+dy,94,nullptr,both);
+            label(40,636+dy,710,tr("lsSetting"),16);
+            place(lsEnabled,784,632+dy,48);
+            label(40,672+dy,792,tr(lsStatus),13);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form,{ui::fixed(endOfPage,bottom+16)},{0,0});
@@ -607,7 +638,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto page = [&](int show) {
         section = show;
         editHud.dragging = false;
-        editHud.active = show == 4 && !running;
+        editHud.active = show == 4 && !running && !useLsfg() && !useLsScale();
         resetDelete();
         form.scroll_to(0);
         badge = showBadge(form,show == 6 && !probePid,aboutLayout,0,dark);
@@ -644,56 +675,71 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     auto update = [&] {
         bool edit = !running;
-        editHud.active = section == 4 && edit;
-        for (auto b : regionTools) b->enabled(edit);
-        staticHud.enabled(edit && fg.checked());
-        pin.enabled(edit && fg.checked());
-        blend.enabled(edit && fg.checked());
+        bool ls = useLsfg() || useLsScale(), local = edit && !ls, fly = local && fg.checked();
+        if (useLsfg()) {
+            if (model.value() == lastLsfg && (mode.value() == 1 || mode.value() == 4))
+                mode.value(0);
+            else if (mode.value() == 4) mode.value(1);
+            lsMode.value(mode.value());
+            lsFixed.value(std::max(0, mode.value() - 1));
+        }
+        lsMode.enabled(edit && useLsfg());
+        lsFixed.enabled(edit && useLsfg() && model.value() == lastLsfg);
+        lsEnabled.enabled(edit && !checkingLsfg);
+        editHud.active = section == 4 && local;
+        for (auto b : regionTools) b->enabled(local);
+        staticHud.enabled(fly);
+        pin.enabled(fly);
+        blend.enabled(fly);
         // Assign each dependent control once. Toggling it on and back off
         // during one notification can repaint it and discard keyboard focus.
-        for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
-        autoCrop.enabled(edit);
-        plus.enabled(edit);
+        for (auto item : {&latency, &depth, &osd}) item->enabled(edit);
+        for (auto item : {&pacing, &corner, &color}) item->enabled(local);
+        autoCrop.enabled(local);
+        plus.enabled(local);
         focusStart.enabled(edit);
         countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
         for (auto& shortcut : shortcuts) shortcut.enabled(edit);
-        gpu.enabled(edit);
-        bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
-        renderer.enabled(edit);
+        gpu.enabled(local);
+        bool canTransfer = local && (api.value() == 1 || captureGpu.value() != 2);
+        renderer.enabled(local);
         transfer.enabled(canTransfer && renderer.value() != 0);
         limit.enabled(canTransfer);
-        fallback.enabled(edit);
-        fontSize.enabled(edit);
-        for (auto& row : rows) row.enabled(edit);
-        csv.enabled(edit);
-        alpha.enabled(edit);
+        fallback.enabled(local);
+        fontSize.enabled(local);
+        for (auto& row : rows) row.enabled(local);
+        csv.enabled(local);
+        alpha.enabled(local);
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
-        scene.enabled(edit && fg.checked());
-        passes.enabled(edit && fg.checked());
-        captureGpu.enabled(edit && api.value() == 0);
-        pointerScale.enabled(edit && independent.checked() && api.value() == 0);
+        scene.enabled(fly);
+        passes.enabled(fly);
+        captureGpu.enabled(local && api.value() == 0);
+        pointerScale.enabled(local && independent.checked() && api.value() == 0);
         bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
         hdr.enabled(edit && api.value() == 0 && renderer.value() != 3);
-        clip.enabled(edit && full.value() == 1);
-        screen.enabled(edit && full.value() == 1);
+        clip.enabled(edit && (ls || full.value() == 1));
+        screen.enabled(local && full.value() == 1);
         if (api.value() == 1) independent.checked(false);
-        independent.enabled(edit && api.value() == 0);
+        independent.enabled(local && api.value() == 0);
         int f = filter.value();
         updateQuality();
-        quality.enabled(edit && sr.checked());
+        quality.enabled(edit && !useLsfg() && sr.checked());
         filter.enabled(edit && sr.checked());
-        strength.enabled(edit && sr.checked() && (f == 0 || f == 4 || f == 5));
+        strength.enabled(edit && sr.checked() && (useLsScale() ? lsFilter(f)->sharpness > 0 :
+                                                 !ls && (f == 0 || f == 4 || f == 5)));
         for (auto b : {&model, &mode}) b->enabled(edit && fg.checked());
-        smart.enabled(edit && fg.checked());
-        motion.enabled(edit && fg.checked() && !smart.checked());
-        fast.enabled(edit && fg.checked() && !smart.checked());
-        for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
-        cursor.enabled(edit && api.value() == 0);
-        fps.enabled(edit && full.value() == 0);
+        smart.enabled(fly);
+        motion.enabled(fly && !smart.checked());
+        fast.enabled(useLsfg() ? edit : fly && !smart.checked());
+        for (auto b : {&api, &sync}) b->enabled(edit);
+        full.enabled(local);
+        ratio.enabled(local || (edit && useLsScale()));
+        cursor.enabled(local && api.value() == 0);
+        fps.enabled(local && full.value() == 0);
         sr.enabled(edit);
         fg.enabled(edit);
         for (auto b : {&create, &reset, &save, &importFile}) b->enabled(edit);
@@ -702,8 +748,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (profiles) profiles->enabled(edit);
         if (target) target->enabled(edit && !targets.empty() && !focusStart.checked());
         bool chosen = target && target->value() > 0 && !focusStart.checked();
-        cropStart.enabled(edit && chosen);
-        cropClear.enabled(edit && !cfg["Crop"].is_null());
+        cropStart.enabled(local && chosen);
+        cropClear.enabled(local && !cfg["Crop"].is_null());
         add.enabled(edit && chosen);
         bool custom = profiles && profiles->value() > 0;
         profileName.enabled(edit);
@@ -713,7 +759,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
-        if (section == 0 && expanded != (mode.value() == 1 || mode.value() == 4)) layout();
+        if (section == 0 && (lsLayout != (useLsfg() ? model.value() : 0) || expanded != (mode.value() == 1 || mode.value() == 4))) layout();
         else toolbar();
     };
     auto bind = [&] {
@@ -756,12 +802,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"PointerScale", number(pointerScale, 50, 300, 100)},
                     {"Font", number(fontSize, 12, 36, 18)}});
         next.update({{"Generate", fg.checked()},
-                    {"FrameModel", model.value()},
+                    {"FrameModel", model.value() < 0 ? cfg["FrameModel"].get<int>() : model.value()},
                     {"MotionSize", motion.value()},
                     {"Mode", mode.value()},
                     {"Fast", fast.checked()},
                     {"SuperResolutionEnabled", sr.checked()},
-                    {"Filter", filter.value()},
+                    {"Filter", filter.value() < 0 ? cfg["Filter"].get<int>() : filter.value()},
                     {"Strength", strength.value()},
                     {"Dxgi", api.value() == 1},
                     {"Full", full.value() == 1},
@@ -809,7 +855,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.past.clear();
         editHud.future.clear();
         fg.checked(cfg["Generate"]);
-        model.value(cfg["FrameModel"]);
+        // Preserve an unavailable LSFG choice across autosaves without silently substituting FlyHigh.
+        model.value(cfg["FrameModel"] == retiredLsfg || (!hasLsfg && cfg["FrameModel"] >= firstLsfg)
+                    ? -1 : cfg["FrameModel"].get<int>());
         motion.value(cfg["MotionSize"]);
         mode.value(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
@@ -818,7 +866,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fast.checked(cfg["Fast"]);
         smart.checked(cfg["Smart"]);
         sr.checked(cfg["SuperResolutionEnabled"]);
-        filter.value(cfg["Filter"]);
+        filter.value(!hasLsfg && cfg["Filter"] >= firstLsFilter ? -1 : cfg["Filter"].get<int>());
         strength.value(cfg["Strength"]);
         api.value(cfg["Dxgi"] == true);
         full.value(cfg["Full"] == true);
@@ -962,11 +1010,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(language,choices({"system"}));
         replaceLabels(theme,choices({"system","light","dark"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
-        replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
+        replaceLabels(model,modelChoices());
+        replaceLabels(lsMode,choices({"fixed2","lsAdaptive","fixed3","fixed4"}));
+        replaceLabels(lsFixed,choices({"fixed2","fixed3","fixed4"}));
         replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
         replaceLabels(motion,choices({"followFast","motionAuto","height360","height480","height600","height800","motionNative"}));
         replaceLabels(quality,choices({"srCustom","srQuality","srBalanced","srFast"}));
-        replaceLabels(filter,choices({"sharp","linear","nearest","lanczos","fsr","nis","bicubic"}));
+        replaceLabels(filter,filterChoices());
         replaceLabels(api,choices({"wgc","desktop"}));
         replaceLabels(full,choices({"preview","fullscreen"}));
         replaceLabels(ratio,choices({"fit","one","half","two","integer"}));
@@ -1140,6 +1190,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             bool exists = fs::exists(files[i]) || fs::exists(files[i].wstring() + L".bak");
             if (!i && !exists && fs::exists(dir / "default.json")) throw std::runtime_error("badProfile");
             apply(i ? gameProfile(files[i]) : exists ? loadProfile(files[i]) : settings());
+            if (!checkingLsfg && ((fg.checked() && model.value() < 0) || (sr.checked() && filter.value() < 0)))
+                showInfo(tr("engine.lsfgMissing"));
             if (!i && !dir.empty() && !smoke) {
                 savedDefault = pendingDefault = exists ? snapshot(false) : Json(nullptr);
                 editingDefault = true;
@@ -1379,6 +1431,116 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         form.redraw();
     });
     auto changed = [&] { update(); syncPreset(); form.redraw(); };
+    lsMode.on_change([&] { mode.value(lsMode.value()); changed(); });
+    lsFixed.on_change([&] { mode.value(lsFixed.value() ? lsFixed.value() + 1 : 0); changed(); });
+    auto setLsfg = [&](fs::path library) {
+        // NinaUI sets the item count at construction. Keep the widget address stable for layout().
+        int selectedModel = model.value() < 0 ? cfg["FrameModel"].get<int>() : model.value();
+        int selectedFilter = filter.value() < 0 ? cfg["Filter"].get<int>() : filter.value();
+        hasLsfg = !library.empty();
+        host.lsfgLibrary = std::move(library);
+        model = ui::ComboBox(form, modelChoices());
+        model.hide();
+        model.value(selectedModel == retiredLsfg || (!hasLsfg && selectedModel >= firstLsfg)
+                    ? -1 : selectedModel).on_change(changed);
+        if (model.value() < 0) cfg["FrameModel"] = selectedModel;
+        filter = ui::ComboBox(form, filterChoices());
+        filter.hide();
+        filter.value(!hasLsfg && selectedFilter >= firstLsFilter ? -1 : selectedFilter).on_change(changed);
+        if (filter.value() < 0) cfg["Filter"] = selectedFilter;
+        changed();
+        layout();
+    };
+    auto saveLsfg = [&](bool enabled, const fs::path& library) {
+        auto old = appSettings;
+        if (enabled) appSettings["LosslessLibrary"] = utf8(library.native());
+        else appSettings.erase("LosslessLibrary");
+        if (savePreference("LosslessEnabled", enabled)) return true;
+        appSettings = std::move(old);
+        return false;
+    };
+    auto checkLsfg = [&](bool silent) {
+        if (checkingLsfg || running) return;
+        silentCheck = silent;
+        lsStatus = "lsChecking";
+        checkingLsfg = true;
+        lsEnabled.checked(true).enabled(false);
+        auto cached = appSettings.value("LosslessLibrary", Json(nullptr));
+        fs::path path = cached.is_string() ? wide(cached) : L"";
+        try {
+            lsCheck = std::async(std::launch::async, [path, stop = cancelCheck.get_token()]() mutable {
+                int result = verifyLossless(path, stop);
+                return std::pair(result, std::move(path));
+            });
+        } catch (const std::system_error&) {
+            checkingLsfg = false;
+            lsEnabled.checked(silent).enabled(true);
+            lsStatus = "lsWorkerFailed";
+        }
+        if (!silent || !checkingLsfg) showInfo(tr(lsStatus));
+        if (section == 6) layout();
+    };
+    auto finishLsfg = [&] {
+        if (!checkingLsfg || running || lsCheck.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        auto [code, path] = lsCheck.get();
+        checkingLsfg = false;
+        lsStatus = lsfgMessage(code);
+        bool enabled = !code || silentCheck;
+        if (!code && (!silentCheck || appSettings.value("LosslessLibrary", Json(nullptr)) != utf8(path.native()))) {
+            if (!saveLsfg(true, path)) lsStatus = "saveFailed";
+        } else if (code && !silentCheck && !saveLsfg(false, {})) lsStatus = "saveFailed";
+        lsEnabled.checked(enabled).enabled(true);
+        if (!code) setLsfg(path);
+        else if (section == 6) layout();
+        if (code || !silentCheck) showInfo(tr(lsStatus) + (code ? " (" + std::to_string(code) + ")" : ""));
+    };
+    lsEnabled.on_click([&] {
+        if (lsEnabled.checked()) checkLsfg(false);
+        else if (saveLsfg(false, {})) {
+            lsStatus = "lsDisabled";
+            setLsfg({});
+            showInfo(tr(lsStatus));
+        } else lsEnabled.checked(true);
+    });
+    std::optional<ui::Window> lsPrompt;
+    std::optional<ui::Button> lsNo, lsYes;
+    auto answerLsfg = [&](bool yes) {
+        win.enabled(true);
+        if (lsPrompt && lsPrompt->valid()) lsPrompt->hide();
+        if (shade && shade->valid()) shade->hide();
+        picking = false;
+        hotkeys.pending = 0;
+        if (yes) checkLsfg(false);
+        else saveLsfg(false, {});
+    };
+    auto askLsfg = [&] {
+        shade.emplace(ui::WindowOptions{"",size,false});
+        lsPrompt.emplace(ui::WindowOptions{"Lossless Scaling",{548,240},false,win.backend()});
+        shade->on_paint([&](ui::Canvas& c) { c.fill_rect({{0,0},size},ui::colors::black); });
+        shade->opacity(.32).enabled(false);
+        centerDialog(win,*shade,*lsPrompt);
+        lsNo.emplace(*lsPrompt, tr("lsNo"));
+        lsYes.emplace(*lsPrompt, tr("lsYes"));
+        lsNo->position(266,181).size(122,36).on_click([&] { answerLsfg(false); });
+        lsYes->position(400,181).size(122,36).on_click([&] { answerLsfg(true); });
+        style(*lsNo);
+        style(*lsYes,true);
+        lsPrompt->on_close([&] { answerLsfg(false); }).on_key_down([&](unsigned key) {
+            if (key == VK_ESCAPE) answerLsfg(false);
+        });
+        lsPrompt->on_paint([&](ui::Canvas& c) {
+            c.fill_rect({{0,0},{548,240}},surface);
+            c.font({face,21,true}).draw_text({{26,20},{496,34}},tr("lsTitle"),ink);
+            c.font({face,16,true}).draw_text({{26,64},{496,27}},tr("lsGenuine"),accent);
+            c.font({face,15}).draw_text({{26,93},{496,28}},tr("lsOffer"),ink);
+            c.font({face,13}).draw_text({{26,126},{496,26}},tr("lsLater"),muted);
+            c.draw_line({0,164},{548,164},border);
+        });
+        picking = true;
+        win.enabled(false);
+        shade->show();
+        lsPrompt->show();
+    };
     for (auto box : {&full,&filter,&mode,&model,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend})
         box->on_change(changed);
     for (auto box : {&follow,&fg,&smart,&sr,&fast,&scene,&pin}) box->on_click(changed);
@@ -1473,6 +1635,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             update();
             showInfo(tr(s.value("message", "idle")));
         } else if (state == "running") {
+            if (s.value("renderer", "") == "lsfg") {
+                if (s.value("output_idle", false)) {
+                    showInfo(tr("lsIdle"));
+                    return;
+                }
+                std::string name = useLsScale() ? filter.text() : model.text();
+                if (useLsScale() && useLsfg()) name += " + " + model.text();
+                showInfo(std::format("{}    ·    {} × {}  →  {} × {}", name, s["width"].get<int>(),
+                                     s["height"].get<int>(), s["output_width"].get<int>(), s["output_height"].get<int>()));
+                return;
+            }
             try {
                 track(history, s);
                 if (section == 3 && !history.paused) redrawChart();
@@ -1501,6 +1674,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 // Keep pumping NinaUI events while DXGI releases its swap chain.
                 host.worker.request_stop();
             } else {
+                if (fg.checked() && model.value() < 0 && cfg["FrameModel"] == retiredLsfg)
+                    throw std::runtime_error("lsRetired");
+                if ((fg.checked() && model.value() < 0) || (sr.checked() && filter.value() < 0))
+                    throw std::runtime_error(checkingLsfg ? "lsChecking" : "engine.lsfgMissing");
+                if (mixed()) throw std::runtime_error("engine.lsMix");
                 pendingFocus = !boundGame && focusStart.checked();
                 if (!pendingFocus && target->value() <= 0) {
                     showInfo(tr("window"));
@@ -1570,7 +1748,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (section == 0) {
             int lower = expanded ? 452 : 368;
             text(460,265,166,tr("strength")+"  "+std::to_string(strength.value()));
-            text(460,309,370,tr(sr.checked() ? "srHelp" : "srOff"),13);
+            text(460,309,370,tr(!sr.checked() ? "srOff" : mixed() ? "engine.lsMix" :
+                                useLsfg() && !useLsScale() ? "lsScaleOff" : "srHelp"),13);
             text(40,lower+174,372,tr(api.value() ? "desktopHelp" : "hint"),13);
         } else if (section == 6) {
             if (badge && aboutLayout) {
@@ -1646,12 +1825,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         showInfo(tr("badProfile"));
     }
     listProfiles({});
+    if (!smoke && appSettings.value("LosslessEnabled",Json(false)) == true) checkLsfg(true);
     if (!smoke) load();
     std::set<DWORD> observed;
     uint64_t auxiliaryTimer = 0;
     if (!smoke)
         auxiliaryTimer = ui::start_timer(3000, [&] {
-            if (!win.valid() || picking || editor || running || files.size() < 2) return;
+            if (!win.valid() || picking || editor || running || checkingLsfg || files.size() < 2) return;
             std::set<DWORD> active;
             Json list;
             int selected = profiles->value();
@@ -1700,6 +1880,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
     auto timer = ui::start_timer(100, [&, sample = 0]() mutable {
         if (!win.valid() || picking) return;
+        finishLsfg();
         if (editor) {
             hotkeys.pending = 0;
             std::string error;
@@ -1723,6 +1904,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         tick();
         if (probePid) {
             auto state = status(host);
+            state["lsfgReady"] = hasLsfg;
+            state["lsfgChecking"] = checkingLsfg;
+            state["lsfgStatus"] = lsStatus;
             state["hidden"] = host.hide.load();
             state["active"] = running;
             if (!running && profiles->value() >= 0) {
@@ -1738,6 +1922,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     form.show();
     win.show();
+    if (!smoke && !appSettings.contains("LosslessEnabled") &&
+        (!probePid || GetEnvironmentVariableW(L"CHIHAYA_PROBE_LSFG",nullptr,0))) askLsfg();
     if (smoke) {
         auxiliaryTimer = ui::start_timer(500, [&, step = 0]() mutable {
             if (step == 0) {
@@ -1781,6 +1967,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
     }
     int result = app.run();
+    cancelCheck.request_stop();
     if (auxiliaryTimer) ui::stop_timer(auxiliaryTimer);
     ui::stop_timer(timer);
     ui::stop_timer(previewTimer);
@@ -1789,6 +1976,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 } // namespace chihaya
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
+    constexpr std::wstring_view lsPrefix = L"--lsfg-host ";
     // WGC's free-threaded frame pool may hand off releases to the process MTA.
     // Hold the MTA until the preview and all workers have been destroyed.
     struct CaptureRuntime {
@@ -1800,6 +1988,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     if (FAILED(CoIncrementMTAUsage(&runtime.cookie))) return 1;
     using namespace chihaya;
     std::wstring_view mode(args);
+    if (mode.starts_with(lsPrefix)) return lsfgHost(mode.substr(lsPrefix.size()));
     try {
         if (mode == L"--engine") return engineMain();
         if (mode == L"--ui-probe") {

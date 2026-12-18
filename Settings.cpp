@@ -73,8 +73,8 @@ Json settings(const Json& profile) {
         int min, max;
     };
     static constexpr Range ranges[] = {
-        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, 2},     {"MotionSize", 0, 6},
-        {"Filter", -1, 6},     {"Target", 24, 360},  {"Depth", 1, 3},          {"Latency", 1, 3},
+        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, retiredLsfg}, {"MotionSize", 0, 6},
+        {"Filter", -1, lastLsFilter}, {"Target", 24, 360}, {"Depth", 1, 3},   {"Latency", 1, 3},
         {"Osd", 0, 2},         {"Font", 12, 36},     {"Alpha", 0, 100},        {"Fov", 10, 170},
         {"Countdown", 0, 15},  {"Ratio", 0, 4},      {"Sync", 0, 2},           {"MotionPasses", 0, 4},
         {"RepairMode", 0, 3},  {"Trajectory", 0, 2}, {"RenderPath", 0, 2},     {"LinearTime", 0, 2},
@@ -171,7 +171,7 @@ Json request(const Json& profile) {
             {"fg", s["Generate"]},
             {"full", s["Full"]},
             {"adaptive", mode == 1},
-            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s"})},
+            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1"})},
             {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1})},
             {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
             {"fast_render", flag("RenderPath")},
@@ -388,7 +388,9 @@ Config::Config(const Json& j) {
     show = j.value("show", true);
     nosync = j.value("nosync", false);
     vrr = j.value("vrr", false);
-    filter = std::clamp(j.value("filter", 0), 0, 6);
+    int selected = j.value("filter", 0);
+    scaling = lsFilter(selected);
+    filter = scaling ? 1 : std::clamp(selected, 0, firstLsFilter - 1);
     factor = std::clamp(j.value("factor", 2), 2, 4);
     queue = std::clamp(j.value("queue", 3), 1, 3);
     latency = std::clamp(j.value("latency", 2), 1, 3);

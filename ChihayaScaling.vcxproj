@@ -198,6 +198,11 @@
       <DelayLoadDLLs>vulkan-1.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(SteamHelperRoot)'!=''">
+    <ClCompile Include="$(SteamHelperRoot)\SteamHelper.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
   <ItemGroup>
     <ClInclude Include="VulkanOutput.h" />
     <ClCompile Include="VulkanOutput.cpp" Condition="'$(ChihayaVulkan)'=='true'">
@@ -211,6 +216,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Windows.cpp" />
+    <ClCompile Include="Lsfg.cpp">
+      <AdditionalIncludeDirectories Condition="'$(SteamHelperRoot)'!=''">$(SteamHelperRoot);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(SteamHelperRoot)'!=''">CHI_STEAM_HELPER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="Hud.cpp" />
     <ClCompile Include="Crop.cpp" />
     <ClCompile Include="Preview.cpp" />

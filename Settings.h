@@ -6,6 +6,23 @@
 namespace chihaya {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+inline constexpr int firstLsfg = 3, lastLsfg = 4, retiredLsfg = 5;
+inline bool isLsfg(std::string_view model) { return model == "lsfg" || model == "lsfg2"; }
+// Keep the original seven filter IDs stable in saved profiles.
+struct LosslessFilter {
+    const char* name;
+    int type, subtype, sharpness;
+};
+inline constexpr LosslessFilter lsFilters[] = {
+    {"LS1", 1, 0, 4}, {"LS1 Performance", 1, 1, 4}, {"LS FSR", 2, 0, 10},
+    {"LS NIS", 3, 0, 10}, {"LS SGSR", 4, 0, 0}, {"LS Bicubic CAS", 5, 0, 10},
+    {"LS Anime4K M", 6, 1, 0}, {"LS xBR", 7, 0, 0}, {"LS Sharp Bilinear", 8, 0, 0},
+    {"LS Integer", 9, 0, 0}, {"LS Nearest", 10, 0, 0}
+};
+inline constexpr int firstLsFilter = 7, lastLsFilter = firstLsFilter + int(std::size(lsFilters)) - 1;
+inline const LosslessFilter* lsFilter(int id) {
+    return id >= firstLsFilter && id <= lastLsFilter ? &lsFilters[id - firstLsFilter] : nullptr;
+}
 
 // FluxScale UI schema 1 and engine protocol 1 have different names and units.
 Json settings(const Json& profile = Json::object());
@@ -30,6 +47,8 @@ struct Config {
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int filter, factor, queue, latency;
+    const LosslessFilter* scaling{};
+    bool lossless() const { return scaling || (fg && isLsfg(model)); }
     std::string model;
     bool pin, staticHud, decisive, coherent, contrail, linear;
     bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;

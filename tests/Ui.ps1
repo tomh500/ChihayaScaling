@@ -1,6 +1,7 @@
 #requires -Version 7.4
 param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior, [switch]$HudOnly,
-    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly)
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly,
+    [switch]$Lsfg)
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -18,6 +19,7 @@ public static class ChihayaControls {
     [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,int flags);
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")] static extern IntPtr WindowFromPoint(Point p);
@@ -41,6 +43,18 @@ public static class ChihayaControls {
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32")] static extern bool PostMessageW(IntPtr h,int m,int w,int l);
+    public static bool Answer(uint pid,bool yes) {
+        IntPtr h=IntPtr.Zero;
+        while ((h=FindWindowEx(IntPtr.Zero,h,null,"Lossless Scaling"))!=IntPtr.Zero) {
+            GetWindowThreadProcessId(h,out uint owner);
+            if(owner!=pid || !IsWindowVisible(h) || !GetClientRect(h,out var b)) continue;
+            var button=ChildWindowFromPointEx(h,new Point{x=(yes?460:320)*b.r/548,y=199*b.b/240},1);
+            if(button==IntPtr.Zero || button==h) continue;
+            SendMessageW(button,0xf5,0,0);
+            return true;
+        }
+        return false;
+    }
     public static void CloseMain(uint pid,string title) {
         // The preview can precede the control window in Z order.
         IntPtr h=IntPtr.Zero;
@@ -93,6 +107,7 @@ public static class ChihayaControls {
     public static void Click(int x,int y) => SendMessageW(active(x,y),0xf5,0,0);
     public static void Text(int x,int y,string text) => SendMessageW(active(x,y),12,0,text);
     public static int Index(int x,int y) => (int)SendMessageW(at(x,y),0x147,0,0);
+    public static int Count(int x,int y) => (int)SendMessageW(at(x,y),0x146,0,0);
     public static void ChooseCustom() {
         var h=active(740,36);
         SendMessageW(h,256,35,0);
@@ -167,10 +182,25 @@ function Start-TestUi {
     $p.StartInfo.UseShellExecute=$false
     $p.StartInfo.RedirectStandardInput=$p.StartInfo.RedirectStandardOutput=$true
     $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
+    if ($Lsfg) {$p.StartInfo.Environment['CHIHAYA_PROBE_LSFG']='1'}
     $null=$p.Start()
     $p.StandardInput.WriteLine($PID)
     $p.StandardInput.Close()
     return $p
+}
+function Answer-Lsfg([bool]$Yes) {
+    for ($i=0;$i -lt 140;$i++) {
+        if ([ChihayaControls]::Answer($process.Id,$Yes)) {return}
+        Start-Sleep -Milliseconds 50
+    }
+    throw "Missing LSFG prompt"
+}
+function Wait-Lsfg {
+    $s=Wait-UiEvent {param($s) !$s.lsfgChecking} "LSFG probe"
+    if (!$s.lsfgReady) {throw "LSFG unavailable ($($s.lsfgStatus))"}
+    $process.Refresh()
+    [ChihayaControls]::Attach($process.MainWindowHandle)
+    if ([ChihayaControls]::Count(280,190) -ne 5 -or [ChihayaControls]::Count(720,230) -ne 18) {throw "Lossless choices"}
 }
 function Stop-TestUi {
     if (!$process) {return}
@@ -302,12 +332,118 @@ if ($StartBehavior) {
     return
 }
 try {
+    if ($Lsfg) {
+        $form.ClientSize=[Drawing.Size]::new(640,360)
+        $form.StartPosition='CenterScreen'
+    }
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
     $process=Start-TestUi
+    if ($Lsfg) {
+        Answer-Lsfg $false
+        $null=Wait-UiEvent {param($s) $s.state -eq 'idle'} "decline"
+        Stop-TestUi
+        $process=Start-TestUi
+        $s=Wait-UiEvent {param($s) $s.state -eq 'idle'} "decline persisted"
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        if ($s.lsfgChecking -or $s.lsfgReady -or [ChihayaControls]::Count(280,190) -ne 3 -or
+            [ChihayaControls]::Count(720,230) -ne 7 -or
+            (Get-Content -Raw "$root/settings.yml") -notmatch 'LosslessEnabled: false') {throw "Consent ignored"}
+        Stop-TestUi
+        Remove-Item -LiteralPath "$root/settings.yml"
+        $process=Start-TestUi
+        Answer-Lsfg $true
+        Wait-Lsfg
+        $result['consent']=$true
+    }
     $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "startup"
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
+    if ($Lsfg) {
+        [ChihayaControls]::Select(280,190,3)
+        if ([ChihayaControls]::Count(280,230) -ne 4 -or [ChihayaControls]::Enabled(280,272)) {throw "LSFG controls"}
+        [ChihayaControls]::Select(280,230,1)
+        [ChihayaControls]::Select(720,230,7)
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,308)
+        [ChihayaControls]::Select(280,304,1)
+        [ChihayaControls]::Page(0)
+        $null=Wait-UiEvent {param($s) $s.saved.FrameModel -eq 3 -and $s.saved.Mode -eq 1 -and $s.saved.Filter -eq 7} "LSFG save"
+        $process.Refresh()
+        if ($process.Modules.ModuleName -contains 'Lossless.dll') {throw "Loaded before start"}
+        Stop-TestUi
+        $process=Start-TestUi
+        Wait-Lsfg
+        if ([ChihayaControls]::Index(280,190) -ne 3 -or [ChihayaControls]::Index(280,230) -ne 1 -or
+            [ChihayaControls]::Index(720,230) -ne 7 -or $process.Modules.ModuleName -contains 'Lossless.dll') {throw "LSFG restore"}
+        Stop-TestUi
+        $prefs=Get-Content -Raw "$root/settings.yml"
+        if ($prefs -notmatch 'LosslessLibrary:' -or $prefs -notmatch 'LosslessEnabled: true') {throw "Missing cache"}
+        ($prefs -replace '(?m)^LosslessLibrary:.*$', 'LosslessLibrary: Z:/ChihayaUi-Missing') |
+            Set-Content -LiteralPath "$root/settings.yml" -Encoding utf8NoBOM
+        $process=Start-TestUi
+        Wait-Lsfg
+        if ((Get-Content -Raw "$root/settings.yml") -match 'ChihayaUi-Missing') {throw "Stale location"}
+        $result['restartAndRecovery']=$true
+        [ChihayaControls]::Select(340,88,1)
+        # These cases verify dispatch and cleanup. Session callbacks do not prove rendered frames.
+        foreach ($index in 3,4,0) {
+            $name=if ($index -eq 3) {'lsfg'} elseif ($index -eq 4) {'lsfg2'} else {'off'}
+            if ($index -eq 0) {
+                [ChihayaControls]::Click(386,150)
+                [ChihayaControls]::Select(720,230,7)
+            }
+            if ($index -gt 3) {[ChihayaControls]::Select(280,190,$index)}
+            if ($index -eq 4) {
+                [ChihayaControls]::Select(280,230,1)
+                [ChihayaControls]::Select(720,230,0)
+            }
+            [ChihayaControls]::Click(760,88)
+            $request=(Wait-UiEvent {param($s) $s.request} "$name launch").request
+            $form.Activate()
+            $live=Wait-UiEvent {param($s) $s.state -eq 'running'} "$name session"
+            $process.Refresh()
+            $child=Get-Process -Id $live.worker_pid
+            if (($index -ne 0 -and $request.model -ne $name) -or ($index -eq 3 -and !$request.adaptive) -or
+                ($index -eq 4 -and $request.factor -ne 3) -or $request.fg -ne ($index -ne 0) -or
+                $live.scaling -ne [int]($index -ne 4) -or $live.output_width -le 0 -or
+                $live.renderer -ne 'lsfg' -or $live.width -le 0 -or $live.generation.model -ne $name -or
+                $process.Modules.ModuleName -contains 'Lossless.dll' -or
+                $child.Modules.ModuleName -notcontains 'Lossless.dll') {throw "$name dispatch"}
+            if ($index -eq 3) {
+                [ChihayaControls]::Click(640,88)
+                $null=Wait-UiEvent {param($s) $s.state -eq 'paused'} "LSFG pause"
+                [ChihayaControls]::Click(640,88)
+                $form.Activate()
+                $null=Wait-UiEvent {param($s) $s.state -eq 'running'} "LSFG resume"
+            }
+            [ChihayaControls]::Click(760,88)
+            $null=Wait-UiEvent {param($s) !$s.active} "$name stop"
+            if (!$child.WaitForExit(2000)) {throw "$name worker still active"}
+            $child.Dispose()
+            $caseName=@{3='LS1andLSFG31Dispatch';4='LSFG2Dispatch';0='LS1Dispatch'}[$index]
+            $result[$caseName]=$true
+        }
+        [ChihayaControls]::Select(720,230,0)
+        [ChihayaControls]::Click(386,150)
+        [ChihayaControls]::Select(280,190,2)
+        if ([ChihayaControls]::Count(280,230) -ne 5 -or ![ChihayaControls]::Enabled(280,272)) {throw "FlyHigh controls"}
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,646)
+        [ChihayaControls]::Page(0)
+        if ([ChihayaControls]::Count(280,190) -ne 3 -or [ChihayaControls]::Count(720,230) -ne 7 -or
+            (Get-Content -Raw "$root/settings.yml") -match 'LosslessLibrary:|LosslessEnabled: true') {throw "Disable LSFG"}
+        $result['disable']=$true
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,646)
+        [ChihayaControls]::Page(0)
+        Wait-Lsfg
+        if ([ChihayaControls]::Index(280,190) -ne 2) {throw "LSFG changed the selected FlyHigh model"}
+        $result['reEnable']=$true
+        if ($evidence.closeError) {throw $evidence.closeError}
+        return [pscustomobject]@{cases=$result;notes=$evidence}
+    }
     if ($HudOnly) {
         [ChihayaControls]::Page(7)
         [ChihayaControls]::Click(804,308)
@@ -428,6 +564,7 @@ try {
         $liveAgain.renderer -eq $Renderer -and !$liveAgain.recovered
     $result['profile-roundtrip']=($r | ConvertTo-Json -Depth 8 -Compress) -ceq ($again.request | ConvertTo-Json -Depth 8 -Compress)
 } catch {
+    if ($Lsfg) {throw}
     $evidence.error="$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
 } finally {
     try { Stop-TestUi } finally {

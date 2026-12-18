@@ -32,13 +32,33 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 「HUD」支持参考图、手动框选最多 16 个区域、撤销和清除。参考图只在本次编辑中显示。勾选静态 HUD 检测后，程序会观察固定纹理周围的运动，在连续四个帧对后保护这些像素。细节保护会比较前后帧的局部差异。修改后可直接启动，点击「保存配置」保留到下次。
 
+## Lossless Scaling 实验性接入
+
+首次启动时选择「试试」，或在「设置」中启用 Lossless Scaling。选择「不了」或关闭弹窗后，程序不会检查 Steam。选择保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`。成功后写入 `LosslessEnabled: true` 和 Steam 库目录 `LosslessLibrary`。再次启动时，程序在后台优先验证缓存位置，失败才重新读取 `libraryfolders.vdf`。成功后增加 LSFG 3.1、LSFG 2 和 LS 系列缩放滤镜。关闭开关会清除路径并移除这些选项。
+
+选择 LS1 等滤镜后，可关闭插帧或搭配 LSFG。当前仅验证了参数传递、会话回调和进程回收。动态测试尚未观测到实际放大或中间帧，可能出现黑屏。状态栏尺寸来自 DLL 回调，连续 3 秒没有检测到 GPU 活动时会提示。可用停止热键结束会话。
+
+仅支持 Windows x64 上已核对的 Steam 版 3.2.2.0（构建 19655272）。`Lsfg.cpp` 的 `verifyLossless` 返回整数状态，安装检查集中在 `verifyInstallation`。程序比对 Steam 当前本地账号、`userdata` 和应用 993090 的安装清单 `LastOwner`。这些记录无法证明当前账号的购买授权。程序不读取登录令牌，不保存账号，也不随包提供 Lossless Scaling 文件。
+
+初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
+
+| 返回值 | 含义 |
+| --- | --- |
+| 0 | 初始化成功 |
+| 1 / 2 / 3 | 缺少 Steam、库索引不可读或未找到完整安装记录 |
+| 4 / 5 | 当前账号不可用或与安装记录不匹配 |
+| 6 / 7 / 8 / 9 | 文件缺失、版本不支持、加载失败或初始化失败 |
+| 10 / 11 | 子进程异常或超时 |
+
+构建时可追加 `/p:SteamHelperRoot=你的SteamHelper源码目录`，直接编译其中的 `SteamHelper.cpp`，未指定时使用系统注册表和目录检查。`pwsh -File tests/Ui.ps1 -Lsfg` 需要本机已有兼容安装且 Steam 已登录，使用临时配置测试弹窗、重启、路径恢复、模型切换和进程隔离。
+
 ## 构建与模型
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
 - 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows` 和 `nlohmann-json:x64-windows` 3.12.0。使用 [NinaUI 公开主线](https://github.com/tomh500/NinaUI/commit/f8471f7b09d42b99082d75c28c84b8fba833a1bf) 含 `Window::redraw(Rect)` 和窗口双缓冲的版本。早期 1.0.0 发行包缺少该接口，开发端口的版本号仍为 1.0.0，需核对源码提交。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
-- 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/175d15fd43386b44a339c6b807d5c99d2eb73c9b/models)。将原版的模型目录和许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。只做空间缩放时可关闭帧生成，无需模型。
+- 使用 FlyHigh 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/175d15fd43386b44a339c6b807d5c99d2eb73c9b/models)。将原版的模型目录和许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。只做空间缩放时可关闭帧生成，无需模型。
 
 | 模型 | 相对 exe 所在目录 |
 | --- | --- |

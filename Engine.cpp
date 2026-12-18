@@ -19,6 +19,11 @@ void publish(Host& host, Json s) {
 
 static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config cfg) {
     try {
+        if (cfg.lossless()) {
+            runLsfg(stop, host, hwnd, pid, cfg);
+            publish(host, {{"state", "idle"}});
+            return;
+        }
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         struct Apartment {
             ~Apartment() {
@@ -116,10 +121,13 @@ Json command(Host& host, const Json& r) {
         Config cfg(r);
 
         if (cfg.hdr && cfg.dxgi) throw std::runtime_error("engine.hdrWgc");
-        if (cfg.independent && cfg.dxgi) throw std::runtime_error("engine.pending");
+        if (cfg.fg && cfg.model == "lsfg1") throw std::runtime_error("lsRetired");
+        if (cfg.scaling && cfg.fg && !isLsfg(cfg.model)) throw std::runtime_error("engine.lsMix");
+        if (cfg.lossless() && host.lsfgLibrary.empty()) throw std::runtime_error("engine.lsfgMissing");
+        if (!cfg.lossless() && cfg.independent && cfg.dxgi) throw std::runtime_error("engine.pending");
         host.pause = host.hide = false;
         publish(host, {{"state", "starting"}});
-        if (cfg.full || cfg.dxgi) SetForegroundWindow(hwnd);
+        if (cfg.lossless() || cfg.full || cfg.dxgi) SetForegroundWindow(hwnd);
         try {
             host.worker = std::jthread(worker, std::ref(host), hwnd, DWORD(pid), cfg);
         } catch (...) {
@@ -165,6 +173,16 @@ int engineMain() {
     ui::Window anchor(PRODUCT_NAME, {1, 1});
     Preview preview;
     Host host;
+    try {
+        auto dir = profilesDir();
+        if (!dir.empty()) {
+            auto prefs = readDocument(dir.parent_path() / L"settings.yml", 262144);
+            if (prefs.is_object() && prefs.value("LosslessEnabled", Json(false)) == true)
+                host.lsfgLibrary = wide(prefs.value("LosslessLibrary", ""));
+        }
+    } catch (const std::exception&) {
+        // A missing or damaged local preference never grants LSFG access.
+    }
     std::atomic<bool> done = false;
     std::jthread reader([&] {
         readCommands(host);
