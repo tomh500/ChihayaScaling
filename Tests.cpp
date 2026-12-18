@@ -1,0 +1,162 @@
+#include "pch.h"
+#include "ChihayaScaling.h"
+#include <fstream>
+#include <iostream>
+#include "Monitor.h"
+
+namespace chihaya {
+// Read-only test adapter. Exercise exactly the same schema translation as the UI.
+int settingsProbe() {
+    for (std::string line; std::getline(std::cin, line);) {
+        auto test = Json::parse(line);
+        try {
+            auto profile = settings(test.at("profile"));
+            if (test.contains("preset")) profile = preset(std::move(profile), test.at("preset"));
+            std::cout << request(profile).dump() << '\n';
+        } catch (const std::runtime_error& e) {
+            if (std::string_view(e.what()) != "badProfile") throw;
+            std::cout << "null\n";
+        }
+    }
+    std::cout.flush();
+    return 0;
+}
+int testCore() {
+    Cadence timing;
+    for (int i = 0; i < 32; ++i) timing.push(i % 2 ? 17 : 16.333333, 16.67);
+    if (std::abs(1000 / timing.decoded - 60) > 0.001) return 69;
+    timing.push(5, 5);
+    if (timing.budgetMs() < 16) return 70;
+    timing.push(6, 6);
+    if (timing.budgetMs() != 6) return 71;
+    bool changed = false;
+    for (int i = 0; i < 32; ++i) changed |= timing.push(1000. / 30, 33);
+    if (!changed || std::abs(1000 / timing.decoded - 30) > 0.001) return 72;
+    if (autoFactor(1000. / 60, 1000. / 120, 120, 0, 0) != 2 ||
+        autoFactor(1000. / 60, 1000. / 110, 120, 0, 0) != 1 ||
+        autoFactor(1000. / 60, 0, 240, 0, 0) != 1 || autoFactor(25, 5, 200, 5, 2) != 4 ||
+        autoFactor(25, 5, 200, 5, 5) != 3 || autoFactor(25, 5, 200, 21, 7) != 1)
+        return 61;
+    // Regression cases from FluxScale config, model and adaptive.
+    Config c(Json{{"factor", 12}, {"latency", 0}, {"queue", 9}});
+    if (c.factor != 4 || c.latency != 1 || c.queue != 3 || c.target != 120 || !c.show) return 2;
+    Config quick(Json{{"fast", true}}), soft(Json{{"fast", true}, {"blend", "soft"}}),
+        decisive(Json{{"fast", true}, {"blend", "decisive"}});
+    if (c.decisive || c.coherent || !quick.coherent || !quick.decisive || soft.decisive || soft.coherent ||
+        !decisive.decisive || decisive.coherent)
+        return 81;
+    if (motionSize(1920, 1080, true, 0) != std::pair{640, 360} || motionSize(1920, 1080, false, 0) != std::pair{0, 0} ||
+        motionSize(1920, 1080, true, 480) != std::pair{856, 480} ||
+        motionSize(320, 240, true, 480) != std::pair{320, 240})
+        return 3;
+    auto mask = protectionMask({{0, 0, 5000, 5000}, {9900, 9900, 10000, 10000}, {1, 2, 3, 40000}}, 3, 3);
+    if (mask != std::vector<unsigned char>{255, 255, 0, 255, 255, 0, 0, 0, 255}) return 4;
+    Governor gov;
+    for (int i = 0; i < 2; ++i)
+        if (gov.step(1080, 480, 1)) return 28;
+    if (gov.step(1080, 480, 1) != 360) return 29;
+    for (int i = 0; i < 16; ++i)
+        if (gov.step(1080, 360, 0.2)) return 30;
+    if (gov.step(1080, 360, 0.2) != 480) return 31;
+    gov = {};
+    for (int i = 0; i < 3; ++i) gov.step(360, 360, 1);
+    if (!gov.shed) return 32;
+    for (int i = 0; i < 12; ++i) gov.step(360, 360, 0.3);
+    if (gov.shed) return 33;
+    Budget b;
+    if (b.choose(25, 120) != 3) return 5;
+    b.account(40, 25, 2);
+    if (b.choose(25, 120) != 2) return 6;
+    b.account(50, 25, 0);
+    if (b.choose(25, 120) != 2 || fitPhases(4, 27, 36.8, 15.9) != 2 || fitPhases(4, 25, 10, 6) != 3 ||
+        fitPhases(4, 25, 5, 2) != 4 || fitPhases(1, 25, 5, 2) != 1 || fitPhases(4, 25, 0, 0) != 4)
+        return 7;
+    if (fitScale(1920, 1080, 800, 600, -1) != 1 || fitScale(800, 600, 1600, 1200, -1) != 0.5f ||
+        fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f)
+        return 8;
+    auto s = settings();
+    if (request(preset(s, 0))["pacer"] != true || request(preset(s, 1))["internal"] != 480 ||
+        request(preset(s, 2))["filter"] != 4 || request(preset(s, 3))["contrail"] != "on")
+        return 9;
+    if (request({{"SuperResolutionEnabled", false}})["filter"] != 1 || settings({{"Nearest", true}})["Filter"] != 2)
+        return 10;
+    try {
+        settings({{"Regions", {{1, 1, 0, 1}}}});
+        return 11;
+    } catch (const std::runtime_error&) {
+    }
+    auto dir = fs::temp_directory_path() /
+               (L"ChihayaTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(dir)) return 12;
+    auto file = dir / "default.json";
+    saveProfile(file, s);
+    saveProfile(file, preset(s, 2));
+    if (loadProfile(file) != preset(s, 2)) return 13;
+    std::ofstream(file) << "{";
+    if (loadProfile(file) != s || loadProfile(file) != s) return 14;
+    if (titleKey("abc") != "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD") return 19;
+    auto game = gamePath(dir, L"游戏", false);
+    saveProfile(game, s);
+    if (!matchesProgram(gameProfile(game), L"C:\\游戏.exe")) return 73;
+    fs::remove(game);
+    auto bound = settings({{"Executable", "C:\\Game.exe"},
+                           {"ProcessName", "Game"},
+                           {"AutoStart", true},
+                           {"Csv", true},
+                           {"ToggleEnabled", true},
+                           {"Extra", "private"}});
+    saveProfile(game, bound);
+    if (!matchesProgram(gameProfile(game), L"c:\\GAME.exe") ||
+        matchesProgram(gameProfile(game), L"D:\\Game.exe") ||
+        matchesProgram(sharedProfile(bound), L"C:\\Game.exe"))
+        return 74;
+    auto share = sharedProfile(bound);
+    if (!share["Executable"].is_null() || share["Csv"] || share["ToggleEnabled"] || share["AutoStart"] ||
+        share.contains("Extra"))
+        return 23;
+    auto backup = dir / "export.json";
+    exportProfiles(backup, {file, game});
+    auto restored = restoreProfiles(dir, backup);
+    auto restoredCfg = readProfile(restored);
+    if (restored.filename() != L"game-游戏 (2).json" || restoredCfg["AutoStart"] || restoredCfg["ToggleEnabled"] ||
+        restoredCfg["Executable"] != bound["Executable"] || readProfile(game) != bound)
+        return 24;
+    auto bad = dir / "invalid.json";
+    exportJson(bad, {{"Schema", 1}, {"Profiles", {{"A", s}, {"x/../bad", s}}}});
+    try {
+        restoreProfiles(dir, bad);
+        return 25;
+    } catch (const std::runtime_error&) {
+    }
+    if (fs::exists(dir / "game-A.json")) return 26;
+    History history;
+    history.file = dir / "session.csv";
+    track(history, {{"frames", 1}, {"fps", 30}, {"output_fps", 60}});
+    track(history, {{"frames", 1}, {"fps", 30}, {"output_fps", 60}});
+    if (history.samples.size() != 1 || !fs::file_size(history.file)) return 20;
+    history.file.clear();
+    for (int i = 2; i <= 63; ++i) track(history, {{"frames", i}, {"fps", 30}, {"output_fps", 60}});
+    if (history.samples.size() != 60) return 21;
+    exportHistory(history, dir / "history.csv");
+    if (!fs::file_size(dir / "history.csv")) return 22;
+    for (auto& entry : fs::directory_iterator(dir)) fs::remove(entry.path());
+    fs::remove(dir);
+    Guard g;
+    if (g.sample(75, 2) != 25 || !g.skip(31)) return 15;
+    for (int misses : {1, 2, 3, 4, 4}) {
+        g.account(50, 12, 30, 0);
+        for (int i = 0; i < misses; ++i)
+            if (!g.skip(1)) return 16;
+        if (g.skip(1)) return 17;
+    }
+    g.account(80, 70, 30, 0);
+    int bypassed = g.bypassed;
+    g.resetTiming();
+    if (g.bypassed != bypassed || g.skip(1) || g.sample(16, 0) != 16) return 73;
+    if (parseKey("ctrl+ Alt + F8") != std::pair<UINT, UINT>{MOD_CONTROL | MOD_ALT, VK_F8} || parseKey("F12").second ||
+        parseKey("F").second || parseKey("Ctrl+Ctrl+F1").second || parseKey("A").second ||
+        parseKey("Shift+a").second != 'A')
+        return 18;
+    return testRenderer();
+}
+} // namespace chihaya

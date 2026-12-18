@@ -1,0 +1,52 @@
+#pragma once
+#include "Settings.h"
+#include <mutex>
+#include <thread>
+#include <memory>
+
+namespace chihaya {
+std::string utf8(std::wstring_view);
+std::wstring wide(std::string_view);
+Json windows();
+Json sharedProfile(Json);
+Json gameProfile(const fs::path&);
+bool matchesProgram(const Json&, const fs::path&);
+fs::path gamePath(const fs::path& dir, std::wstring name, bool unique);
+void exportProfiles(const fs::path& path, const std::vector<fs::path>& files);
+void exportJson(const fs::path& path, const Json& data);
+fs::path restoreProfiles(const fs::path& dir, const fs::path& path);
+Json adapters();
+Json screens();
+std::string titleKey(std::string);
+std::pair<UINT, UINT> parseKey(std::string);
+fs::path profilesDir();
+fs::path program(DWORD);
+bool alive(HWND window, DWORD pid);
+
+// NinaUI owns all windows on its UI thread. The render thread borrows only
+// the output handle and publishes display requests for the next UI tick.
+struct Surface {
+    RECT bounds;
+    bool full, dxgi;
+    std::atomic<HWND> hwnd{};
+    std::atomic<bool> visible{}, closed{}, failed{};
+    std::string title; // protected by Host::mutex
+};
+struct Host {
+    std::shared_ptr<Surface> surface;
+    std::mutex mutex;
+    Json state = {{"state", "idle"}};
+    std::atomic<bool> pause{}, hide{};
+    std::jthread worker;
+};
+void publish(Host&, Json);
+Json status(Host&);
+Json command(Host&, const Json&);
+int engineMain();
+void render(std::stop_token, Host&, HWND, DWORD, const Config&);
+int testRenderer();
+int samplePreview();
+int testModels();
+int testCore();
+int settingsProbe();
+} // namespace chihaya

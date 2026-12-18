@@ -1,0 +1,30 @@
+#pragma once
+#include <deque>
+#include <d3d11.h>
+#include <winrt/base.h>
+
+namespace chihaya {
+struct Layer {
+    int w = 0, h = 0;
+    winrt::com_ptr<ID3D11Texture2D> texture;
+    winrt::com_ptr<ID3D11ShaderResourceView> view;
+};
+struct Overlay {
+    Layer stats, pointer;
+    uint64_t draws = 0;
+    HCURSOR lastCursor{};
+    POINT hotspot{};
+    winrt::com_ptr<ID3D11PixelShader> shader;
+    winrt::com_ptr<ID3D11BlendState> alpha;
+};
+void updateStats(ID3D11Device*, Overlay&, const Config&, const Json&, const std::deque<double>&);
+void drawOverlay(ID3D11Device*, ID3D11DeviceContext*, Overlay&, const Config&, HWND, ID3D11RenderTargetView*, int, int,
+                 int, int, bool);
+struct ClipGuard {
+    RECT old{}, applied{};
+    bool active = false;
+    void apply(HWND);
+    void restore();
+    ~ClipGuard() { restore(); }
+};
+} // namespace chihaya

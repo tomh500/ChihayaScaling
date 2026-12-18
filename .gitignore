@@ -1,0 +1,69 @@
+# 工作目录
+_work/
+
+# 操作系统和编辑器
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 日志和临时文件
+*.log
+*.tmp
+*.temp
+.cache/
+tmp/
+temp/
+
+# 环境变量和本地配置
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# 常见构建产物和依赖
+node_modules/
+dist/
+build/
+coverage/
+.next/
+.nuxt/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.gradle/
+target/
+bin/
+obj/
+.vs/
+
+# AI 助手本地提示词和配置
+AGENTS.md
+AGENTS.override.md
+CLAUDE.md
+GEMINI.md
+COPILOT.md
+.cursorrules
+.cursor/rules/
+.github/copilot-instructions.md
+.github/instructions/
+.ai/
+
+# Visual Studio
+x64/
+Debug/
+Release/
+*.vcxproj.user
+
+# 本地开发导览
+/文件说明.md
+/Ninaui的使用快速阅览文档.md
+/P5.md
+/接手.md

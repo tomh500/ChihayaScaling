@@ -1,0 +1,420 @@
+// C++ port of FluxScale UI/engine options and adaptive scheduling. See NOTICE.txt.
+#include "pch.h"
+#include "Settings.h"
+#include <fstream>
+#include <numeric>
+#include <regex>
+
+namespace chihaya {
+namespace {
+const Json defaults = Json::parse(R"({
+    "Generate":true, "Sharp":true, "Full":true, "Mode":0, "Target":120, "Fast":false,
+    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":false, "Cursor":false,
+    "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
+    "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
+    "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":0, "Corner":0, "Color":0,
+    "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
+    "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
+    "Independent":false, "PointerScale":100, "ProcessName":null, "WindowKey":null,
+    "SuperResolutionEnabled":true, "FrameModel":0, "MotionSize":0, "BlendMode":0,
+    "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
+    "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
+    "Countdown":0, "Regions":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
+    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true
+})");
+
+bool between(const Json& n, int min, int max) { return n.is_number_integer() && n >= min && n <= max; }
+bool validRect(const Json& r) {
+    if (!r.is_array() || r.size() != 4) return false;
+    for (auto& v : r)
+        if (!between(v, 0, 10000)) return false;
+    return r[0] < r[2] && r[1] < r[3];
+}
+void require(bool ok) {
+    if (!ok) throw std::runtime_error("badProfile");
+}
+} // namespace
+
+Json settings(const Json& profile) {
+    require(profile.is_object());
+    auto s = defaults;
+    s.update(profile);
+    for (auto& [key, def] : defaults.items()) {
+        auto& v = s.at(key);
+        if (def.is_boolean()) require(v.is_boolean());
+        if (def.is_number_integer()) require(between(v, INT_MIN, INT_MAX));
+        if ((def.is_null() || def.is_string()) && key != "Rows" && key != "Regions")
+            require(v.is_string() || v.is_null());
+    }
+    struct Range {
+        const char* name;
+        int min, max;
+    };
+    static constexpr Range ranges[] = {
+        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, 2},     {"MotionSize", 0, 6},
+        {"Filter", -1, 6},     {"Target", 24, 360},  {"Depth", 1, 3},          {"Latency", 1, 3},
+        {"Osd", 0, 2},         {"Font", 12, 36},     {"Alpha", 0, 100},        {"Fov", 10, 170},
+        {"Countdown", 0, 15},  {"Ratio", 0, 4},      {"Sync", 0, 2},           {"MotionPasses", 0, 4},
+        {"RepairMode", 0, 3},  {"Trajectory", 0, 2}, {"RenderPath", 0, 2},     {"LinearTime", 0, 2},
+        {"BlendMode", 0, 2},   {"Strength", 0, 100}, {"WarpStrength", 0, 100}, {"PointerScale", 50, 300},
+        {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
+        {"Corner", 0, 3},      {"Color", 0, 2}};
+    for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
+    if (!s["GpuId"].is_null()) {
+        static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
+        require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
+    }
+    auto& rows = s["Rows"];
+    require(rows.is_null() || (rows.is_array() && rows.size() <= 4));
+    for (auto& row : rows) require(between(row, 0, 7));
+    auto& regions = s["Regions"];
+    require(regions.is_null() || (regions.is_array() && regions.size() <= 16));
+    for (auto& r : regions) require(validRect(r));
+    if (s["Filter"] == -1) s["Filter"] = s["Nearest"] == true ? 2 : s["Sharp"] == true ? 0 : 1;
+    s["Nearest"] = s["Filter"] == 2;
+    s["Sharp"] = s["Filter"] == 0;
+    return s;
+}
+
+Json preset(Json s, int index) {
+    // Only overwrite fields reset by Appearance.LoadPreset.
+    for (auto key :
+         {"Full", "SuperResolutionEnabled", "Generate", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
+          "Smart", "FollowRefresh", "SceneGuard", "Warp", "MiddleWarp", "Ratio", "BlendMode", "HudPin", "Trajectory"})
+        s[key] = defaults.at(key);
+    struct Preset {
+        int model, size, mode, target, latency, depth, sync, filter, strength;
+    };
+    static constexpr Preset options[] = {{2, 2, 4, 144, 1, 2, 1, 1, 0},
+                                         {2, 3, 0, 120, 1, 3, 0, 0, 85},
+                                         {1, 1, 1, 120, 2, 3, 0, 4, 60},
+                                         {1, 1, 0, 60, 3, 3, 0, 3, 0}};
+    require(index >= 0 && index < 4);
+    auto p = options[index];
+    s.update({{"FrameModel", p.model},
+              {"MotionSize", p.size},
+              {"Mode", p.mode},
+              {"Target", p.target},
+              {"Fast", index < 2},
+              {"Responsive", index == 0},
+              {"Latency", p.latency},
+              {"Depth", p.depth},
+              {"Sync", p.sync},
+              {"Filter", p.filter},
+              {"Strength", p.strength},
+              {"HudPin", index != 3},
+              {"Trajectory", index == 3 ? 1 : 0}});
+    return settings(s);
+}
+
+Json request(const Json& profile) {
+    auto s = settings(profile);
+    int mode = s["Mode"], sync = s["Sync"];
+    int filter = s["SuperResolutionEnabled"] == true ? s["Filter"].get<int>() : 1;
+    bool dxgi = s["Dxgi"];
+    auto pick = [&](const char* key, Json choices) { return choices.at(s[key].get<size_t>()); };
+    auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
+    Json gpu = s["GpuId"];
+    if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    return {{"command", "start"},
+            {"dxgi", dxgi},
+            {"hdr", !dxgi && s["Hdr"] == true},
+            {"screen", s["Screen"]},
+            {"osd", s["Osd"]},
+            {"osd_rows", s["Rows"]},
+            {"static_hud", s["StaticHud"]},
+            {"corner", s["Corner"]},
+            {"color", s["Color"]},
+            {"font", s["Font"]},
+            {"opacity", s["Alpha"]},
+            {"filter", filter},
+            {"strength", s["SuperResolutionEnabled"] == true ? s["Strength"].get<int>() / 100. : 0.},
+            {"warp_strength", s["WarpStrength"].get<int>() / 100.},
+            {"responsive", s["Responsive"]},
+            {"nearest", filter == 2},
+            {"sharp", filter == 0},
+            {"factor", mode == 2   ? 3
+                       : mode == 3 ? 4
+                                   : 2},
+            {"warp", s["Warp"]},
+            {"fov", s["Fov"]},
+            {"pacer", mode == 4},
+            {"fg", s["Generate"]},
+            {"full", s["Full"]},
+            {"adaptive", mode == 1},
+            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s"})},
+            {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1})},
+            {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
+            {"fast_render", flag("RenderPath")},
+            {"linear", flag("LinearTime")},
+            {"passes", s["MotionPasses"].get<int>() - 1},
+            {"repair", s["RepairMode"].get<int>() - 1},
+            {"scene", s["SceneGuard"]},
+            {"smart", s["Smart"]},
+            {"follow_refresh", s["FollowRefresh"]},
+            {"regions", s["Regions"]},
+            {"pin", s["HudPin"]},
+            {"middles", s["MiddleWarp"]},
+            {"contrail", pick("Trajectory", {"mouse", "on", "off"})},
+            {"target", s["Target"]},
+            {"fast", s["Fast"]},
+            {"ratio", pick("Ratio", {0, 1, 1.5, 2, -1})},
+            {"vrr", sync == 2},
+            {"nosync", sync == 1},
+            {"latency", s["Latency"]},
+            {"queue", s["Depth"]},
+            {"gpu", gpu},
+            {"capture_gpu", dxgi ? Json(1) : s["CaptureCard"]},
+            {"transfer", s["Transfer"]},
+            {"transfer_size", s["TransferLimit"]},
+            {"gpu_fallback", s["FallbackEnabled"]},
+            {"independent", !dxgi && s["Independent"] == true},
+            {"cursor_scale", s["PointerScale"].get<int>() / 100.},
+            {"clip", s["Clip"]},
+            {"cursor", s["Cursor"]},
+            {"show", s["Show"]}};
+}
+
+Json readProfile(const fs::path& path) {
+    require(fs::file_size(path) <= 262144);
+    std::ifstream input(path, std::ios::binary);
+    auto s = Json::parse(input);
+    require(s.contains("Generate"));
+    return settings(s);
+}
+static void replaceProfile(const fs::path& path, const Json& profile, const fs::path& backup) {
+    auto tmp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    try {
+        std::ofstream out;
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.open(tmp, std::ios::binary);
+        out << settings(profile).dump();
+        out.close();
+        if (fs::exists(path)) {
+            require(ReplaceFileW(path.c_str(), tmp.c_str(), backup.c_str(), 0, nullptr, nullptr));
+        } else {
+            fs::rename(tmp, path);
+            fs::copy_file(path, backup, fs::copy_options::overwrite_existing);
+        }
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        throw;
+    }
+}
+Json loadProfile(const fs::path& path) {
+    try {
+        return readProfile(path);
+    } catch (const std::exception&) {
+        auto s = readProfile(path.wstring() + L".bak");
+        replaceProfile(path, s, path.wstring() + L".corrupt-" + std::to_wstring(GetTickCount64()));
+        return s;
+    }
+}
+void saveProfile(const fs::path& path, const Json& profile) {
+    if (path.has_parent_path()) fs::create_directories(path.parent_path());
+    replaceProfile(path, profile, path.wstring() + L".bak");
+}
+
+Config::Config(const Json& j) {
+    if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");
+    model = j.value("model", "flyhighfg");
+    responsive = j.value("responsive", false);
+    followRefresh = j.value("follow_refresh", false);
+    clip = j.value("clip", false);
+    independent = j.value("independent", false);
+    cursorScale = std::clamp(j.value("cursor_scale", 1.f), 0.5f, 3.f);
+    osd = std::clamp(j.value("osd", 0), 0, 2);
+    font = std::clamp(j.value("font", 18), 12, 36);
+    corner = std::clamp(j.value("corner", 0), 0, 3);
+    opacity = std::clamp(j.value("opacity", 75), 0, 100) * 255 / 100;
+    color = std::clamp(j.value("color", 0), 0, 2);
+    captureGpu = std::clamp(j.value("capture_gpu", 0), 0, 2);
+    transfer = std::clamp(j.value("transfer", 0), 0, 2);
+    int limitIndex = j.value("transfer_size", 0);
+    limit = limitIndex == 1 ? 1440 : limitIndex == 2 ? 1080 : 0;
+    fallback = j.value("gpu_fallback", true);
+    if (j.contains("gpu") && j.at("gpu").is_string()) gpu = j.at("gpu");
+    if (j.contains("screen") && j.at("screen").is_string()) screen = j.at("screen");
+    if (j.contains("osd_rows") && j.at("osd_rows").is_array())
+        for (auto& row : j.at("osd_rows"))
+            if (between(row, 0, 7) && rows.size() < 4) rows.push_back(row);
+    if (rows.empty()) rows = {0, 1, 2, 3};
+    fast = j.value("fast", false);
+    pin = j.value("pin", true);
+    staticHud = j.value("static_hud", false);
+    contrail = j.value("contrail", "mouse") != "off";
+    auto blend = j.value("blend", "fh_v1");
+    bool quick = j.contains("fast_render") && j.at("fast_render").is_boolean() ? j.at("fast_render").get<bool>() : fast;
+    linear = quick && (j.contains("linear") && j.at("linear").is_boolean() ? j.at("linear").get<bool>() : fast);
+    coherent = quick && blend != "decisive" && blend != "soft";
+    decisive = blend == "decisive" || coherent;
+    internal = j.value("internal", 0);
+    passes = std::clamp(j.value("passes", 0), 0, 3);
+    smart = j.value("smart", false);
+    adaptive = j.value("adaptive", false);
+    pacer = j.value("pacer", false);
+    full = j.value("full", false);
+    fg = j.value("fg", false);
+    sharp = j.value("sharp", false);
+    nearest = j.value("nearest", false);
+    dxgi = j.value("dxgi", false);
+    hdr = j.value("hdr", false);
+    scene = j.value("scene", true);
+    captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
+    cursor = j.value("cursor", false);
+    show = j.value("show", true);
+    nosync = j.value("nosync", false);
+    vrr = j.value("vrr", false);
+    filter = std::clamp(j.value("filter", 0), 0, 6);
+    factor = std::clamp(j.value("factor", 2), 2, 4);
+    queue = std::clamp(j.value("queue", 3), 1, 3);
+    latency = std::clamp(j.value("latency", 2), 1, 3);
+    target = std::clamp(j.value("target", 120.), 24., 360.);
+    strength = std::clamp(j.value("strength", 0.85f), 0.f, 1.5f);
+    ratio = j.value("ratio", 0.f);
+}
+
+float fitScale(float w, float h, float a, float b, float ratio) {
+    float fit = std::min(w / a, h / b);
+    if (ratio == -1 && fit >= 1) return std::floor(fit);
+    return ratio > 0 ? std::min(fit, ratio) : fit;
+}
+
+int Budget::choose(double dt, double target) {
+    if (!(dt >= 1 && dt <= 150)) {
+        credit = 0;
+        return 1;
+    }
+    credit += std::clamp(target * dt / 1000 - 1, 0., 3.);
+    int extra = int(credit);
+    credit -= extra;
+    return std::min(1 + extra, factor);
+}
+void Budget::account(double cost, double dt, int produced) {
+    if (!produced) return;
+    if (cost > std::clamp(dt, 8., 50.)) {
+        factor = std::max(produced, 2);
+        stable = 0;
+    } else if (++stable >= 15) {
+        factor = std::min(factor + 1, 4);
+        stable = 0;
+    }
+}
+int fitPhases(int n, double period, double pair, double mid) {
+    if (n <= 2 || pair <= 0 || mid <= 0) return n;
+    return std::min(n, 1 + int(std::clamp(std::floor((period * 0.9 - pair) / mid), 1., 3.)));
+}
+// FlyHigh pacer/source.rs, adapted for live capture at playback rate 1.
+// A single short or long timestamp step should not change the inferred cadence.
+static double trimmed(const std::deque<double>& times, size_t minimum, size_t divisor) {
+    std::vector<double> v(times.begin(), times.end());
+    std::sort(v.begin(), v.end());
+    size_t k = v.size() >= minimum ? std::max<size_t>(1, v.size() / divisor) : 0;
+    return std::accumulate(v.begin() + k, v.end() - k, 0.) / (v.size() - 2 * k);
+}
+bool Cadence::push(double dt, double arrival) {
+    if (arrival > 0.5 && arrival < 500) wall = wall * 0.9 + arrival * 0.1;
+    if (!(dt > 0.5 && dt < 2000)) {
+        transition = 0;
+        return false;
+    }
+    recent.push_back(dt);
+    double span = std::accumulate(recent.begin(), recent.end(), 0.);
+    auto keep = [&](double ms) {
+        while (span - recent.front() >= ms) {
+            span -= recent.front();
+            recent.pop_front();
+        }
+    };
+    keep(250);
+    double avg = trimmed(recent, 5, 6);
+    if (samples.size() >= 8 && std::abs(avg / decoded - 1) > 0.12)
+        transition = avg > decoded ? std::max(0, transition) + 1 : std::min(0, transition) - 1;
+    else
+        transition = 0;
+    bool changed = std::abs(transition) >= 4;
+    if (changed) {
+        keep(125);
+        dt = decoded = trimmed(recent, 5, 6);
+        samples.clear();
+        transition = 0;
+    }
+    samples.push_back(dt);
+    if (samples.size() > 32) samples.pop_front();
+    constexpr double rates[] = {24000. / 1001, 24, 25, 30000. / 1001, 30, 48000. / 1001, 48, 50,
+                                60000. / 1001, 60, 72, 75, 90, 100, 120000. / 1001, 120};
+    double raw = 1000 / trimmed(samples, 8, 10), nearest = rates[0];
+    for (double rate : rates) {
+        if (std::abs(raw / rate - 1) < std::abs(raw / nearest - 1)) nearest = rate;
+        if (samples.size() >= 8 && std::abs(1000 / decoded / rate - 1) < 1e-9 && std::abs(raw / rate - 1) <= 0.03)
+            return false;
+    }
+    decoded = 1000 / (std::abs(raw / nearest - 1) <= 0.015 ? nearest : raw);
+    if (changed) wall = decoded;
+    return changed;
+}
+double Cadence::budgetMs() const {
+    double ms = samples.size() < 2 ? std::min(wall, decoded) : decoded;
+    // Once established, require two fast steps among the latest four.
+    double fastest = 2000, second = 2000;
+    for (size_t i = 0; i < std::min<size_t>(4, samples.size()); ++i) {
+        double t = samples[samples.size() - 1 - i];
+        second = std::min(second, std::max(t, fastest));
+        fastest = std::min(fastest, t);
+    }
+    return std::min(ms, samples.size() < 8 ? fastest : second);
+}
+
+// FlyHigh pacer/display.rs and rate.rs for our low-latency 4x profile.
+// The synchronous renderer has one unique input per interval and no queued mids.
+int autoFactor(double period, double displayMs, double limitHz, double pair, double mid) {
+    if (period < 1 || period > 150) return 1;
+    double capacity = std::min(60., limitHz);
+    if (displayMs > 0.9 && displayMs < 90) {
+        constexpr double rates[] = {1000, 750, 600, 540, 500, 480, 390, 360, 300, 280, 240, 200, 185,
+                                    180,  175, 170, 165, 160, 144, 120, 100, 90,  75,  72,  60,  50};
+        double raw = 1000 / displayMs, nearest = rates[0];
+        for (double hz : rates)
+            if (std::abs(raw / hz - 1) < std::abs(raw / nearest - 1)) nearest = hz;
+        double nominal = std::abs(raw / nearest - 1) <= 0.03 ? nearest : std::round(raw * 100) / 100;
+        capacity = std::round(std::min({raw, nominal, limitHz}) * 100) / 100;
+    }
+    double source = 1000 / period, reserved = capacity * 0.97;
+    if (2 * source > reserved * 1.005 && 2 * source <= capacity * 1.005) reserved = capacity;
+    // FluxScale configures FlyHigh with a 3 ms initial mid cost and a 0.7 compute budget.
+    if (mid <= 0) mid = 3;
+    int factor = 4;
+    while (factor > 2 && pair + (factor - 1) * mid > period * 0.85 * 0.7 / 0.9) --factor;
+    while (factor > 1 && factor * source > reserved * 1.005) --factor;
+    if (pair + (factor - 1) * mid > period * 1.1) return 1;
+    return factor;
+}
+std::pair<int, int> motionSize(int w, int h, bool fast, int internal) {
+    double scale;
+    if (!internal && fast && std::max(w, h) > 960)
+        scale = 640. / std::max(w, h);
+    else if (internal == 360 || internal == 480 || internal == 600 || internal == 800)
+        scale = double(internal) / h;
+    else if (internal == 1)
+        return {w, h};
+    else
+        return {0, 0}; // Auto
+    auto dim = [&](int n) { return std::min(n, std::max(64, int(std::round(n * scale / 8)) * 8)); };
+    return {dim(w), dim(h)};
+}
+std::vector<unsigned char> protectionMask(const Json& regions, int w, int h) {
+    std::vector<unsigned char> mask(size_t(w) * h);
+    int count = 0;
+    for (auto& r : regions) {
+        if (++count > 16) break;
+        if (!validRect(r)) continue;
+        auto [l, t, right, b] = r.get<std::array<int, 4>>();
+        for (int y = t * h / 10000; y < (b * h + 9999) / 10000; ++y) {
+            auto row = mask.begin() + size_t(y) * w;
+            std::fill(row + l * w / 10000, row + (right * w + 9999) / 10000, 255);
+        }
+    }
+    return mask;
+}
+} // namespace chihaya

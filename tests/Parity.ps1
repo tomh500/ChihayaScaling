@@ -1,0 +1,312 @@
+#requires -Version 7.4
+param(
+    [Parameter(Mandatory)][string]$ReferenceEngine,
+    [ValidateSet("Release","Debug")][string]$Configuration="Release",
+    [string[]]$Capture=@(),
+    [switch]$Images,
+    [switch]$Motion,
+    [switch]$Scenes,
+    [switch]$Ui,
+    [string]$Gpu="",
+    [string]$Report="",
+    [switch]$RequireBase
+)
+$ErrorActionPreference="Stop"
+$manifest="$PSScriptRoot/Parity.json"
+$spec=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
+$exe=(Resolve-Path "$PSScriptRoot/../x64/$Configuration/ChihayaScaling.exe").Path
+$candidateHash=(Get-FileHash -LiteralPath $exe).Hash
+$ReferenceEngine=(Resolve-Path -LiteralPath $ReferenceEngine).Path
+if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne $spec.referenceSha256) {
+    throw "Expected the FluxScale 0.2.3 portable engine"
+}
+$vendor=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.upstream):vendor/flyhigh"
+if ($LASTEXITCODE -or $vendor -ne $spec.fluxScaleVendorTree) { throw "FluxScale vendor snapshot mismatch" }
+foreach ($entry in @{"models"=$spec.sourceModelsTree;"shaders"=$spec.sourceShadersTree;
+                      "crates/flyhigh-engine/src"=$spec.sourceEngineTree}.GetEnumerator()) {
+    $tree=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.source):$($entry.Key)"
+    if ($LASTEXITCODE -or $tree -ne $entry.Value) { throw "FlyHigh snapshot mismatch for $($entry.Key)" }
+}
+$results=[ordered]@{}
+$notes=[ordered]@{}
+function Add-Case([string]$key) { $results.Add($key,"untested") }
+function Set-Verdict([string]$key,[bool]$ok) {
+    if ($results[$key] -ne "untested") { throw "Unknown or duplicate case $key" }
+    $results[$key]=if ($ok) {"pass"} else {"fail"}
+}
+foreach ($t in $spec.protocol) { Add-Case "protocol/$($t.id)" }
+foreach ($t in $spec.config) { Add-Case "config/$($t.id)" }
+foreach ($m in $spec.capture.modes) {
+    foreach ($t in $spec.capture.checks) { Add-Case "capture/$m/$t" }
+}
+foreach ($f in $spec.image.filters) {
+    foreach ($t in $spec.image.patterns) { Add-Case "image/$f/$t" }
+}
+foreach ($t in $spec.image.geometry) { Add-Case "image/geometry/$t" }
+foreach ($m in $spec.generation.models) {
+    foreach ($t in $spec.generation.checks) { Add-Case "generation/$m/$t" }
+}
+foreach ($t in $spec.ui) { Add-Case "ui/$t" }
+if ($results.Count -ne 200) { throw "Expected 200 distinct cases" }
+$requiredPasses=196 # 98% of the fixed 200 cases, including untested cases.
+
+function Invoke-Probe($path,$mode,$lines,$count) {
+    $p=[Diagnostics.Process]::new()
+    $info=$p.StartInfo
+    $info.FileName=$path
+    $info.Arguments=$mode
+    $info.UseShellExecute=$false
+    $info.CreateNoWindow=$true
+    $info.RedirectStandardInput=$info.RedirectStandardOutput=$info.RedirectStandardError=$true
+    $info.StandardInputEncoding=$info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
+    try {
+        $null=$p.Start()
+        $out=$p.StandardOutput.ReadToEndAsync()
+        $err=$p.StandardError.ReadToEndAsync()
+        foreach ($line in $lines) { $p.StandardInput.WriteLine($line) }
+        $p.StandardInput.Close()
+        if (!$p.WaitForExit(15000)) {
+            $p.Kill()
+            throw "Timeout running $path $mode"
+        }
+        if ($p.ExitCode) { throw "Probe failed $($p.ExitCode) $($err.Result)" }
+        $rows=$out.Result.TrimEnd("`r","`n") -split "\r?\n"
+        if ($rows.Count -ne $count) { throw "Expected $count replies, got $($rows.Count) from $path" }
+        return $rows
+    } finally { $p.Dispose() }
+}
+
+# Ignore JSON object order. Only the top-level config expectations are partial.
+function Test-Same($a,$b,[switch]$Subset) {
+    if ($null -eq $a -or $null -eq $b) { return ($null -eq $a -and $null -eq $b) }
+    if ($a -is [Collections.IDictionary]) {
+        if ($b -isnot [Collections.IDictionary] -or (!$Subset -and $a.Count -ne $b.Count)) { return $false }
+        foreach ($key in $a.Keys) {
+            if (!$b.Contains($key) -or !(Test-Same $a[$key] $b[$key])) { return $false }
+        }
+        return $true
+    }
+    if ($a -is [array]) {
+        if ($b -isnot [array] -or $a.Length -ne $b.Length) { return $false }
+        for ($i=0;$i -lt $a.Length;$i++) {
+            if (!(Test-Same $a[$i] $b[$i])) { return $false }
+        }
+        return $true
+    }
+    if (($a -is [long] -or $a -is [double]) -and ($b -is [long] -or $b -is [double])) {
+        return [Math]::Abs([double]$a-[double]$b) -lt 0.000001
+    }
+    return $a.Equals($b)
+}
+$lines=foreach ($t in $spec.protocol) { if ($null -ne $t.line) { $t.line } }
+$ref=Invoke-Probe $ReferenceEngine "" $lines $spec.protocol.Count
+$cpp=Invoke-Probe $exe "--engine" $lines $spec.protocol.Count
+for ($i=0;$i -lt $cpp.Count;$i++) {
+    $key="protocol/$($spec.protocol[$i].id)"
+    $a=$ref[$i] | ConvertFrom-Json -AsHashtable
+    $b=$cpp[$i] | ConvertFrom-Json -AsHashtable
+    $ok=Test-Same $a $b
+    Set-Verdict $key $ok
+    if (!$ok) { $notes[$key]=@{reference=$a;candidate=$b} }
+}
+$lines=foreach ($t in $spec.config) { $t | ConvertTo-Json -Depth 16 -Compress }
+$cpp=Invoke-Probe $exe "--settings-probe" $lines $spec.config.Count
+for ($i=0;$i -lt $cpp.Count;$i++) {
+    $t=$spec.config[$i]
+    $key="config/$($t.id)"
+    $b=$cpp[$i] | ConvertFrom-Json -AsHashtable
+    $ok=Test-Same $t.expected $b -Subset
+    Set-Verdict $key $ok
+    if (!$ok) { $notes[$key]=@{reference=$t.expected;candidate=$b} }
+}
+
+function Test-PathUsed($s,$mode,$original) {
+    $api=if ($mode.StartsWith("dxgi")) {"DXGI"} else {"WGC"}
+    if ($s.capture_api -ne $api -or $s.hdr -ne ($mode -eq "wgc-hdr")) { return $false }
+    if ($mode -eq "wgc-independent" -and !($s.cursor_draws -gt 0)) { return $false }
+    if ($mode -in "wgc-cpu","wgc-d3d12") {
+        $path=if ($original) {$s.transfer_path} else {$s.transfer}
+        return $s.cross_gpu -and !$s.gpu_fallback -and !$s.recovered -and $path -eq $mode.Substring(4)
+    }
+    return $s.cross_gpu -eq $false
+}
+foreach ($m in $Capture) {
+    if ($m -cnotin $spec.capture.modes) { throw "Invalid capture mode $m" }
+    $options=@{Configuration=$Configuration;Desktop=$m.StartsWith("dxgi");Full=$m.EndsWith("-full")
+               Hdr=($m -eq "wgc-hdr");NoCursor=($m -ne "wgc-independent")}
+    if ($m -in "wgc-cpu","wgc-d3d12") {
+        if (!$Gpu) { throw "Provide a second adapter with -Gpu for $m" }
+        $options.Gpu=$Gpu
+        $options.Transfer=if ($m -eq "wgc-cpu") {1} else {2}
+    }
+    $key="capture/$m"
+    try {
+        $a=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine | ConvertFrom-Json)
+        if ($a.Count -ne 4 -or !(Test-PathUsed $a[0] $m $true)) { throw "Reference route not confirmed" }
+    } catch {
+        $notes[$key]="Reference unavailable. $($_.Exception.Message)"
+        continue
+    }
+    try {
+        $b=@(& "$PSScriptRoot/Smoke.ps1" @options | ConvertFrom-Json)
+        if ($b.Count -ne 4 -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
+    } catch {
+        $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
+        continue
+    }
+    $checks=@(
+        ($a[0].width -eq $b[0].width -and $a[0].height -eq $b[0].height)
+        ($a[0].fps -gt 0 -and $a[0].output_fps -gt 0 -and $b[0].fps -gt 0 -and $b[0].output_fps -gt 0)
+        ($a[1].state -eq "paused" -and $b[1].state -eq "paused" -and $a[1].manual -and $b[1].manual -and $a[1].frames -ge $a[0].frames -and $b[1].frames -ge $b[0].frames)
+        ($a[2].frames -gt $a[1].frames -and $b[2].frames -gt $b[1].frames)
+        ($a[3].width -gt $a[0].width -and $a[3].width -eq $b[3].width -and $a[3].height -eq $b[3].height)
+    )
+    for ($i=0;$i -lt $checks.Count;$i++) {
+        Set-Verdict "$key/$($spec.capture.checks[$i])" $checks[$i]
+    }
+    $notes[$key]=@{reference=$a;candidate=$b}
+}
+
+if ($Images) {
+    $a=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
+    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Images)
+    if ($a.Count -ne 11 -or $b.Count -ne 11) { throw "Incomplete image sample set" }
+    function Compare-Preview($key,$index,$tile) {
+        $r=$a[$index]
+        $c=$b[$index]
+        $notes[$key]=@{width=$r.w;height=$r.h;referenceScale=$r.scale;candidateScale=$c.scale
+                       referenceBgr=$r.flat;candidateBgr=$c.flat;referenceSamples=$r.samples;candidateSamples=$c.samples}
+        $ok=$c.settled -and $r.w -eq $c.w -and $r.h -eq $c.h -and [math]::Abs($r.scale-$c.scale) -lt 0.00001
+        if ($ok -and $r.settled) {
+            $delta=[PreviewDiff]::Compare($r.bytes,$c.bytes,$r.w,$r.h,$r.scale,$tile)
+            $notes[$key].meanError=$delta[0]
+            $notes[$key].p99Error=$delta[1]
+            $ok=$delta[0] -le $spec.image.maxMeanError -and $delta[1] -le $spec.image.maxP99Error
+        }
+        # Keep the measured difference for diagnosis even if both previews
+        # have the same color shift. A bad reference never earns a pass.
+        if (!$r.settled -or $r.flat -ne "192,128,64") {
+            $notes[$key].reason="Reference color patch did not match the known input"
+            return
+        }
+        Set-Verdict $key $ok
+    }
+    for ($i=0;$i -lt 7;$i++) {
+        for ($j=0;$j -lt 5;$j++) {
+            Compare-Preview "image/$($spec.image.filters[$i])/$($spec.image.patterns[$j])" $i $j
+        }
+    }
+    # Bilinear with no ratio limit doubles as the aspect-fit sample.
+    foreach ($j in 0..4) { Compare-Preview "image/geometry/$($spec.image.geometry[$j])" @(1,7,8,9,10)[$j] -1 }
+}
+
+if ($Motion -or $Scenes) {
+    $criteria=$spec.generation.motion
+    function Measure-Phases($s,$model,$factor) {
+        $g=$s.generation
+        $valid=$s.width -eq 256 -and $s.height -eq 160 -and $s.scale -eq 1 -and $s.factor -eq $factor -and
+            $g.model -eq $model -and $g.width -eq 256 -and $g.height -eq 160 -and $g.k -eq 1 -and $g.pin -and
+            $s.frames -ge $criteria.minFrames -and $s.generated -le $s.frames*($factor-1) -and
+            $s.generated -ge $criteria.minGeneratedFraction*$s.frames*($factor-1)
+        $phases=for ($i=0;$i -le $factor;$i++) {
+            $center=119.5+16*$i/$factor
+            $hits=@($s.points | Where-Object { [math]::Abs($_.x-$center) -le $criteria.maxCenterError -and
+                        $_.solid -ge $criteria.minSolidWidth -and $_.solid -le $criteria.maxSolidWidth })
+            if ($hits.Count -lt $criteria.minObservations) { $valid=$false }
+            @{count=$hits.Count;center=($hits.x|Measure-Object -Average).Average}
+        }
+        return @{valid=$valid;phases=$phases;frames=$s.frames;generated=$s.generated;generation=$g;observations=$s.points.Count}
+    }
+    function Test-ModelFiles($path,$model) {
+        $dir=if ($model -eq "flyhighfg") {"models"} else {"models/$model"}
+        foreach ($name in "flyhighfg.bin","flyhighfg.json","graph.json") {
+            $file=Join-Path (Split-Path -Parent $path) "$dir/$name"
+            $expected=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.source):$dir/$name"
+            if ($LASTEXITCODE) { throw "Unknown model file $dir/$name" }
+            if ($name.EndsWith(".bin")) {
+                $actual=git hash-object --no-filters -- $file
+            } else {
+                $text=(Get-Content -Raw -LiteralPath $file -Encoding utf8).Replace("`r`n","`n")
+                $bytes=[Text.Encoding]::UTF8.GetBytes($text)
+                $header=[Text.Encoding]::ASCII.GetBytes("blob $($bytes.Length)`0")
+                $actual=[Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([byte[]]($header+$bytes)))
+            }
+            if ($actual -ne $expected) { throw "Unexpected model file $file" }
+        }
+    }
+    foreach ($model in $spec.generation.models) {
+        $key="generation/$model"
+        $options=@{Configuration=$Configuration;Model=$model;Motion=@(2,3,4)}
+        try {
+            Test-ModelFiles $ReferenceEngine $model
+            Test-ModelFiles $exe $model
+            if ($Scenes) {
+                . "$PSScriptRoot/Scenes.ps1"
+                $referenceClips=@()
+                $candidateClips=@()
+                foreach ($mode in "soft","decisive","straight","adaptive","pacer") {
+                    $clipOptions=@{Configuration=$Configuration;Model=$model;Scenes=$mode}
+                    try {
+                        Write-Host "Measuring $model $mode scenes"
+                        $referenceClips+=@(& "$PSScriptRoot/Smoke.ps1" @clipOptions -ReferenceEngine $ReferenceEngine)
+                        $candidateClips+=@(& "$PSScriptRoot/Smoke.ps1" @clipOptions)
+                    } catch {
+                        $notes["$key/scenes-$mode"]=$_.Exception.Message
+                    }
+                }
+                Compare-Scenes $model $referenceClips $candidateClips
+            }
+            if (!$Motion) {continue}
+            Write-Host "Measuring $model on the reference engine"
+            $a=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine)
+            Write-Host "Measuring $model on the C++ engine"
+            $b=@(& "$PSScriptRoot/Smoke.ps1" @options)
+            if ($a.Count -ne 3 -or $b.Count -ne 3) { throw "Incomplete motion samples" }
+        } catch {
+            $notes[$key]=$_.Exception.Message
+            continue
+        }
+        foreach ($factor in 2..4) {
+            $id="$key/motion-x$factor"
+            $r=Measure-Phases $a[$factor-2] $model $factor
+            $c=Measure-Phases $b[$factor-2] $model $factor
+            $notes[$id]=@{reference=$r;candidate=$c}
+            if (!$r.valid) {
+                $notes[$id].reason="Reference motion did not meet the sampling requirements"
+                continue
+            }
+            $ok=$c.valid
+            for ($i=0;$i -le $factor;$i++) {
+                if ([math]::Abs($r.phases[$i].center-$c.phases[$i].center) -gt $criteria.maxCenterError) { $ok=$false }
+            }
+            Set-Verdict $id $ok
+        }
+    }
+}
+
+if ($Ui) {
+    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration
+    foreach ($name in $uiResult.cases.Keys) { Set-Verdict "ui/$name" $uiResult.cases[$name] }
+    $notes.ui=$uiResult.notes
+}
+$passed=@($results.Values -eq "pass").Count
+$failed=@($results.Values -eq "fail").Count
+if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
+$summary=[ordered]@{
+    upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
+    sourceModelsTree=$spec.sourceModelsTree;sourceShadersTree=$spec.sourceShadersTree;sourceEngineTree=$spec.sourceEngineTree
+    referenceSha256=$spec.referenceSha256
+    manifestSha256=(Get-FileHash -LiteralPath $manifest).Hash
+    candidateSha256=$candidateHash
+    utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration
+    passed=$passed;failed=$failed;untested=200-$passed-$failed
+    percent=$passed/2;requiredPasses=$requiredPasses;checkpoint=($passed -ge $requiredPasses)
+    eligible=($passed -ge $requiredPasses);cases=$results;notes=$notes
+}
+if ($Report) { $summary | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $Report -Encoding utf8 }
+foreach ($group in "protocol","config","capture","image","generation","ui") {
+    $values=@(foreach ($key in $results.Keys) { if ($key.StartsWith("$group/")) { $results[$key] } })
+    "$group  $(@($values -eq 'pass').Count)/$($values.Count) passed, $(@($values -eq 'fail').Count) failed"
+}
+"$passed/200 ($($summary.percent)%), $failed failed, $($summary.untested) untested"
+if ($RequireBase -and !$summary.eligible) { throw "base requires at least $requiredPasses/200 passes (98%)" }

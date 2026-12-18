@@ -1,0 +1,8 @@
+#include "Resource.h"
+#include <windows.h>
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+IDI_CHIHAYASCALING ICON "ChihayaScaling.ico"
+IDI_SMALL ICON "small.ico"
+IDR_SHADER RCDATA "Scaling.hlsl"
+IDR_GENERATION RCDATA "Generation.hlsl"
+IDR_SCENE RCDATA "Scene.hlsl"

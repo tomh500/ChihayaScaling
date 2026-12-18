@@ -1,0 +1,39 @@
+#pragma once
+#include <d3d11.h>
+#include <winrt/base.h>
+
+namespace chihaya {
+using winrt::com_ptr;
+
+struct Dispatch {
+    int shader, x, y, z;
+    com_ptr<ID3D11Buffer> args;
+};
+struct Network {
+    std::string model;
+    int width = 0, height = 0, passes = 0;
+    com_ptr<ID3D11ComputeShader> detectHud, lockHud;
+    com_ptr<ID3D11UnorderedAccessView> history;
+    com_ptr<ID3D11ShaderResourceView> ages;
+    com_ptr<ID3D11ComputeShader> detector[4];
+    com_ptr<ID3D11Buffer> stats, readback;
+    com_ptr<ID3D11UnorderedAccessView> results;
+    double moving[3]{}, drift = 0, mean = 0;
+    std::vector<Dispatch> plan;
+    int phaseStart = 0;
+    bool trajectory = false, previousPair = false, linear = false;
+    com_ptr<ID3D11ComputeShader> kernels[3];
+    com_ptr<ID3D11PixelShader> generate;
+    com_ptr<ID3D11SamplerState> sampler;
+    com_ptr<ID3D11ShaderResourceView> weights, maps, mask;
+    com_ptr<ID3D11UnorderedAccessView> arena;
+    com_ptr<ID3D11Buffer> time, output;
+};
+void resetHud(ID3D11DeviceContext*, Network&);
+bool testMatch(ID3D11Device*, ID3D11DeviceContext*);
+void detectHud(ID3D11DeviceContext*, const Network&, int, int);
+bool sceneCut(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*, double);
+Network loadNetwork(ID3D11Device*, int, int, const Config&);
+void interpolate(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*,
+                 ID3D11VertexShader*, ID3D11RenderTargetView*, int, int, int, int, ID3D11Query* split = nullptr);
+} // namespace chihaya
