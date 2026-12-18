@@ -11,6 +11,7 @@ struct Args {
     int channels = 0, stride = 1, kernel = 0, bias = 0;
     int slope = -1, param = 0, offset = 0, count = 0;
     float scale = 1, value = 0, sx = 0, sy = 0;
+    bool operator==(const Args&) const = default;
 };
 static_assert(sizeof(Args) == 80);
 
@@ -33,9 +34,10 @@ struct Network {
     com_ptr<ID3D11Buffer> stats, readback;
     com_ptr<ID3D11UnorderedAccessView> results;
     double moving[3]{}, drift = 0, mean = 0;
-    std::vector<Dispatch> plan;
+    std::vector<Dispatch> plan, carried;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
+    const Dispatch& step(size_t i) const { return previousPair && i < carried.size() ? carried[i] : plan[i]; }
     com_ptr<ID3D11ComputeShader> kernels[std::size(graphKernels)];
     com_ptr<ID3D11PixelShader> generate;
     com_ptr<ID3D11SamplerState> sampler;
