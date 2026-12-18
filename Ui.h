@@ -21,6 +21,10 @@ struct Hotkeys {
 };
 std::string bindKeys(ui::Window&, Hotkeys&, const Json&);
 bool pointerPosition(ui::Window&, ui::Point&);
+struct CropEditor;
+std::shared_ptr<CropEditor> openCrop(Host&, Json target, bool dxgi, const Json& crop);
+bool pollCrop(std::shared_ptr<CropEditor>&, Json& crop, std::string& error);
+std::string cropSummary(const Json&);
 
 struct RegionEdit {
     Json areas = Json::array(), initial;

@@ -183,6 +183,7 @@
   <ItemGroup>
     <ClCompile Include="Windows.cpp" />
     <ClCompile Include="Hud.cpp" />
+    <ClCompile Include="Crop.cpp" />
     <ClCompile Include="Preview.cpp" />
     <ClCompile Include="Profiles.cpp" />
     <ClCompile Include="Settings.cpp" />
