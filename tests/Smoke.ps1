@@ -1,5 +1,6 @@
 param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$Desktop, [string]$Model="", [string]$Gpu="", [ValidateRange(0,2)][int]$Transfer=0, [switch]$Full, [switch]$Smart, [switch]$Hdr, [switch]$NoCursor, [string]$ReferenceEngine="", [switch]$Images, [ValidateRange(0,10)][int[]]$ImageCases=(0..10), [ValidateRange(2,4)][int[]]$Motion,
-    [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes)
+    [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12")
 $ErrorActionPreference="Stop"
 $exe=Join-Path $PSScriptRoot "../x64/$Configuration/ChihayaScaling.exe"
 $sampler=$exe
@@ -63,9 +64,15 @@ function Read-EngineLine {
     return $line.Result | ConvertFrom-Json
 }
 function Invoke-EngineRequest($request) {
+    if (!$ReferenceEngine -and $request.command -eq 'start') {
+        $request.renderer=$Renderer
+        $request.gpu_fallback=$false
+    }
     $p.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
     $reply=Read-EngineLine
     if (!$reply.ok) { throw $reply.error.message }
+    if (!$ReferenceEngine -and $reply.result.state -eq 'running' -and
+        ($reply.result.renderer -ne $Renderer -or $reply.result.recovered)) { throw "Unexpected renderer or fallback" }
     return $reply.result
 }
 function Wait-EngineState($expected,$width=0) {

@@ -10,7 +10,9 @@ param(
     [switch]$Ui,
     [string]$Gpu="",
     [string]$Report="",
-    [switch]$RequireBase
+    [switch]$RequireBase,
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12",
+    [switch]$AllRenderers
 )
 $ErrorActionPreference="Stop"
 $manifest="$PSScriptRoot/Parity.json"
@@ -20,6 +22,28 @@ $candidateHash=(Get-FileHash -LiteralPath $exe).Hash
 $ReferenceEngine=(Resolve-Path -LiteralPath $ReferenceEngine).Path
 if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne $spec.referenceSha256) {
     throw "Expected the FluxScale 0.2.3 portable engine"
+}
+if ($AllRenderers) {
+    if (!$Report) {throw 'Supply the report path prefix for the three engine reports'}
+    $round=[guid]::NewGuid().ToString()
+    $referenceSamples=[hashtable]::Synchronized(@{})
+    $params=@{} + $PSBoundParameters
+    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer') {$params.Remove($key)}
+    $passedAll=$true
+    foreach ($backend in 'dx12','dx11-enhanced','dx11') {
+        Write-Host "Round $round $backend"
+        $file="$Report-$backend.json"
+        & $PSCommandPath @params -Renderer $backend -Report $file
+        $result=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable
+        if ($result.candidateSha256 -ne $candidateHash -or $result.round -ne $round) {throw 'Round changed'}
+        if (!$result.eligible) {$passedAll=$false}
+    }
+    if ($RequireBase -and !$passedAll) {throw 'At least one renderer missed 196/200'}
+    return
+}
+if (!$referenceSamples) {
+    $round=[guid]::NewGuid().ToString()
+    $referenceSamples=[hashtable]::Synchronized(@{})
 }
 $vendor=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.upstream):vendor/flyhigh"
 if ($LASTEXITCODE -or $vendor -ne $spec.fluxScaleVendorTree) { throw "FluxScale vendor snapshot mismatch" }
@@ -142,14 +166,17 @@ foreach ($m in $Capture) {
     }
     $key="capture/$m"
     try {
-        $a=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine | ConvertFrom-Json)
+        if (!$referenceSamples.ContainsKey($key)) {
+            $referenceSamples[$key]=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine | ConvertFrom-Json)
+        }
+        $a=$referenceSamples[$key]
         if ($a.Count -ne 4 -or !(Test-PathUsed $a[0] $m $true)) { throw "Reference route not confirmed" }
     } catch {
         $notes[$key]="Reference unavailable. $($_.Exception.Message)"
         continue
     }
     try {
-        $b=@(& "$PSScriptRoot/Smoke.ps1" @options | ConvertFrom-Json)
+        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer | ConvertFrom-Json)
         if ($b.Count -ne 4 -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
     } catch {
         $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
@@ -169,8 +196,11 @@ foreach ($m in $Capture) {
 }
 
 if ($Images) {
-    $a=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
-    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Images)
+    if (!$referenceSamples.ContainsKey('images')) {
+        $referenceSamples.images=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
+    }
+    $a=$referenceSamples.images
+    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -Images)
     if ($a.Count -ne 11 -or $b.Count -ne 11) { throw "Incomplete image sample set" }
     function Compare-Preview($key,$index,$tile) {
         $r=$a[$index]
@@ -249,6 +279,7 @@ if ($Motion -or $Scenes) {
     $runs=$models | ForEach-Object -Parallel {
         $ErrorActionPreference="Stop"
         $model=$_
+        $cache=$using:referenceSamples
         $sample=@{model=$model;errors=@{};original=@();candidate=@()}
         try {
             if ($using:Scenes) {
@@ -256,8 +287,12 @@ if ($Motion -or $Scenes) {
                     $clipOptions=@{Configuration=$using:Configuration;Model=$model;Scenes=$mode}
                     try {
                         Write-Host "Measuring $model $mode scenes"
-                        $sample.original+=@(& $using:smoke @clipOptions -ReferenceEngine $using:ReferenceEngine)
-                        $sample.candidate+=@(& $using:smoke @clipOptions)
+                        $key="$model/$mode"
+                        if (!$cache.ContainsKey($key)) {
+                            $cache[$key]=@(& $using:smoke @clipOptions -ReferenceEngine $using:ReferenceEngine)
+                        }
+                        $sample.original+=$cache[$key]
+                        $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer)
                     } catch {
                         $sample.errors[$mode]=$_.Exception.Message
                     }
@@ -265,10 +300,13 @@ if ($Motion -or $Scenes) {
             }
             if ($using:Motion) {
                 $options=@{Configuration=$using:Configuration;Model=$model;Motion=@(2,3,4)}
-                Write-Host "Measuring $model on the reference engine"
-                $sample.a=@(& $using:smoke @options -ReferenceEngine $using:ReferenceEngine)
+                if (!$cache.ContainsKey("$model/motion")) {
+                    Write-Host "Measuring $model on the reference engine"
+                    $cache["$model/motion"]=@(& $using:smoke @options -ReferenceEngine $using:ReferenceEngine)
+                }
+                $sample.a=$cache["$model/motion"]
                 Write-Host "Measuring $model on the C++ engine"
-                $sample.b=@(& $using:smoke @options)
+                $sample.b=@(& $using:smoke @options -Renderer $using:Renderer)
             }
         } catch { $sample.error=$_.Exception.Message }
         $sample
@@ -307,7 +345,7 @@ if ($Motion -or $Scenes) {
 }
 
 if ($Ui) {
-    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration
+    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration -Renderer $Renderer
     foreach ($name in $uiResult.cases.Keys) { Set-Verdict "ui/$name" $uiResult.cases[$name] }
     $notes.ui=$uiResult.notes
 }
@@ -315,6 +353,7 @@ $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
 $summary=[ordered]@{
+    round=$round;renderer=$Renderer
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
     sourceModelsTree=$spec.sourceModelsTree;sourceShadersTree=$spec.sourceShadersTree;sourceEngineTree=$spec.sourceEngineTree
     referenceSha256=$spec.referenceSha256

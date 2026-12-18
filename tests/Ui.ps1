@@ -1,5 +1,6 @@
 #requires -Version 7.4
-param([ValidateSet("Debug","Release")] [string]$Configuration="Release")
+param([ValidateSet("Debug","Release")] [string]$Configuration="Release",
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12")
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -175,11 +176,13 @@ try {
     [ChihayaControls]::Click(460,125) # Balanced
     [ChihayaControls]::Select(450,470,0) # preview
     [ChihayaControls]::Click(800,77)
+    [ChihayaControls]::Select(350,489,@("dx12","dx11-enhanced","dx11").IndexOf($Renderer))
     [ChihayaControls]::Select(330,224,3)
     [ChihayaControls]::Select(340,310,2)
     $route=![ChihayaControls]::Enabled(660,225) -and ![ChihayaControls]::Enabled(660,310)
     [ChihayaControls]::Select(340,310,0)
-    $route=$route -and [ChihayaControls]::Enabled(660,225)
+    $route=$route -and ([ChihayaControls]::Enabled(660,225) -eq ($Renderer -ne "dx11")) -and
+        [ChihayaControls]::Enabled(660,310)
     [ChihayaControls]::Click(900,76)
     [ChihayaControls]::Region()
     [ChihayaControls]::Click(540,77)
@@ -203,7 +206,7 @@ try {
     $live=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.frames -gt 1} "live"
     $evidence.live=$live
     $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^[0-9a-f]+:[0-9a-f]+$' -and
-        !$live.gpu_fallback -and !$live.recovered -and $live.gpu
+        !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
     $result['hud-region-to-engine']=$live.regions -eq 1 -and $r.regions.Count -eq 1 -and
         ($r.regions[0] -join ',') -eq '2500,2000,5000,5000'
     [ChihayaControls]::Click(748,580)
@@ -237,7 +240,8 @@ try {
     $liveAgain=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.frames -gt 1} "automatic capture"
     $evidence.reload=$again
     $result['autostart-binding']=$bound.AutoStart -and $bound.Executable -eq [Environment]::ProcessPath -and
-        $again.request.hwnd -eq "$($form.Handle)" -and $again.request.pid -eq $PID -and $liveAgain.active
+        $again.request.hwnd -eq "$($form.Handle)" -and $again.request.pid -eq $PID -and $liveAgain.active -and
+        $liveAgain.renderer -eq $Renderer -and !$liveAgain.recovered
     $result['profile-roundtrip']=($r | ConvertTo-Json -Depth 8 -Compress) -ceq ($again.request | ConvertTo-Json -Depth 8 -Compress)
 } catch {
     $evidence.error="$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"

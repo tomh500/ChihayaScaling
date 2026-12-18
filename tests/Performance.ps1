@@ -1,0 +1,129 @@
+﻿#requires -Version 7.4
+param(
+    [Parameter(Mandatory)][string]$ReferenceEngine,
+    [Parameter(Mandatory)][string]$Report,
+    [string]$Candidate="$PSScriptRoot/../x64/Release/ChihayaScaling.exe"
+)
+$ErrorActionPreference="Stop"
+Add-Type -AssemblyName System.Windows.Forms
+$spec=Get-Content "$PSScriptRoot/Parity.json" -Raw | ConvertFrom-Json
+if ((Get-FileHash $ReferenceEngine).Hash -ne $spec.referenceSha256) {throw 'Reference hash mismatch'}
+$hash=(Get-FileHash $Candidate).Hash
+foreach ($f in 'graph.json','flyhighfg.json','flyhighfg.bin') {
+    $a=Join-Path (Split-Path $ReferenceEngine) "models/flyhighfg2s/$f"
+    $b=Join-Path (Split-Path $Candidate) "models/flyhighfg2s/$f"
+    if ($f.EndsWith(".bin")) {
+        if ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) {throw "Model mismatch $f"}
+    } elseif ((Get-Content $a -Raw).Replace("`r`n","`n") -cne (Get-Content $b -Raw).Replace("`r`n","`n")) {
+        throw "Model mismatch $f"
+    }
+}
+. "$PSScriptRoot/Scenes.ps1"
+function Read-Reply {
+    $line=$engine.StandardOutput.ReadLineAsync()
+    if (!$line.Wait(12000) -or !$line.Result) {throw 'Engine did not reply'}
+    $line.Result | ConvertFrom-Json
+}
+function Send-Request($data) {
+    $engine.StandardInput.WriteLine(($data | ConvertTo-Json -Compress))
+    $reply=Read-Reply
+    if (!$reply.ok) {throw ($reply.error | ConvertTo-Json -Compress)}
+    $reply.result
+}
+function Measure-Preview($exe,$name) {
+    $engine=[Diagnostics.Process]::new()
+    $engine.StartInfo.FileName=(Resolve-Path $exe).Path
+    if ($name -ne 'FluxScale') {$engine.StartInfo.Arguments='--engine'}
+    $engine.StartInfo.UseShellExecute=$false
+    $engine.StartInfo.CreateNoWindow=$true
+    $engine.StartInfo.RedirectStandardInput=$engine.StartInfo.RedirectStandardOutput=$engine.StartInfo.RedirectStandardError=$true
+    $engine.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
+    $started=$engine.Start()
+    try {
+        $log=$engine.StandardError.ReadToEndAsync()
+        if ((Read-Reply).event -ne "ready") {throw "Handshake failed"}
+        $target=(Send-Request @{command='list_windows'}).windows | Where-Object { $_.hwnd -eq "$($form.Handle)" -and $_.pid -eq $PID }
+        if (!$target) {throw 'Missing test window'}
+        $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
+            fg=$true;model="flyhighfg2s";fast=$true;internal=1;factor=2;osd=0;blend="soft";contrail="on";smart=$false}
+        if ($name -ne 'FluxScale') {$options.renderer=$name; $options.gpu_fallback=$false}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        $null=Send-Request $options
+        $samples=@()
+        $ready=$first=$prev=$null
+        $next=0
+        for ($i=0;$timer.Elapsed.TotalSeconds -lt 270;$i++) {
+            $form.BackgroundImage=$pictures[$i%2]
+            [Windows.Forms.Application]::DoEvents()
+            if ($i%6 -eq 0) {
+                $s=Send-Request @{command="status"}
+                if ($s.state -eq 'error') {throw ($s | ConvertTo-Json -Compress)}
+                if ($s.state -eq 'running' -and $s.generated -gt 0) {
+                    if ($null -eq $ready) {
+                        $ready=$timer.Elapsed.TotalSeconds
+                        Write-Host "$name first reported generation at $ready s, $($s.gpu), $($s.width)x$($s.height)"
+                    }
+                    if (($timer.Elapsed.TotalSeconds-$ready) -ge 3 -and $s.frames -ne $prev) {
+                        if ($s.width -ne 1280 -or $s.height -ne 720 -or $s.generation.width -ne 1280 -or
+                            $s.generation.height -ne 720 -or $s.generation.model -ne 'flyhighfg2s' -or
+                            $s.generation.blend -ne 'soft' -or $s.capture_api -ne 'WGC' -or
+                            $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
+                            ($name -ne 'FluxScale' -and $s.renderer -ne $name)) {throw ($s | ConvertTo-Json -Compress)}
+                        $prev=$s.frames
+                        if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
+                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,overload)
+                        if ($timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
+                    }
+                }
+            }
+            $next+=1000.0/30
+            $sleep=$next-$timer.Elapsed.TotalMilliseconds
+            if ($sleep -gt 0) {Start-Sleep -Milliseconds ([int]$sleep)} else {$next=$timer.Elapsed.TotalMilliseconds}
+        }
+        if ($samples.Count -lt 15 -or $timer.Elapsed.TotalSeconds -ge 270) {throw "Incomplete $name measurement"}
+        $null=Send-Request @{command="stop"}
+        $null=Send-Request @{command="shutdown"}
+        $total=@($samples | ForEach-Object {$_.gpu_pair_ms+$_.gpu_mid_ms} | Sort-Object)
+        $median=($total[[math]::Floor(($total.Count-1)/2)]+$total[[math]::Floor($total.Count/2)])/2
+        [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
+            frames=$s.frames-$first.frames;generated=$s.generated-$first.generated;cuts=$s.cuts-$first.cuts
+            medianGpuMs=$median;outputFps=($samples | Measure-Object output_fps -Average).Average;samples=$samples}
+    } finally {
+        if ($started -and !$engine.HasExited) {
+            $engine.StandardInput.Close()
+            if (!$engine.WaitForExit(6000)) {$engine.Kill()}
+        }
+        $engine.Dispose()
+    }
+}
+$form=[Windows.Forms.Form]::new()
+$form.Text="ChihayaScaling 720p test"
+$form.StartPosition="CenterScreen"
+$form.FormBorderStyle="None"
+$form.ClientSize=[Drawing.Size]::new(1280,720)
+$form.BackgroundImageLayout="None"
+$form.GetType().GetProperty("DoubleBuffered",[Reflection.BindingFlags]"Instance,NonPublic").SetValue($form,$true)
+$pictures=foreach ($i in 0,1) {
+    $bmp=New-Scene $i
+    try {[Drawing.Bitmap]::new($bmp,1280,720)} finally {$bmp.Dispose()}
+}
+try {
+    $form.BackgroundImage=$pictures[0]
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    $baseline=Measure-Preview $ReferenceEngine 'FluxScale'
+    $rows=@($baseline)
+    foreach ($name in 'dx12','dx11-enhanced','dx11') {
+        $row=Measure-Preview $Candidate $name
+        if ($baseline.gpu -ne $row.gpu -or $hash -ne $row.sha256) {throw 'Adapter or executable changed'}
+        $rows+=$row
+    }
+    foreach ($row in $rows) {
+        $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
+    }
+    $rows | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Report
+    $rows | Select-Object name,gpu,frames,generated,outputFps,medianGpuMs,percent | Format-Table
+} finally {
+    $form.Dispose()
+    foreach ($bmp in $pictures) {$bmp.Dispose()}
+}
