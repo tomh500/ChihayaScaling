@@ -919,6 +919,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             Json report = {{"state", "running"},
                            {"renderer", c.renderer},
                            {"requested_renderer", c.requestedRenderer},
+                           {"plus_optimizations", c.plusOptimizations},
                            {"compute_api", native ? "D3D12" : "D3D11"},
                            {"present_api", output12 ? "D3D12" : "D3D11"},
                            {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
@@ -1029,7 +1030,7 @@ int samplePreview() {
         if (Clock::now() - start > std::chrono::seconds(3)) return 67;
     D3D11_TEXTURE2D_DESC desc{};
     cap.src.texture->GetDesc(&desc);
-    bool motion = mode == " motion", clip = mode == " clip";
+    bool motion = mode == " motion", clip = mode == " clip" || mode == " cadence";
     if (motion || clip) {
         // Sample the middle 48 scanlines of the 256x160 test clip at native scale.
         if (w < 256 || h < 160) return 66;
@@ -1046,7 +1047,7 @@ int samplePreview() {
     check(d->CreateTexture2D(&desc, nullptr, copy.put()));
     if (motion || clip) {
         D3D11_BOX region{UINT(x), UINT(y), 0, UINT(x + w), UINT(y + h), 1};
-        auto end = Clock::now() + std::chrono::seconds(clip ? 3 : 6);
+        auto end = Clock::now() + std::chrono::seconds(mode == " clip" ? 3 : 6);
         std::vector<BYTE> luma(clip ? w * h : 0);
         HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
         if (clip && GetFileType(output) != FILE_TYPE_PIPE) return 68;

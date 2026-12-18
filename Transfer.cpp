@@ -36,6 +36,8 @@ void initLane(Lane& lane, ID3D11Device* d, D3D11_TEXTURE2D_DESC desc) {
     check(device->OpenSharedHandle(shared.get(), IID_PPV_ARGS(lane.shared.put())));
 }
 void connect(Transfer& link, ID3D11Device* src, ID3D11Device* dst, D3D11_TEXTURE2D_DESC desc) {
+    if (!GetModuleHandleW(L"d3d12.dll") && !LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+        throw std::runtime_error("engine.transfer");
     auto& a = link.source;
     auto& b = link.destination;
     initLane(a, src, desc);

@@ -26,7 +26,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 配置位于 `%LOCALAPPDATA%\ChihayaScaling\Profiles`。默认配置 `default.yml` 无需绑定进程，修改后自动保存，切换配置和退出时立即保存。游戏配置 `game-名称.yml` 仍需手动保存。两者及分享、整组备份都使用展开的 UTF-8 YAML。旧版 JSON 可导入，本程序配置目录中的旧配置迁移后原件保存在 `Legacy`，已有的 YAML 优先。程序不会主动修改 FluxScale 的配置。导入单个文件会新建游戏配置，清除本机绑定、自动启动和全局热键开关。发生损坏时，本程序的配置会尝试从同名 `.bak` 恢复。可选 CSV 和曲线导出写入 `%LOCALAPPDATA%\ChihayaScaling\Logs`。
 
-「设置」提供中文、英文和跟随系统选项。语言单独保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`，重新启动后生效。未匹配的系统语言回退到英语。
+「设置」提供中文、英文和跟随系统选项。语言保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`，重新启动后生效。未匹配的系统语言回退到英语。`base` 的「Plus 加速（实验）」默认关闭，设置项 `PlusOptimizations` 在下次启动捕获时生效，独立于游戏配置。
 
 「管理」支持复制、重命名、两次点击确认删除、绑定正在运行的窗口或 EXE、解绑、分享单个配置和整组备份。分享文件和归档在 `%LOCALAPPDATA%\ChihayaScaling\Exports`。完整备份包含本机路径，恢复时会创建新配置并关闭自动启动和热键。分享给别人建议选择「导出分享配置」。
 
@@ -57,7 +57,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 | model、FlyHigh 计算图 | `Generation.cpp`、`Generation.hlsl`、`Scene.hlsl`。三套模型、固定 2/3/4 倍、自适应、场景切换检测、手动和静态 HUD 保护、细节保护和混合模式。 |
 | cursor、osd、usage、History | `Overlay.cpp`、`Monitor.cpp`。独立光标及范围限制、监控叠加、帧间隔、GPU 计数器、历史曲线和 CSV。 |
 
-默认 `dx12` 使用原生 D3D12 计算、插帧、缩放、叠加和呈现。`dx11-enhanced` 采用 D3D11 插帧和 D3D12 缩放呈现。`dx11` 只用 D3D11 渲染，禁用 D3D12 跨卡传输。Windows WGC 和 DXGI 捕获提供 D3D11 纹理，跨卡预缩放在捕获侧执行。`Render12.cpp` 用共享纹理和双向 GPU 栅栏衔接，输入图像无需逐帧读回 CPU。可在显卡页切换引擎。启用自动回退时，DX12 初始化失败可切至兼容模式。运行状态的 `requested_renderer`、`renderer`、`compute_api` 和 `present_api` 区分请求及实际路径。
+默认 `dx12` 使用原生 D3D12 计算、插帧、缩放、叠加和呈现。`dx11-enhanced` 采用 D3D11 插帧和 D3D12 缩放呈现。`dx11` 只用 D3D11 渲染，界面固定使用 CPU 跨卡传输。仅当协议调用方显式指定 `transfer=2` 且实际跨卡时，独立复制队列才使用 D3D12。Windows WGC 和 DXGI 捕获提供 D3D11 纹理，跨卡预缩放在捕获侧执行。`Render12.cpp` 用共享纹理和双向 GPU 栅栏衔接，输入图像无需逐帧读回 CPU。可在显卡页切换引擎。启用自动回退时，DX12 初始化失败可切至兼容模式。运行状态的 `requested_renderer`、`renderer`、`compute_api` 和 `present_api` 区分请求及实际路径。
 
 计算图使用 FP32 工作缓冲和原版 FP16 权重。FG2 和 FG2s 会保留前一帧对的运动轨迹，支持 Contrail 开关。鼠标视角补偿尚未移植，`mouse` 暂按 `on` 处理。原版的异步队列、内核优化、精确运动估计、Pacer 完整调度策略、重复纹理修复、静态 HUD 检测和智能降载仍有差异。当前 Pacer 根据源帧间隔、交换链刷新统计、GPU 开销和目标上限选取倍率。源帧间隔用最近 32 个间隔的截尾均值估计，遇到持续变速时重新估计。固定倍率只受超时、切镜和降载等保护限制。配置中的未移植字段可保留，尚不影响输出。
 

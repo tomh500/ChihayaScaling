@@ -320,6 +320,7 @@ void saveProfile(const fs::path& path, const Json& profile) {
 
 Config::Config(const Json& j) {
     autoCrop = j.value("auto_crop", false);
+    plusOptimizations = j.value("plus_optimizations", false);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
         crop = j.at("crop");
     requestedRenderer = renderer = j.value("renderer", "dx12");
@@ -338,7 +339,9 @@ Config::Config(const Json& j) {
     color = std::clamp(j.value("color", 0), 0, 2);
     captureGpu = std::clamp(j.value("capture_gpu", 0), 0, 2);
     transfer = std::clamp(j.value("transfer", 0), 0, 2);
-    if (renderer == "dx11") transfer = 1;
+    // Renderer selection does not override an explicitly requested copy queue.
+    // The compatibility UI always selects CPU transfer for plain DX11.
+    if (renderer == "dx11" && transfer == 0) transfer = 1;
     int limitIndex = j.value("transfer_size", 0);
     limit = limitIndex == 1 ? 1440 : limitIndex == 2 ? 1080 : 0;
     fallback = j.value("gpu_fallback", true);

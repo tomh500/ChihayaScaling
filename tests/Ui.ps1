@@ -183,6 +183,8 @@ function Test-StartBehavior {
         [ChihayaControls]::Select(450,470,0)
         [ChihayaControls]::Click(80,580)
         if (![ChihayaControls]::Checked(255,485) -or [ChihayaControls]::Checked(618,485)) {throw "Unexpected defaults"}
+        if ([ChihayaControls]::Checked(255,336)) {throw "Plus must default to off"}
+        [ChihayaControls]::Click(255,336)
         [ChihayaControls]::Click(618,485)
         if (![ChihayaControls]::Enabled(860,30) -or [ChihayaControls]::Index(340,30) -ne 0) {throw "Requires a selection"}
         [ChihayaControls]::Click(860,30)
@@ -197,6 +199,8 @@ function Test-StartBehavior {
         $process.Refresh()
         [ChihayaControls]::Attach($process.MainWindowHandle)
         if (![ChihayaControls]::Enabled(860,30) -or [ChihayaControls]::Index(340,30) -ne 0) {throw "FocusStart not restored"}
+        [ChihayaControls]::Click(80,580)
+        if (![ChihayaControls]::Checked(255,336)) {throw "Plus preference not restored"}
         $watch=[Diagnostics.Stopwatch]::StartNew()
         [ChihayaControls]::Click(860,30)
         $null=Wait-UiEvent {param($s) $s.active} "second countdown"
@@ -222,21 +226,26 @@ function Test-StartBehavior {
         if ($elapsed -lt 4950 -or $elapsed -gt 6000 -or $launch.request.hwnd -ne "$($other.Handle)" -or
             !$launch.request.auto_crop) {throw "Wrong target, crop or deadline at $elapsed ms"}
         $live=Wait-UiEvent {param($s) $s.state -eq "running"} "client capture"
+        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or [ChihayaControls]::Enabled(255,336)) {
+            throw "Plus not applied or editable while capturing"
+        }
         if ($live.width -ne 400 -or $live.height -ne 240) {throw "Expected 400x240, got $($live.width)x$($live.height)"}
         [ChihayaControls]::Click(860,30)
         $null=Wait-UiEvent {param($s) !$s.active} "stop"
-        [ChihayaControls]::Click(80,580)
+        [ChihayaControls]::Click(255,336)
         [ChihayaControls]::Click(255,485)
         [ChihayaControls]::Click(618,485)
         [ChihayaControls]::Click(860,30)
         $manual=Wait-UiEvent {param($s) $s.request} "immediate launch"
         $raw=Wait-UiEvent {param($s) $s.state -eq "running"} "uncropped capture"
+        if ($manual.request.plus_optimizations -ne $false -or $raw.plus_optimizations -ne $false) {throw "Plus still active"}
         if ($manual.request.auto_crop -or $raw.height -le $live.height -or $manual.request.hwnd -ne "$($other.Handle)") {
             throw "Raw frame not restored"
         }
         [ChihayaControls]::Click(860,30)
         $null=Wait-UiEvent {param($s) !$s.active} "stop raw"
         $saved=Get-Content -Raw "$root/settings.yml"
+        if ($saved -notmatch 'PlusOptimizations: false') {throw "Plus preference not saved"}
         if ($saved -notmatch 'AutoCrop: false' -or $saved -notmatch 'FocusStart: false') {throw "Preferences not saved"}
         [pscustomobject]@{countdownMs=$elapsed;target=$launch.request.hwnd;client=@($live.width,$live.height)
             raw=@($raw.width,$raw.height);cancel=$true;restart=$true;preferences=$saved}

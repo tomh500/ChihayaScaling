@@ -28,6 +28,7 @@ struct Config {
     std::string renderer, requestedRenderer;
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
+    bool plusOptimizations;
     int filter, factor, queue, latency;
     std::string model;
     bool pin, staticHud, decisive, coherent, contrail, linear;

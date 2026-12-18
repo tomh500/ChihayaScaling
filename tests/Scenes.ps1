@@ -121,7 +121,8 @@ function Read-Scene([string]$Kind) {
     try {
         $null=$reader.Start()
         $task=$reader.StandardOutput.BaseStream.CopyToAsync($stream)
-        $reader.StandardInput.WriteLine("$($p.Id) clip")
+        $sampling=if ($mode -in 'adaptive','pacer') {'cadence'} else {'clip'}
+        $reader.StandardInput.WriteLine("$($p.Id) $sampling")
         $reader.StandardInput.Close()
         $timer=[Diagnostics.Stopwatch]::StartNew()
         for ($i=0;!$reader.HasExited;$i++) {
@@ -135,7 +136,9 @@ function Read-Scene([string]$Kind) {
             $form.BackgroundImage=$patterns[$index]
             $form.Invalidate()
             [Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 60
+            # Keep drawing time out of the input period on both engines.
+            $remaining=($i+1)*60-$timer.Elapsed.TotalMilliseconds
+            if ($remaining -gt 0) {Start-Sleep -Milliseconds ([int]$remaining)}
         }
         if ($reader.ExitCode) {throw "Scene sampler returned $($reader.ExitCode)"}
         $task.Wait()

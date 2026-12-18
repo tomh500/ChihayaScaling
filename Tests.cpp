@@ -46,6 +46,10 @@ int testCore() {
         return 61;
     // Regression cases from FluxScale config, model and adaptive.
     Config c(Json{{"factor", 12}, {"latency", 0}, {"queue", 9}});
+    if (c.plusOptimizations || !Config(Json{{"plus_optimizations", true}}).plusOptimizations) return 96;
+    if (Config(Json{{"renderer", "dx11"}}).transfer != 1 ||
+        Config(Json{{"renderer", "dx11"}, {"transfer", 2}}).transfer != 2)
+        return 97;
     if (c.factor != 4 || c.latency != 1 || c.queue != 3 || c.target != 120 || !c.show) return 2;
     Config quick(Json{{"fast", true}}), soft(Json{{"fast", true}, {"blend", "soft"}}),
         decisive(Json{{"fast", true}, {"blend", "decisive"}});

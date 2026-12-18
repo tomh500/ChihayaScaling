@@ -46,6 +46,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     if (locale) chinese = locale == 2;
     if (!appSettings.contains("AutoCrop") || !appSettings["AutoCrop"].is_boolean()) appSettings["AutoCrop"] = true;
     if (!appSettings.contains("FocusStart") || !appSettings["FocusStart"].is_boolean()) appSettings["FocusStart"] = false;
+    if (!appSettings.contains("PlusOptimizations") || !appSettings["PlusOptimizations"].is_boolean())
+        appSettings["PlusOptimizations"] = false;
     std::vector<fs::path> files;
     std::string info;
     bool running = false, picking = false, pendingFocus = false;
@@ -96,6 +98,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox language(win, choices({"system", "English", "简体中文"}));
     language.position(244, 231).size(308, 34).value(locale);
     ui::CheckBox autoCrop(win, tr("cropAuto")), focusStart(win, tr("focusStart"));
+    ui::CheckBox plus(win, tr("plusAcceleration"));
+    plus.position(244, 320).size(310, 36).checked(appSettings["PlusOptimizations"]);
     autoCrop.position(244, 471).size(310, 36).checked(appSettings["AutoCrop"]);
     focusStart.position(606, 471).size(322, 36).checked(appSettings["FocusStart"]);
     if (focusStart.checked()) start.text(tr("focusButton"));
@@ -322,6 +326,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto page = [&](int show) {
         section = show;
         language.visible(show == 6);
+        plus.visible(show == 6);
         autoCrop.visible(show == 6);
         focusStart.visible(show == 6);
         showAppIcon(win, show == 6, 606, 222, 64);
@@ -374,6 +379,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         // during one notification can repaint it and discard keyboard focus.
         for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
         autoCrop.enabled(edit);
+        plus.enabled(edit);
         focusStart.enabled(edit);
         countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
@@ -597,6 +603,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     autoCrop.on_click([&] {
         if (!savePreference("AutoCrop", autoCrop.checked())) autoCrop.checked(appSettings["AutoCrop"]);
+    });
+    plus.on_click([&] {
+        if (!savePreference("PlusOptimizations", plus.checked())) plus.checked(appSettings["PlusOptimizations"]);
     });
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) focusStart.checked(appSettings["FocusStart"]);
@@ -965,6 +974,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         auto r = request(cfg);
         r["auto_crop"] = autoCrop.checked() && !r["dxgi"].get<bool>() && r["crop"].is_null();
+        r["plus_optimizations"] = plus.checked();
         auto& item = targets.at(target->value() - 1);
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
@@ -1096,9 +1106,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (section == 6) {
             panel(222, 418, 718, 126);
             text(244, 434, 670, tr("startBehavior"), 18, true);
-            text(244, 178, 306, tr("appearance"), 18, true);
+            text(244, 178, 306, tr("general"), 18, true);
             text(244, 207, 306, tr("language"));
             text(244, 281, 306, tr("restart"), 13, false, muted);
+            text(244, 360, 306, tr("plusPreview"), 13, false, muted);
             text(606, 178, 310, tr("about"), 18, true);
             text(688, 226, 229, PRODUCT_NAME, 19, true);
             text(688, 257, 229, "C++20  /  x64", 14, false, muted);

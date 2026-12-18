@@ -73,6 +73,11 @@ function Invoke-EngineRequest($request) {
     if (!$reply.ok) { throw $reply.error.message }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running' -and
         ($reply.result.renderer -ne $Renderer -or $reply.result.recovered)) { throw "Unexpected renderer or fallback" }
+    if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
+        $compute=if ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
+        $present=if ($Renderer -eq 'dx11') {'D3D11'} else {'D3D12'}
+        if ($reply.result.compute_api -ne $compute -or $reply.result.present_api -ne $present) {throw "Unexpected API path"}
+    }
     return $reply.result
 }
 function Wait-EngineState($expected,$width=0) {

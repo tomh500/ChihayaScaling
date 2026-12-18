@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$ReferenceEngine,
     [Parameter(Mandatory)][string]$Report,
-    [string]$Candidate=""
+    [string]$Candidate="",
+    [switch]$PlusOptimizations
 )
 $ErrorActionPreference="Stop"
 if (!$Candidate) { $Candidate=& "$PSScriptRoot/Product.ps1" }
@@ -49,7 +50,11 @@ function Measure-Preview($exe,$name) {
         if (!$target) {throw 'Missing test window'}
         $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
             fg=$true;model="flyhighfg2s";fast=$true;internal=1;factor=2;osd=0;blend="soft";contrail="on";smart=$false}
-        if ($name -ne 'FluxScale') {$options.renderer=$name; $options.gpu_fallback=$false}
+        if ($name -ne 'FluxScale') {
+            $options.renderer=$name
+            $options.gpu_fallback=$false
+            $options.plus_optimizations=$PlusOptimizations.IsPresent
+        }
         $timer=[Diagnostics.Stopwatch]::StartNew()
         $null=Send-Request $options
         $samples=@()
@@ -71,7 +76,8 @@ function Measure-Preview($exe,$name) {
                             $s.generation.height -ne 720 -or $s.generation.model -ne 'flyhighfg2s' -or
                             $s.generation.blend -ne 'soft' -or $s.capture_api -ne 'WGC' -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
-                            ($name -ne 'FluxScale' -and $s.renderer -ne $name)) {throw ($s | ConvertTo-Json -Compress)}
+                            ($name -ne 'FluxScale' -and ($s.renderer -ne $name -or
+                                $s.plus_optimizations -ne $PlusOptimizations.IsPresent))) {throw ($s | ConvertTo-Json -Compress)}
                         $prev=$s.frames
                         if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
                         $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,overload)
@@ -89,6 +95,7 @@ function Measure-Preview($exe,$name) {
         $total=@($samples | ForEach-Object {$_.gpu_pair_ms+$_.gpu_mid_ms} | Sort-Object)
         $median=($total[[math]::Floor(($total.Count-1)/2)]+$total[[math]::Floor($total.Count/2)])/2
         [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
+            plusOptimizations=$s.plus_optimizations
             frames=$s.frames-$first.frames;generated=$s.generated-$first.generated;cuts=$s.cuts-$first.cuts
             medianGpuMs=$median;outputFps=($samples | Measure-Object output_fps -Average).Average;samples=$samples}
     } finally {
