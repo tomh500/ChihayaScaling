@@ -18,6 +18,7 @@ void check(HRESULT result) {
 }
 struct Tensor {
     int base, w, h, c;
+    int zeroStart = 0, zeroCount = 0;
 };
 
 com_ptr<ID3D11Buffer> buffer(ID3D11Device* d, UINT bytes, UINT flags, const void* init = nullptr) {
@@ -98,12 +99,17 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         valid(ops.size() <= 512);
     }
     std::map<std::string, Tensor> env;
+    struct Block {
+        int size, alias = -1, physical = 0;
+    };
+    std::map<int, Block> blocks;
     int used = 0;
     auto allocate = [&](int x, int y, int c) {
         valid(x > 0 && y > 0 && x <= 16384 && y <= 16384 && c > 0 && c <= 512);
         int64_t next = used + int64_t(x) * y * c;
         valid(next <= 128 * 1024 * 1024);
         Tensor out{used, x, y, c};
+        blocks.emplace(used, Block{x * y * c});
         used = int(next);
         return out;
     };
@@ -112,14 +118,12 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         args.w = out.w;
         args.h = out.h;
         if (shader == 1) args.count = out.c;
-        com_ptr<ID3D11Buffer> params;
-        if (d) params = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
         if (shader == 2)
-            net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, std::move(params), args});
+            net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, {}, args});
         else if (shader == 1)
-            net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, std::move(params), args});
+            net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
         else
-            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, shader == 3 ? 1 : out.c, std::move(params), args});
+            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, shader == 3 ? 1 : out.c, {}, args});
     };
     Tensor prior{};
     for (auto& op : ops) {
@@ -176,13 +180,30 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
                 sum += v.c;
             }
             auto dst = allocate(x, y, sum);
-            int base = dst.base;
+            int channel = 0;
             for (auto& s : op.at("in")) {
                 auto v = env.at(s.get<std::string>());
-                p.op = 5;
-                p.a = v.base;
-                emit(p, {base, x, y, v.c});
-                base += x * y * v.c;
+                int base = dst.base + channel * x * y;
+                // An entire tensor can be produced directly inside the concat.
+                // Slices and inputs already placed elsewhere still need a copy.
+                auto block = blocks.find(v.base);
+                if (block != blocks.end() && block->second.size == x * y * v.c && block->second.alias < 0) {
+                    block->second.alias = base;
+                } else {
+                    p.op = 5;
+                    p.a = v.base;
+                    emit(p, {base, x, y, v.c});
+                }
+                if (v.zeroCount > 0) {
+                    int start = channel + v.zeroStart;
+                    if (start == dst.zeroStart + dst.zeroCount)
+                        dst.zeroCount += v.zeroCount;
+                    else if (v.zeroCount > dst.zeroCount) {
+                        dst.zeroStart = start;
+                        dst.zeroCount = v.zeroCount;
+                    }
+                }
+                channel += v.c;
             }
             env[key] = dst;
             continue;
@@ -196,6 +217,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             p.bias = weight(1, out);
             if (name == "conv") p.slope = weight(2, out);
             p.stride = op.value("stride", 1);
+            p.offset = a.zeroStart;
+            p.param = a.zeroCount;
             valid(p.stride == 1 || p.stride == 2);
             auto conv = allocate(x / p.stride, y / p.stride, out);
             emit(p, conv, 1);
@@ -300,6 +323,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         } else
             valid(name == "zeros_like");
         auto t = allocate(x, y, c);
+        if (name == "zeros" || name == "zeros_like") t.zeroCount = c;
         emit(p, t, name == "gmatch" ? 2 : 0);
         env[key] = t;
     }
@@ -347,6 +371,33 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.param = env.contains("R_t") ? env.at("R_t").base : -1;
     render.sx = float(w);
     render.sy = float(h);
+    // Every alias points to a later concat. Resolve in reverse allocation
+    // order so nested concatenations and any views share the final address.
+    used = 0;
+    auto address = [&](int base) {
+        auto it = std::prev(blocks.upper_bound(base));
+        return it->second.physical + base - it->first;
+    };
+    for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+        auto& block = it->second;
+        if (block.alias >= 0)
+            block.physical = address(block.alias);
+        else {
+            block.physical = used;
+            used += block.size;
+        }
+    }
+    for (auto& step : net.plan) {
+        auto& args = step.constants;
+        args.dst = address(args.dst);
+        args.a = address(args.a);
+        args.b = address(args.b);
+        if (d) step.args = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
+    }
+    render.a = address(render.a);
+    render.b = address(render.b);
+    if (render.param >= 0) render.param = address(render.param);
+    if (cfg.coherent) render.dst = address(render.dst);
     if (!d) {
         render.offset = !cfg.regions.empty();
         net.render = render;
