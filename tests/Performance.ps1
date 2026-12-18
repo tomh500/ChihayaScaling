@@ -3,23 +3,34 @@ param(
     [Parameter(Mandatory)][string]$ReferenceEngine,
     [Parameter(Mandatory)][string]$Report,
     [string]$Candidate="",
-    [switch]$PlusOptimizations
+    [switch]$PlusOptimizations,
+    [switch]$ComparePlus,
+    [string]$BasedCandidate="",
+    [guid]$RoundId=[guid]::NewGuid()
 )
 $ErrorActionPreference="Stop"
+if ($PlusOptimizations -and $ComparePlus) {throw 'Select either a Plus-only run or a paired comparison'}
 if (!$Candidate) { $Candidate=& "$PSScriptRoot/Product.ps1" }
 Add-Type -AssemblyName System.Windows.Forms
 $spec=Get-Content "$PSScriptRoot/Parity.json" -Raw | ConvertFrom-Json
 if ((Get-FileHash $ReferenceEngine).Hash -ne $spec.referenceSha256) {throw 'Reference hash mismatch'}
 . "$PSScriptRoot/Reference.ps1"
 Assert-FluxReference $spec
-$hash=(Get-FileHash $Candidate).Hash
-foreach ($f in 'graph.json','flyhighfg.json','flyhighfg.bin') {
-    $a=Join-Path (Split-Path $ReferenceEngine) "models/flyhighfg2s/$f"
-    $b=Join-Path (Split-Path $Candidate) "models/flyhighfg2s/$f"
-    if ($f.EndsWith(".bin")) {
-        if ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) {throw "Model mismatch $f"}
-    } elseif ((Get-Content $a -Raw).Replace("`r`n","`n") -cne (Get-Content $b -Raw).Replace("`r`n","`n")) {
-        throw "Model mismatch $f"
+$runs=[ordered]@{}
+if ($BasedCandidate) {$runs.based=$BasedCandidate}
+if (!$PlusOptimizations) {$runs.base=$Candidate}
+if ($ComparePlus -or $PlusOptimizations) {$runs.plus=$Candidate}
+$hashes=@{}
+foreach ($path in ($runs.Values | Select-Object -Unique)) {
+    $hashes[$path]=(Get-FileHash $path).Hash
+    foreach ($f in 'graph.json','flyhighfg.json','flyhighfg.bin') {
+        $a=Join-Path (Split-Path $ReferenceEngine) "models/flyhighfg2s/$f"
+        $b=Join-Path (Split-Path $path) "models/flyhighfg2s/$f"
+        if ($f.EndsWith(".bin")) {
+            if ((Get-FileHash $a).Hash -ne (Get-FileHash $b).Hash) {throw "Model mismatch $f"}
+        } elseif ((Get-Content $a -Raw).Replace("`r`n","`n") -cne (Get-Content $b -Raw).Replace("`r`n","`n")) {
+            throw "Model mismatch $f"
+        }
     }
 }
 . "$PSScriptRoot/Scenes.ps1"
@@ -34,7 +45,7 @@ function Send-Request($data) {
     if (!$reply.ok) {throw ($reply.error | ConvertTo-Json -Compress)}
     $reply.result
 }
-function Measure-Preview($exe,$name) {
+function Measure-Preview($exe,$name,$variant) {
     $engine=[Diagnostics.Process]::new()
     $engine.StartInfo.FileName=(Resolve-Path $exe).Path
     if ($name -ne 'FluxScale') {$engine.StartInfo.Arguments='--engine'}
@@ -53,7 +64,7 @@ function Measure-Preview($exe,$name) {
         if ($name -ne 'FluxScale') {
             $options.renderer=$name
             $options.gpu_fallback=$false
-            $options.plus_optimizations=$PlusOptimizations.IsPresent
+            if ($variant -ne 'based') {$options.plus_optimizations=($variant -eq 'plus')}
         }
         $timer=[Diagnostics.Stopwatch]::StartNew()
         $null=Send-Request $options
@@ -69,18 +80,20 @@ function Measure-Preview($exe,$name) {
                 if ($s.state -eq 'running' -and $s.generated -gt 0) {
                     if ($null -eq $ready) {
                         $ready=$timer.Elapsed.TotalSeconds
-                        Write-Host "$name first reported generation at $ready s, $($s.gpu), $($s.width)x$($s.height)"
+                        Write-Host "$variant $name first reported generation at $ready s, $($s.gpu), $($s.width)x$($s.height)"
                     }
                     if (($timer.Elapsed.TotalSeconds-$ready) -ge 3 -and $s.frames -ne $prev) {
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $s.generation.width -ne 1280 -or
                             $s.generation.height -ne 720 -or $s.generation.model -ne 'flyhighfg2s' -or
                             $s.generation.blend -ne 'soft' -or $s.capture_api -ne 'WGC' -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
-                            ($name -ne 'FluxScale' -and ($s.renderer -ne $name -or
-                                $s.plus_optimizations -ne $PlusOptimizations.IsPresent))) {throw ($s | ConvertTo-Json -Compress)}
+                            ($name -ne 'FluxScale' -and $s.renderer -ne $name) -or
+                            ($variant -in 'base','plus' -and $s.plus_optimizations -ne ($variant -eq 'plus'))) {
+                            throw ($s | ConvertTo-Json -Compress)
+                        }
                         $prev=$s.frames
                         if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
-                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,overload)
+                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
                         if ($timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
                     }
                 }
@@ -94,9 +107,14 @@ function Measure-Preview($exe,$name) {
         $null=Send-Request @{command="shutdown"}
         $total=@($samples | ForEach-Object {$_.gpu_pair_ms+$_.gpu_mid_ms} | Sort-Object)
         $median=($total[[math]::Floor(($total.Count-1)/2)]+$total[[math]::Floor($total.Count/2)])/2
+        $frames=$s.frames-$first.frames
+        $generated=$s.generated-$first.generated
+        if ($frames -le 0 -or $generated -le 0) {throw "No useful frames from $variant $name"}
         [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
-            plusOptimizations=$s.plus_optimizations
-            frames=$s.frames-$first.frames;generated=$s.generated-$first.generated;cuts=$s.cuts-$first.cuts
+            variant=$variant;round=$RoundId.ToString();plusOptimizations=$s.plus_optimizations
+            computeApi=$s.compute_api;presentApi=$s.present_api
+            frames=$frames;generated=$generated;generatedPerInput=$generated/$frames;cuts=$s.cuts-$first.cuts
+            reportedDelayMs=($samples | Measure-Object delay_ms -Average).Average
             medianGpuMs=$median;outputFps=($samples | Measure-Object output_fps -Average).Average;samples=$samples}
     } finally {
         if ($started -and !$engine.HasExited) {
@@ -121,12 +139,16 @@ try {
     $form.BackgroundImage=$pictures[0]
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
-    $baseline=Measure-Preview $ReferenceEngine 'FluxScale'
+    $baseline=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
+    if ($baseline.sha256 -ne $spec.referenceSha256) {throw 'Reference changed during measurement'}
     $rows=@($baseline)
     foreach ($name in 'dx12','dx11-enhanced','dx11') {
-        $row=Measure-Preview $Candidate $name
-        if ($baseline.gpu -ne $row.gpu -or $hash -ne $row.sha256) {throw 'Adapter or executable changed'}
-        $rows+=$row
+        foreach ($variant in $runs.Keys) {
+            $path=$runs[$variant]
+            $row=Measure-Preview $path $name $variant
+            if ($baseline.gpu -ne $row.gpu -or $hashes[$path] -ne $row.sha256) {throw 'Adapter or executable changed'}
+            $rows+=$row
+        }
     }
     Assert-FluxReference $spec
     foreach ($row in $rows) {
@@ -134,8 +156,26 @@ try {
         $row | Add-Member -NotePropertyName referenceVersion -NotePropertyValue $spec.referenceVersion
         $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
     }
+    $defaults=@{dx12=101;'dx11-enhanced'=98.5;dx11=95}
+    $base=$rows | Where-Object variant -eq 'base'
+    foreach ($row in $rows) {
+        $required=$null
+        if ($row.variant -in 'based','base') {$required=$defaults[$row.name]}
+        if ($row.variant -eq 'plus') {
+            if ($row.name -eq 'dx11') {$required=101}
+            if ($ComparePlus -and $row.name -eq 'dx11-enhanced') {
+                $required=[Math]::Max(108.0,1.01*($base | Where-Object name -eq 'dx11-enhanced').percent)
+            }
+            if ($ComparePlus -and $row.name -eq 'dx12') {
+                $required=1.12*($base | Measure-Object percent -Maximum).Maximum
+            }
+        }
+        $row | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $required
+        $ok=if ($null -ne $required) {$row.percent -ge $required}
+        $row | Add-Member -NotePropertyName performancePass -NotePropertyValue $ok
+    }
     $rows | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Report
-    $rows | Select-Object name,gpu,frames,generated,outputFps,medianGpuMs,percent | Format-Table
+    $rows | Select-Object variant,name,frames,generated,outputFps,medianGpuMs,percent,requiredPercent,performancePass | Format-Table
 } finally {
     $form.Dispose()
     foreach ($bmp in $pictures) {$bmp.Dispose()}

@@ -1,6 +1,6 @@
 #requires -Version 7.4
 param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior,
-    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12")
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations)
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -270,6 +270,7 @@ try {
     $null=Wait-UiEvent {param($s) $s.saved.Ratio -eq 2} "unbound autosave"
     [ChihayaControls]::Select(650,472,3)
     [ChihayaControls]::Click(80,580)
+    if ($PlusOptimizations) {[ChihayaControls]::Click(255,336)}
     [ChihayaControls]::Select(310,242,1)
     Stop-TestUi
     $process=Start-TestUi
@@ -316,6 +317,9 @@ try {
         $r.internal -eq 480 -and $r.queue -eq 3 -and $r.filter -eq 0 -and $r.strength -eq 0.85
     $live=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.frames -gt 1} "live"
     $evidence.live=$live
+    if ($r.plus_optimizations -ne $PlusOptimizations.IsPresent -or $live.plus_optimizations -ne $PlusOptimizations.IsPresent) {
+        throw 'UI and engine Plus mode mismatch'
+    }
     $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^[0-9a-f]+:[0-9a-f]+$' -and
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
     $result['hud-region-to-engine']=$live.regions -eq 1 -and $r.regions.Count -eq 1 -and

@@ -12,9 +12,16 @@ param(
     [string]$Report="",
     [switch]$RequireBase,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12",
-    [switch]$AllRenderers
+    [switch]$AllRenderers,
+    [switch]$PlusOptimizations,
+    [switch]$ComparePlus,
+    [switch]$Performance,
+    [string]$BasedCandidate=""
 )
 $ErrorActionPreference="Stop"
+if (($ComparePlus -or $Performance) -and !$AllRenderers) {throw 'Use -AllRenderers for a paired or performance run'}
+if ($PlusOptimizations -and ($ComparePlus -or $RequireBase)) {throw 'Plus-only runs are diagnostic'}
+if ($BasedCandidate -and !$Performance) {throw 'Use -Performance with -BasedCandidate'}
 $manifest="$PSScriptRoot/Parity.json"
 $spec=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
@@ -30,15 +37,23 @@ if ($AllRenderers) {
     $round=[guid]::NewGuid().ToString()
     $referenceSamples=[hashtable]::Synchronized(@{})
     $params=@{} + $PSBoundParameters
-    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer') {$params.Remove($key)}
+    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer','ComparePlus','Performance','BasedCandidate','PlusOptimizations') {$params.Remove($key)}
+    if ($Performance) {
+        & "$PSScriptRoot/Performance.ps1" -ReferenceEngine $ReferenceEngine -Report "$Report-performance.json" `
+            -Candidate $exe -BasedCandidate $BasedCandidate -ComparePlus:$ComparePlus -PlusOptimizations:$PlusOptimizations -RoundId $round
+    }
     $passedAll=$true
-    foreach ($backend in 'dx12','dx11-enhanced','dx11') {
-        Write-Host "Round $round $backend"
-        $file="$Report-$backend.json"
-        & $PSCommandPath @params -Renderer $backend -Report $file
-        $result=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable
-        if ($result.candidateSha256 -ne $candidateHash -or $result.round -ne $round) {throw 'Round changed'}
-        if (!$result.eligible) {$passedAll=$false}
+    $variants=if ($ComparePlus) {$false,$true} else {$PlusOptimizations.IsPresent}
+    foreach ($plus in $variants) {
+        foreach ($backend in 'dx12','dx11-enhanced','dx11') {
+            $file=if ($plus) {"$Report-plus-$backend.json"} else {"$Report-$backend.json"}
+            Write-Host "Round $round $file"
+            & $PSCommandPath @params -Renderer $backend -PlusOptimizations:$plus -Report $file
+            $result=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable
+            if ($result.candidateSha256 -ne $candidateHash -or $result.round -ne $round -or
+                $result.plusOptimizations -ne $plus) {throw 'Round changed'}
+            if (!$plus -and !$result.eligible) {$passedAll=$false}
+        }
     }
     if ($RequireBase -and !$passedAll) {throw 'At least one renderer missed 196/200'}
     return
@@ -74,7 +89,8 @@ foreach ($m in $spec.generation.models) {
 }
 foreach ($t in $spec.ui) { Add-Case "ui/$t" }
 if ($results.Count -ne 200) { throw "Expected 200 distinct cases" }
-$requiredPasses=196 # 98% of the fixed 200 cases, including untested cases.
+# 仅普通版按固定 200 项的 98% 验收。实验版照常记录偏差，未测不计通过。
+$requiredPasses=if (!$PlusOptimizations) {196}
 
 function Invoke-Probe($path,$mode,$lines,$count) {
     $p=[Diagnostics.Process]::new()
@@ -177,7 +193,7 @@ foreach ($m in $Capture) {
         continue
     }
     try {
-        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer | ConvertFrom-Json)
+        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations | ConvertFrom-Json)
         if ($b.Count -ne 4 -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
     } catch {
         $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
@@ -201,7 +217,7 @@ if ($Images) {
         $referenceSamples.images=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
     }
     $a=$referenceSamples.images
-    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -Images)
+    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations -Images)
     if ($a.Count -ne 11 -or $b.Count -ne 11) { throw "Incomplete image sample set" }
     function Compare-Preview($key,$index,$tile) {
         $r=$a[$index]
@@ -293,6 +309,7 @@ if ($Motion -or $Scenes) {
                             $cache[$key]=@(& $using:smoke @clipOptions -ReferenceEngine $using:ReferenceEngine)
                         }
                         $sample.original+=$cache[$key]
+                        $clipOptions.PlusOptimizations=$using:PlusOptimizations
                         $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer)
                     } catch {
                         $sample.errors[$mode]=$_.Exception.Message
@@ -307,6 +324,7 @@ if ($Motion -or $Scenes) {
                 }
                 $sample.a=$cache["$model/motion"]
                 Write-Host "Measuring $model on the C++ engine"
+                $options.PlusOptimizations=$using:PlusOptimizations
                 $sample.b=@(& $using:smoke @options -Renderer $using:Renderer)
             }
         } catch { $sample.error=$_.Exception.Message }
@@ -346,7 +364,7 @@ if ($Motion -or $Scenes) {
 }
 
 if ($Ui) {
-    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration -Renderer $Renderer
+    $uiResult=& "$PSScriptRoot/Ui.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations
     foreach ($name in $uiResult.cases.Keys) { Set-Verdict "ui/$name" $uiResult.cases[$name] }
     $notes.ui=$uiResult.notes
 }
@@ -354,6 +372,7 @@ $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
 Assert-FluxReference $spec
+$eligible=if (!$PlusOptimizations) {$passed -ge $requiredPasses}
 $summary=[ordered]@{
     round=$round;renderer=$Renderer;referenceVersion=$spec.referenceVersion
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
@@ -363,8 +382,9 @@ $summary=[ordered]@{
     candidateSha256=$candidateHash
     utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration;modelWorkers=$ModelWorkers
     passed=$passed;failed=$failed;untested=200-$passed-$failed
-    percent=$passed/2;requiredPasses=$requiredPasses;checkpoint=($passed -ge $requiredPasses)
-    eligible=($passed -ge $requiredPasses);cases=$results;notes=$notes
+    plusOptimizations=$PlusOptimizations.IsPresent;diagnosticOnly=$PlusOptimizations.IsPresent
+    percent=$passed/2;requiredPasses=$requiredPasses;checkpoint=$eligible
+    eligible=$eligible;cases=$results;notes=$notes
 }
 if ($Report) { $summary | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $Report -Encoding utf8 }
 foreach ($group in "protocol","config","capture","image","generation","ui") {
