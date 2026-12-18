@@ -32,23 +32,47 @@ float luma(int2 p) {
     return 0.114*mem[a]+0.587*mem[a+n]+0.299*mem[a+2*n];
 }
 
-// One tensor plane per z slice. Every dispatch writes a disjoint interval.
+// Four adjacent pixels share weights. Four output planes share each input row.
+float pixelAt(int row, int x) {
+    return x>=0 && x<iw ? mem[row+x] : 0;
+}
 [numthreads(8,8,1)]
 void convolution(uint3 id : SV_DispatchThreadID) {
-    int x=id.x,y=id.y,c=id.z;
+    int x=id.x*4,y=id.y,c=id.z*4;
     if (x>=width || y>=height) return;
     int2 p=int2(x,y)*stride-1;
-    float sum=weights[bias+c];
+    float4 sum[4];
+    [unroll] for (int k=0;k<4;++k) sum[k]=weights[bias+min(c+k,count-1)];
     [loop] for (int i=0;i<channels;++i) {
-        int start=kernel+(c*channels+i)*9;
-        [unroll] for (int j=0;j<9;++j) {
-            int2 q=p+int2(j%3,j/3);
-            if (all(q>=0) && q.x<iw && q.y<ih)
-                sum+=mem[input0+(i*ih+q.y)*iw+q.x]*weights[start+j];
+        [unroll] for (int j=0;j<3;++j) {
+            int sy0=p.y+j;
+            if (sy0<0 || sy0>=ih) continue;
+            int row=input0+(i*ih+sy0)*iw;
+            float4 a,b,d;
+            if (stride==1) {
+                a=float4(pixelAt(row,p.x),pixelAt(row,p.x+1),pixelAt(row,p.x+2),pixelAt(row,p.x+3));
+                b=float4(a.yzw,pixelAt(row,p.x+4));
+                d=float4(b.yzw,pixelAt(row,p.x+5));
+            } else {
+                a=float4(pixelAt(row,p.x),pixelAt(row,p.x+2),pixelAt(row,p.x+4),pixelAt(row,p.x+6));
+                b=float4(pixelAt(row,p.x+1),pixelAt(row,p.x+3),pixelAt(row,p.x+5),pixelAt(row,p.x+7));
+                d=float4(a.yzw,pixelAt(row,p.x+8));
+            }
+            [unroll] for (int k=0;k<4;++k) {
+                int start=kernel+(min(c+k,count-1)*channels+i)*9+j*3;
+                sum[k]+=a*weights[start];
+                sum[k]+=b*weights[start+1];
+                sum[k]+=d*weights[start+2];
+            }
         }
     }
-    if (slope>=0 && sum<0) sum*=weights[slope+c];
-    mem[dst+(c*height+y)*width+x]=sum;
+    [unroll] for (int k=0;k<4;++k) {
+        if (c+k>=count) break;
+        float4 v=sum[k];
+        if (slope>=0) v=v<0 ? v*weights[slope+c+k] : v;
+        int base=dst+((c+k)*height+y)*width+x;
+        [unroll] for (int l=0;l<4;++l) if (x+l<width) mem[base+l]=v[l];
+    }
 }
 
 #ifndef OUTPUT_PIXEL

@@ -111,10 +111,13 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         args.dst = out.base;
         args.w = out.w;
         args.h = out.h;
+        if (shader == 1) args.count = out.c;
         com_ptr<ID3D11Buffer> params;
         if (d) params = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
         if (shader == 2)
             net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, std::move(params), args});
+        else if (shader == 1)
+            net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, std::move(params), args});
         else
             net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, out.c, std::move(params), args});
     };
