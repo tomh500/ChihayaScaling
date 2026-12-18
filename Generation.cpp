@@ -21,11 +21,11 @@ struct Tensor {
     int zeroStart = 0, zeroCount = 0;
 };
 
-com_ptr<ID3D11Buffer> buffer(ID3D11Device* d, UINT bytes, UINT flags, const void* init = nullptr) {
+com_ptr<ID3D11Buffer> buffer(ID3D11Device* d, UINT bytes, UINT flags, const void* init = nullptr, UINT stride = 4) {
     D3D11_BUFFER_DESC desc{bytes, init ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DEFAULT, flags};
     if (flags != D3D11_BIND_CONSTANT_BUFFER) {
         desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-        desc.StructureByteStride = 4;
+        desc.StructureByteStride = stride;
     }
     D3D11_SUBRESOURCE_DATA data{init};
     com_ptr<ID3D11Buffer> result;
@@ -67,10 +67,23 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     for (int i = 0; i < n; ++i) weights[i] = DirectX::PackedVector::XMConvertHalfToFloat(half[i]);
 
     Network net;
-    if (d) {
-        auto weightsBuffer = buffer(d, n * 4, D3D11_BIND_SHADER_RESOURCE, weights.data());
-        check(d->CreateShaderResourceView(weightsBuffer.get(), nullptr, net.weights.put()));
-    }
+    weights.resize((n + 3) & ~3);
+    // Group a tap's weights for four output channels into one aligned load.
+    // The encoder and repeated refinement passes share the same packed kernels.
+    std::map<std::tuple<int, int, int>, int> packed;
+    auto packKernel = [&](int start, int inputs, int outputs) {
+        auto key = std::tuple(start, inputs, outputs);
+        if (auto it = packed.find(key); it != packed.end()) return it->second;
+        int base = int(weights.size()) / 4;
+        int taps = 9 * inputs;
+        valid(weights.size() + size_t((outputs + 3) & ~3) * taps <= 16 * 1024 * 1024);
+        for (int c = 0; c < outputs; c += 4)
+            for (int i = 0; i < taps; ++i)
+                for (int k = 0; k < 4; ++k)
+                    weights.push_back(c + k < outputs ? weights[start + (c + k) * taps + i] : 0.f);
+        packed.emplace(key, base);
+        return base;
+    };
     auto [w, h] = motionSize(width, height, cfg.fast, cfg.internal);
     if (!w) {
         w = width;
@@ -213,7 +226,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             auto& shape = tensors.at(op.at("w").at(0).get<std::string>()).at("shape");
             int out = shape.at(0);
             valid(out > 0 && out <= 512 && shape.at(1) == c && shape.at(2) == 3 && shape.at(3) == 3);
-            p.kernel = weight(0, 9 * c * out);
+            p.kernel = packKernel(weight(0, 9 * c * out), c, out);
             p.bias = weight(1, out);
             if (name == "conv") p.slope = weight(2, out);
             p.stride = op.value("stride", 1);
@@ -405,6 +418,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         net.arenaBytes = used * 4;
         return net;
     }
+    auto weightsBuffer = buffer(d, UINT(weights.size() * 4), D3D11_BIND_SHADER_RESOURCE, weights.data(), 16);
+    check(d->CreateShaderResourceView(weightsBuffer.get(), nullptr, net.weights.put()));
     if (!cfg.regions.empty()) {
         auto mask = protectionMask(cfg.regions, width, height);
         D3D11_TEXTURE2D_DESC desc{};
@@ -462,8 +477,8 @@ bool testMatch(ID3D11Device* d, ID3D11DeviceContext* ctx) {
     p.b = 64 * n;
     p.dst = 2 * p.b;
     auto args = buffer(d, sizeof p, D3D11_BIND_CONSTANT_BUFFER, &p);
-    float logScale = std::log(8.f);
-    auto scale = buffer(d, 4, D3D11_BIND_SHADER_RESOURCE, &logScale);
+    float logScale[4] = {std::log(8.f)};
+    auto scale = buffer(d, sizeof logScale, D3D11_BIND_SHADER_RESOURCE, logScale, 16);
     com_ptr<ID3D11ShaderResourceView> srv;
     check(d->CreateShaderResourceView(scale.get(), nullptr, srv.put()));
     std::vector<float> data(p.dst + 6 * n);
