@@ -18,9 +18,15 @@ Json readProfile(const fs::path& path);
 Json loadProfile(const fs::path& path);
 void saveProfile(const fs::path& path, const Json& profile);
 
+struct CropRect {
+    int x, y, w, h;
+    bool operator==(const CropRect&) const = default;
+};
+CropRect resolveCrop(const Json& crop, int w, int h);
+
 struct Config {
     std::string renderer, requestedRenderer;
-    Json regions;
+    Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr;
     int filter, factor, queue, latency;
     std::string model;

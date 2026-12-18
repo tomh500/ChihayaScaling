@@ -22,6 +22,13 @@ int settingsProbe() {
     return 0;
 }
 int testCore() {
+    if (resolveCrop({0, 300, 10000, 10000}, 1920, 1080) != CropRect{0, 32, 1920, 1048} ||
+        resolveCrop({9990, 9990, 10000, 10000}, 1920, 1080) != CropRect{1856, 1016, 64, 64} ||
+        resolveCrop({1000, 1000, 5000, 5000}, 32, 32) != CropRect{0, 0, 32, 32} ||
+        !Config(Json{{"crop", {1, 0, 10001, 200}}}).crop.is_null() ||
+        !request({{"Crop", {0, 0, 10000, 10000}}}).at("crop").is_null() ||
+        Config(request({{"Crop", {100, 300, 9900, 9700}}})).crop != Json{100, 300, 9900, 9700})
+        return 95;
     Cadence timing;
     for (int i = 0; i < 32; ++i) timing.push(i % 2 ? 17 : 16.333333, 16.67);
     if (std::abs(1000 / timing.decoded - 60) > 0.001) return 69;

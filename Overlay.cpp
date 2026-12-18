@@ -144,13 +144,20 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
         HWND hit = WindowFromPoint(ci.ptScreenPos);
         return hit == hwnd || IsChild(hwnd, hit);
     };
+    auto overCrop = [&] {
+        r.left += o.crop.x;
+        r.top += o.crop.y;
+        r.right = r.left + o.crop.w;
+        r.bottom = r.top + o.crop.h;
+        return PtInRect(&r, ci.ptScreenPos);
+    };
     if (c.independent && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor && overTarget() &&
         (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || GetWindowRect(hwnd, &r)) &&
-        PtInRect(&r, ci.ptScreenPos)) {
+        overCrop()) {
         if (ci.hCursor != o.lastCursor) cursorImage(d, o, ci.hCursor);
         float k = fitScale(float(w), float(h), float(sw), float(sh), c.ratio), scale = c.cursorScale;
-        float x = w * 0.5f + (ci.ptScreenPos.x - r.left + 0.5f - sw * 0.5f) * k - o.hotspot.x * scale;
-        float y = h * 0.5f + (ci.ptScreenPos.y - r.top + 0.5f - sh * 0.5f) * k - o.hotspot.y * scale;
+        float x = w * 0.5f + ((ci.ptScreenPos.x - r.left + 0.5f) / o.crop.w - 0.5f) * sw * k - o.hotspot.x * scale;
+        float y = h * 0.5f + ((ci.ptScreenPos.y - r.top + 0.5f) / o.crop.h - 0.5f) * sh * k - o.hotspot.y * scale;
         draw(o.pointer, x, y, 128 * scale, 128 * scale);
         if (o.pointer.view || !o.pointer.pixels.empty()) ++o.draws;
     }

@@ -95,7 +95,7 @@ Json command(Host& host, const Json& r) {
     if (cmd == "hello") return {{"protocol", 1}, {"engine", "fluxscale-engine"}};
     if (cmd == "list_windows") return {{"windows", windows()}};
     if (cmd == "adapters") return {{"adapters", adapters()}};
-    if (cmd == "start") {
+    if (cmd == "start" || cmd == "snapshot") {
         if (active) throw std::runtime_error("engine.active");
         // Match FluxScale's usize parser and error strings on the wire.
         if (!r.contains("hwnd") || !r.at("hwnd").is_string()) throw std::runtime_error("hwnd");
@@ -112,6 +112,7 @@ Json command(Host& host, const Json& r) {
         if (!r.contains("pid") || !r.at("pid").is_number_integer()) throw std::runtime_error("engine.closed");
         auto pid = r.at("pid").get<uint64_t>();
         if (pid > MAXDWORD || !alive(hwnd, DWORD(pid))) throw std::runtime_error("engine.closed");
+        if (cmd == "snapshot") return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
         Config cfg(r);
 
         if (cfg.hdr && cfg.dxgi) throw std::runtime_error("engine.hdrWgc");
