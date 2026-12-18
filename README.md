@@ -14,6 +14,8 @@
 
 <p align="center"><a href="https://github.com/tomh500/ChihayaScaling/releases/latest">下载稳定版</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/download/nightly/ChihayaScaling-nightly-x64.zip">下载 Nightly</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/tag/nightly">历史构建</a> · <a href="CONTRIBUTING.md">从源码构建</a> · <a href="https://github.com/tomh500/ChihayaScaling/issues">反馈问题</a></p>
 
+<p align="center"><a href="https://discord.gg/Z5hmQRwTdu">Discord 支持群</a> · <a href="https://qm.qq.com/cgi-bin/qm/qr?k=7rvmrvR100Is9aAp0ZsjmfiG7e0Cv6ZB&amp;jump_from=webapi&amp;authKey=mEN/epjvPHcT+Sb61/XO0Mi5egs2xJBhZm9Wm5MmgEWrpNa0ZOY3fzUf+pvqfijD">QQ 群 330316577</a>（临时借用，归属 <a href="https://github.com/kldhsh123">kldhsh123</a>）</p>
+
 ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与缩放。你可以分别调整插帧和缩放参数，在独立窗口预览效果，或全屏显示，并为不同游戏保存配置。
 
 <h2 align="center">性能对比</h2>
