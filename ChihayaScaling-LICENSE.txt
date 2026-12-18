@@ -1,0 +1,4 @@
+Copyright 2026 tomh500
+
+Licensed under the Nina License, Version 1.0 (LicenseRef-Nina-1.0).
+See the LICENSE file for the full license terms.

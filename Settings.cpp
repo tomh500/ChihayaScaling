@@ -24,7 +24,7 @@ const Json defaults = Json::parse(R"({
     "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
     "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
     "Countdown":0, "Regions":null, "Crop":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
-    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"dx12"
+    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"auto"
 })");
 
 bool between(const Json& n, int min, int max) { return n.is_number_integer() && n >= min && n <= max; }
@@ -81,7 +81,8 @@ Json settings(const Json& profile) {
         {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
         {"Corner", 0, 3},      {"Color", 0, 2}};
     for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
-    require(s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" || s["Renderer"] == "dx11");
+    require(s["Renderer"] == "auto" || s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" ||
+            s["Renderer"] == "dx11");
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
@@ -323,8 +324,10 @@ Config::Config(const Json& j) {
     plusOptimizations = j.value("plus_optimizations", false);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
         crop = j.at("crop");
-    requestedRenderer = renderer = j.value("renderer", "dx12");
-    require(renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11");
+    requestedRenderer = j.value("renderer", "auto");
+    automaticRenderer = requestedRenderer == "auto";
+    renderer = automaticRenderer ? "dx11-enhanced" : requestedRenderer;
+    require(automaticRenderer || renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11");
     if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");
     model = j.value("model", "flyhighfg");
     responsive = j.value("responsive", false);

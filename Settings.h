@@ -37,7 +37,7 @@ struct Config {
     float cursorScale;
     std::string screen, gpu;
     int captureGpu, transfer, limit;
-    bool fallback, recovered = false;
+    bool fallback, recovered = false, automaticRenderer = false;
     std::vector<int> rows;
     int internal, passes;
     double target;

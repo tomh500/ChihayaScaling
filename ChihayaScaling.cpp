@@ -45,7 +45,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
     if (locale) chinese = locale == 2;
     if (!appSettings.contains("AutoCrop") || !appSettings["AutoCrop"].is_boolean()) appSettings["AutoCrop"] = true;
-    if (!appSettings.contains("FocusStart") || !appSettings["FocusStart"].is_boolean()) appSettings["FocusStart"] = false;
+    // 默认采用五秒倒计时并捕获倒计时结束时的前台窗口。
+    if (!appSettings.contains("FocusStart") || !appSettings["FocusStart"].is_boolean()) appSettings["FocusStart"] = true;
     if (!appSettings.contains("PlusOptimizations") || !appSettings["PlusOptimizations"].is_boolean())
         appSettings["PlusOptimizations"] = false;
     std::vector<fs::path> files;
@@ -96,21 +97,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button pause(win, tr("pause")), start(win, tr("start"));
     ui::Button preferencesPage(win, tr("settings"));
     ui::ComboBox language(win, choices({"system", "English", "简体中文"}));
-    language.position(244, 231).size(308, 34).value(locale);
+    language.position(522, 313).size(336, 34).value(locale);
     ui::CheckBox autoCrop(win, tr("cropAuto")), focusStart(win, tr("focusStart"));
     // TODO(Plus)：独立版固定使用加速路径后，删除此开关和本地偏好，保留游戏配置兼容性。
     ui::CheckBox plus(win, tr("plusAcceleration"));
-    plus.position(244, 320).size(310, 36).checked(appSettings["PlusOptimizations"]);
-    autoCrop.position(244, 471).size(310, 36).checked(appSettings["AutoCrop"]);
-    focusStart.position(606, 471).size(322, 36).checked(appSettings["FocusStart"]);
+    plus.position(244, 355).size(674, 36).checked(appSettings["PlusOptimizations"]);
+    autoCrop.position(244, 470).size(310, 36).checked(appSettings["AutoCrop"]);
+    focusStart.position(570, 470).size(338, 36).checked(appSettings["FocusStart"]);
     if (focusStart.checked()) start.text(tr("focusButton"));
-    preferencesPage.position(16, 563).size(170, 40);
+    preferencesPage.position(16, 566).size(170, 40);
     refresh.position(628, 14).size(82, 34);
-    add.position(16, 366).size(170, 35);
-    importFile.position(16, 412).size(81, 34);
-    manage.position(105, 412).size(81, 34);
-    save.position(16, 456).size(170, 34);
-    reset.position(16, 500).size(170, 34);
+    add.position(16, 190).size(170, 30);
+    importFile.position(16, 226).size(81, 30);
+    manage.position(105, 226).size(81, 30);
+    save.position(16, 262).size(81, 30);
+    reset.position(105, 262).size(81, 30);
     pause.position(728, 14).size(94, 34);
     start.position(832, 14).size(108, 34);
     style(add, true, sidebar);
@@ -119,8 +120,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     style(pause, false, sidebar);
     style(start, true, sidebar);
 
-    ui::Button buttons[] = {{win, tr("Competitive")}, {win, tr("Balanced")}, {win, tr("Casual")}, {win, tr("Video")}};
-    for (int i = 0; i < 4; ++i) buttons[i].position(222 + 182 * i, 105).size(172, 44);
+    // 预设收进一个下拉框，避免四个大按钮把主页面首屏切碎。
+    ui::ComboBox presetChoice(win, choices({"Competitive", "Balanced", "Casual", "Video"}));
+    presetChoice.position(720, 63).size(220, 34).value(1);
     ui::CheckBox fg(win, "FlyHigh"), sr(win, tr("srOn")), fast(win, tr("fast"));
     ui::ComboBox model(win, choices({"classicModel", "fullModel", "lightModel"}));
     ui::ComboBox mode(win, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
@@ -130,7 +132,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     model.position(330, 214).size(228, 32);
     mode.position(330, 255).size(228, 32);
     motion.position(330, 296).size(228, 32);
-    fast.position(240, 345).size(318, 26);
+    fast.position(240, 376).size(318, 26);
 
     ui::ComboBox quality(win, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
     ui::ComboBox filter(win, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
@@ -150,17 +152,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ratio.position(604, 458).size(140, 32);
     sync.position(752, 458).size(170, 32);
     cursor.position(240, 501).size(318, 30);
-    fps.position(604, 501).size(318, 30);
+    fps.position(812, 501).size(108, 30);
 
     ui::Button game(win, tr("allSettings")), more(win, tr("inputPage")), stats(win, tr("monitor"));
     ui::Button gpuPage(win, tr("gpuCursor"));
     ui::Button hud(win, tr("hud")), reference(win, tr("reference")), undo(win, tr("undo")),
         clear(win, tr("clearRegions")), revert(win, tr("revertRegions"));
-    game.position(365, 63).size(125, 34);
-    more.position(497, 63).size(122, 34);
-    stats.position(626, 63).size(109, 34);
-    gpuPage.position(742, 63).size(124, 34);
-    hud.position(873, 63).size(67, 34);
+    // WinUI 风格的左侧页面导航，主内容顶部只保留窗口选择和动作按钮。
+    game.position(16, 340).size(170, 30);
+    more.position(16, 376).size(170, 30);
+    stats.position(16, 412).size(170, 30);
+    gpuPage.position(16, 448).size(170, 30);
+    hud.position(16, 484).size(170, 30);
     ui::Button cropStart(win, tr("cropStart")), cropClear(win, tr("cropClear"));
     cropStart.position(708, 111).size(128, 34);
     cropClear.position(844, 111).size(96, 34);
@@ -218,7 +221,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto names = choices({"gameDisplay"});
     for (auto& display : displays) names.items.push_back(display["title"]);
     ui::ComboBox screen(win, names);
-    targetFps.position(452, 212).size(102, 30);
+    // 目标输出帧率与捕获、呈现属于同一套游戏设置。
+    targetFps.position(430, 345).size(112, 30);
     follow.position(240, 250).size(316, 28);
     latency.position(452, 286).size(102, 32);
     depth.position(452, 326).size(102, 32);
@@ -230,10 +234,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     osd.position(602, 462).size(100, 32);
     corner.position(710, 462).size(100, 32);
     color.position(818, 462).size(100, 32);
-    ui::Widget* basic[] = {&fg,       &sr,  &fast, &model, &motion, &mode,   &quality, &filter,
-                           &strength, &api, &full, &ratio, &sync,   &cursor, &fps};
     ui::Widget* extra[] = {&follow,  &clip,    &hdr,     &latency,      &depth,        &pacing,
-                           &osd,     &corner,  &color,   &targetFps,    &countdown,    &screen,
+                           &osd,     &corner,  &color,   &countdown,    &screen,
                            &keys[0], &keys[1], &keys[2], &shortcuts[0], &shortcuts[1], &shortcuts[2]};
     auto devices = adapters();
     auto deviceNames = choices({"auto", "high", "low"});
@@ -242,8 +244,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox transfer(win, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(win, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(win, choices({"auto", "0", "1", "2", "3"}));
-    ui::ComboBox renderer(win, choices({"dx12", "dx11-enhanced", "dx11"}));
-    constexpr const char* engines[] = {"dx12", "dx11-enhanced", "dx11"};
+    ui::ComboBox renderer(win, choices({"auto", "dx12", "dx11-enhanced", "dx11"}));
+    constexpr const char* engines[] = {"auto", "dx12", "dx11-enhanced", "dx11"};
     ui::CheckBox fallback(win, tr("gpuFallback"));
     ui::TextBox pointerScale(win), fontSize(win);
     gpu.position(240, 216).size(316, 32);
@@ -251,16 +253,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     fallback.position(240, 352).size(316, 32);
     transfer.position(604, 216).size(316, 32);
     limit.position(604, 300).size(316, 32);
-    renderer.position(240, 477).size(274, 32);
+    renderer.position(604, 501).size(204, 30);
     passes.position(530, 477).size(126, 32);
     pointerScale.position(670, 477).size(126, 32);
     fontSize.position(810, 477).size(110, 32);
     ui::CheckBox smart(win, tr("smart")), scene(win, tr("sceneGuard")), autoStart(win, tr("autoStart"));
     scene.position(604, 337).size(316, 28);
     smart.position(604, 369).size(316, 28);
-    autoStart.position(16, 325).size(170, 30);
+    autoStart.position(16, 300).size(170, 28);
     ui::Widget* graphics[] = {&gpu,      &captureGpu,   &transfer, &limit, &passes,
-                              &fallback, &pointerScale, &fontSize, &scene, &renderer};
+                              &fallback, &pointerScale, &fontSize, &scene};
+    ui::Widget* basic[] = {&fg, &sr, &fast, &model, &motion, &mode, &quality, &filter, &strength,
+                           &api, &full, &ratio, &sync, &cursor, &fps, &targetFps, &renderer};
     ui::ComboBox series(win, choices({"rowFps", "timeChart", "loadChart"}));
     ui::Button freeze(win, tr("pause")), exportFile(win, tr("export"));
     auto rowOptions =
@@ -330,9 +334,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         plus.visible(show == 6);
         autoCrop.visible(show == 6);
         focusStart.visible(show == 6);
-        showAppIcon(win, show == 6, 606, 222, 64);
+        showAppIcon(win, show == 6, 240, 165, 64);
         style(preferencesPage, show == 6, sidebar);
-        for (auto& presetButton : buttons) presetButton.visible(show == 0);
+        presetChoice.visible(show == 0);
         smart.visible(show == 2);
         editHud.dragging = false;
         editHud.active = show == 4 && !running;
@@ -388,7 +392,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         gpu.enabled(edit);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
         renderer.enabled(edit);
-        transfer.enabled(canTransfer && renderer.value() != 2);
+        transfer.enabled(canTransfer && renderer.value() != 3);
         limit.enabled(canTransfer);
         fallback.enabled(edit);
         fontSize.enabled(edit);
@@ -423,9 +427,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         sr.enabled(edit);
         fg.enabled(edit);
         for (auto b : {&refresh, &reset, &save, &importFile}) b->enabled(edit);
-        for (auto& b : buttons) b.enabled(edit);
+        presetChoice.enabled(edit);
         if (profiles) profiles->enabled(edit);
-        if (target) target->enabled(edit && !targets.empty());
+        if (target) target->enabled(edit && !targets.empty() && !focusStart.checked());
         bool chosen = target && target->value() > 0;
         cropStart.enabled(edit && chosen);
         cropClear.enabled(edit && !cfg["Crop"].is_null());
@@ -557,9 +561,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (int i = 0; i < int(devices.size()); ++i)
             if (devices[i]["id"] == cfg["GpuId"]) gpu.value(i + 3);
         captureGpu.value(cfg["CaptureCard"]);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 4; ++i)
             if (cfg["Renderer"] == engines[i]) renderer.value(i);
-        transfer.value(renderer.value() == 2 ? 1 : cfg["Transfer"].get<int>());
+        transfer.value(renderer.value() == 3 ? 1 : cfg["Transfer"].get<int>());
         limit.value(cfg["TransferLimit"]);
         fallback.checked(cfg["FallbackEnabled"]);
         passes.value(cfg["MotionPasses"]);
@@ -580,7 +584,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         bind();
 
-        for (int i = 0; i < 4; ++i) style(buttons[i], i == index, background);
+        if (index >= 0 && index < 4) presetChoice.value(index);
         update();
         win.redraw();
     };
@@ -731,7 +735,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         resetDelete();
         profileName.text(index ? items.items[index] : "");
         profiles.emplace(win, items);
-        profiles->position(16, 70).size(170, 244).value(index).on_change(load);
+        profiles->position(16, 70).size(170, 108).value(index).on_change(load);
     };
     refresh.on_click(reload);
     auto bindTarget = [&] {
@@ -892,11 +896,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto key : {"Executable", "ProcessName", "WindowKey"}) s[key] = cfg[key];
         apply(s);
     });
-    for (int i = 0; i < 4; ++i)
-        buttons[i].on_click([&, i] {
+    presetChoice.on_change([&] {
+        int i = presetChoice.value();
+        if (i < 0 || i >= 4) return;
+        {
             read();
             apply(preset(cfg, i), i);
-        });
+        }
+    });
     quality.on_change([&] {
         switch (quality.value()) {
         case 1:
@@ -919,7 +926,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     for (auto box : {&full, &filter, &mode, &cursor, &captureGpu}) box->on_change(update);
     renderer.on_change([&] {
-        if (renderer.value() == 2) transfer.value(1);
+        if (renderer.value() == 3) transfer.value(1);
         update();
     });
     api.on_change([&] {
@@ -1091,7 +1098,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         text(222, 69, 138, title, 17, true);
         constexpr const char* headings[] = {"quick", "inputPage", "gpuCursor", "monitor", "cropHud", "manage", "settings"};
         if (section != 0) text(222, 115, 718, tr(headings[section]), 21, true);
-        if (section == 4)
+        if (section == 6)
+            panel(222, 162, 718, 382);
+        else if (section == 4)
             panel(222, 162, 718, 382);
         else if (section == 3)
             panel(222, 162, 718, 246);
@@ -1105,21 +1114,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (section != 4 && section != 6)
             panel(222, 418, 718, 126);
         if (section == 6) {
-            panel(222, 418, 718, 126);
-            text(244, 434, 670, tr("startBehavior"), 18, true);
-            text(244, 178, 306, tr("general"), 18, true);
-            text(244, 207, 306, tr("language"));
-            text(244, 281, 306, tr("restart"), 13, false, muted);
-            text(244, 360, 306, tr("plusPreview"), 13, false, muted);
-            text(606, 178, 310, tr("about"), 18, true);
-            text(688, 226, 229, PRODUCT_NAME, 19, true);
-            text(688, 257, 229, "C++20  /  x64", 14, false, muted);
-            text(606, 302, 140, tr("referenceVersion"), 14, false, muted);
-            text(751, 302, 170, "FluxScale 0.2.4");
-            text(606, 336, 140, tr("engineInfo"), 14, false, muted);
-            text(751, 336, 170, "FlyHigh 175d15f");
-            text(606, 370, 140, tr("uiInfo"), 14, false, muted);
-            text(751, 370, 170, "NinaUI");
+            text(240, 178, 680, tr("about"), 18, true);
+            text(324, 188, 310, PRODUCT_NAME, 20, true);
+            text(324, 220, 280, "C++20  /  x64", 14, false, muted);
+            text(324, 248, 280, "NinaUI", 14, false, muted);
+            text(606, 188, 310, tr("referenceVersion"), 14, false, muted);
+            text(606, 214, 310, "FluxScale 0.2.4", 15, true);
+            text(606, 242, 310, "FlyHigh 175d15f", 14, false, muted);
+            text(240, 290, 306, tr("general"), 18, true);
+            text(240, 324, 250, tr("language"));
+            text(244, 397, 674, tr("plusPreview"), 13, false, muted);
+            text(244, 415, 674, tr("plusPreviewMore"), 13, false, muted);
+            text(244, 436, 674, tr("startBehavior"), 18, true);
+            text(244, 512, 674, tr("restart"), 13, false, muted);
         } else if (section == 4) {
             bool automatic = autoCrop.checked() && api.value() == 0 && cfg["Crop"].is_null();
             text(392, 115, 308, automatic ? tr("cropOnStart") : cropSummary(cfg["Crop"]), 12, false, muted);
@@ -1167,13 +1174,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(240, 266, 314, tr("captureCard"), 16, true);
             text(604, 180, 314, tr("transferMode"), 16, true);
             text(604, 266, 314, tr("transferSize"), 15, true);
-            text(240, 438, 274, tr("renderer"), 14, true);
             text(530, 438, 126, tr("motionPasses"), 14, true);
             text(670, 438, 126, tr("cursorScale"), 14, true);
             text(810, 438, 110, tr("font"), 14, true);
         } else if (section == 1) {
             text(240, 175, 318, tr("outputSettings"), 18, true);
-            text(240, 215, 208, tr("target"));
             text(240, 288, 208, tr("latency"));
             text(240, 328, 208, tr("depth"));
             text(604, 175, 318, tr("keys"), 18, true);
@@ -1188,6 +1193,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(240, 218, 88, tr("modelLabel"));
             text(240, 259, 88, tr("modeLabel"));
             text(240, 300, 88, tr("motionLabel"));
+            text(240, 323, 180, tr("target"));
             text(604, 218, 76, tr("qualityLabel"));
             text(604, 259, 76, tr("filterLabel"));
             text(240, 382, 320, smart.checked() ? tr("smart") : renderer.text(), 13, false,
@@ -1196,6 +1202,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(604, 382, 320, tr(sr.checked() ? "srHelp" : "srOff"), 13, false, muted);
             text(240, 427, 316, tr("captureLabel"), 17, true);
             text(604, 427, 318, tr("renderLabel"), 17, true);
+            text(604, 478, 204, tr("renderer"), 13, true);
+            constexpr const char* rendererInfo[] = {"rendererAutoInfo", "rendererDx12Info",
+                                                     "rendererDx11eInfo", "rendererDx11Info"};
+            text(604, 532, 330, tr(rendererInfo[std::clamp(renderer.value(), 0, 3)]), 12, false, muted);
         }
         c.fill_circle({226, 574}, 5, running ? ui::Color{12, 148, 98} : accent);
         text(242, 562, 698, info, 15, true);
