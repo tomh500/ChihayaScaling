@@ -84,7 +84,7 @@ foreach ($test in "--self-test", "--model-test", "--smoke") {
 ```
 
 - `--self-test` 包含配置、热键、调度、历史记录和 WARP 上七种滤镜的输出检查。
-- `--model-test` 需要三套模型和硬件 GPU。检查静止与切镜判断、4× 插帧时三个中间帧的色块位置、实色区域和移动背景上的固定笔画。
+- `--model-test` 需要三套模型和硬件 GPU。检查静止与切镜判断、4× 插帧时三个中间帧的色块位置、实色区域和移动背景上的固定笔画。纯 DX11 的步长 1 卷积与增强版通用卷积使用相同输入，三个中间帧逐通道误差不得超过 1。
 - `--smoke` 轮换 NinaUI 页面和预设，测试 HUD 反向拖选后退出。PowerShell 测试用临时窗口测试捕获、暂停、恢复、改尺寸与退出。增加 `-Gpu '厂商ID:设备ID' -Transfer 1` 或 `-Transfer 2` 可以测试另一张显卡，测试禁用自动回退。与 `-Model` 一起使用 `-Smart` 可检查 GPU 分段计时。DXGI 测试需要测试窗口保持前台且显示器持续输出，失焦时引擎会按设计暂停。
 - `--engine` 从标准输入读取原版协议 1 的 JSON 行。可发送 `hello`、`adapters`、`list_windows`、`start`、`status`、`toggle_pause`、`toggle_osd`、`stop` 和 `shutdown`。启动需要来自窗口列表的字符串 hwnd 和数值 pid。
 

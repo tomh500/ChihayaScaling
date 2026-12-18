@@ -21,9 +21,10 @@ struct GraphKernel {
     const char* name;
     int resource = IDR_GENERATION;
 };
-inline constexpr int convolutionKernel = 1, plusKernel = 4;
+inline constexpr int convolutionKernel = 1, plusKernel = 4, unitStrideKernel = 5;
 inline constexpr GraphKernel graphKernels[] = {
-    {"evaluate"}, {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS}};
+    {"evaluate"}, {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
+    {"convolutionUnit"}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;

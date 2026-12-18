@@ -1127,21 +1127,39 @@ int testModels() {
     check(d->CreateTexture2D(&desc, nullptr, staging.put()));
     int id = 0;
     for (auto name : {"flyhighfg", "flyhighfg2", "flyhighfg2s"}) {
-        Config c(Json{{"model", name}, {"static_hud", true}});
+        Config c(Json{{"model", name}, {"static_hud", true}, {"renderer", "dx11-enhanced"}});
         pattern(a, 88);
         pattern(b, 104);
         auto net = loadNetwork(d.get(), w, h, c);
+        // 两套 DX11 卷积对同一输入计算三个相位，逐通道核对最终画面。
+        Config pure = c;
+        pure.renderer = "dx11";
+        auto unit = loadNetwork(d.get(), w, h, pure);
+        if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) return 71 + id;
         auto s = pipeline(d.get(), c, w, h, w, h);
         if (sceneCut(ctx.get(), net, a.view.get(), a.view.get(), 1000)) return 26;
         std::vector<UINT> white(w * h, 0xffffffff);
         ctx->UpdateSubresource(result.texture.get(), 0, nullptr, white.data(), w * 4, 0);
         if (!sceneCut(ctx.get(), net, a.view.get(), result.view.get(), 1000)) return 27;
         double last = 0;
+        std::vector<BYTE> reference(w * h * 4);
         for (int phase = 1; phase <= 3; ++phase) {
             interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
             ctx->CopyResource(staging.get(), result.texture.get());
             D3D11_MAPPED_SUBRESOURCE data{};
             check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            for (int y = 0; y < h; ++y)
+                std::memcpy(reference.data() + y * w * 4, static_cast<BYTE*>(data.pData) + y * data.RowPitch, w * 4);
+            ctx->Unmap(staging.get(), 0);
+            interpolate(ctx.get(), unit, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            ctx->CopyResource(staging.get(), result.texture.get());
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            int maxError = 0;
+            for (int y = 0; y < h; ++y) {
+                auto row = static_cast<BYTE*>(data.pData) + y * data.RowPitch;
+                for (int x = 0; x < w * 4; ++x)
+                    maxError = std::max(maxError, std::abs(row[x] - reference[y * w * 4 + x]));
+            }
             double sum = 0, weight = 0;
             int solid = 0;
             for (int y = 56; y < 104; ++y) {
@@ -1155,13 +1173,14 @@ int testModels() {
                 }
             }
             ctx->Unmap(staging.get(), 0);
-            // A cross-fade leaves dark double edges. Check the solid interior as well as motion.
+            if (maxError > 1) return 74 + id;
+            // 淡入淡出会留下暗色双边。除运动轨迹外，还要检查色块的实心部分。
             double center = sum / std::max(1., weight);
             if (solid < 48 * 54 || std::abs(center - (119.5 + 4 * phase)) > 3 || center < last + 1)
                 return 40 + id * 4 + phase;
             last = center;
         }
-        // Stationary, high-contrast glyphs on a changing background must lock after four pairs.
+        // 背景变化时，静止的高对比度笔画应在四对输入帧后锁定。
         auto caption = [&](Image& out, int offset) {
             std::vector<UINT> pixels(w * h);
             for (int y = 0; y < h; ++y)

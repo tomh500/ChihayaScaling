@@ -68,11 +68,10 @@ void inputPlanes(uint3 id : SV_DispatchThreadID) {
 float pixelAt(int row, int x) {
     return x>=0 && x<iw ? mem[row+x] : 0;
 }
-[numthreads(8,8,1)]
-void convolution(uint3 id : SV_DispatchThreadID) {
+void convolveRow(uint3 id, int stepSize) {
     int x=id.x*4,y=id.y,c=id.z*4;
     if (x>=width || y>=height) return;
-    int2 p=int2(x,y)*stride-1;
+    int2 p=int2(x,y)*stepSize-1;
     float4 sum[4];
     [unroll] for (int outPlane=0;outPlane<4;++outPlane) sum[outPlane]=scalarWeight(bias+min(c+outPlane,count-1));
     int start=kernel+id.z*channels*9;
@@ -84,7 +83,7 @@ void convolution(uint3 id : SV_DispatchThreadID) {
             if (sy0<0 || sy0>=ih) continue;
             int row=input0+(i*ih+sy0)*iw;
             float4 a,b,d;
-            if (stride==1) {
+            if (stepSize==1) {
                 a=float4(pixelAt(row,p.x),pixelAt(row,p.x+1),pixelAt(row,p.x+2),pixelAt(row,p.x+3));
                 b=float4(a.yzw,pixelAt(row,p.x+4));
                 d=float4(b.yzw,pixelAt(row,p.x+5));
@@ -109,6 +108,17 @@ void convolution(uint3 id : SV_DispatchThreadID) {
         int base=dst+((c+plane)*height+y)*width+x;
         [unroll] for (int l=0;l<4;++l) if (x+l<width) mem[base+l]=v[l];
     }
+}
+
+[numthreads(8,8,1)]
+void convolution(uint3 id : SV_DispatchThreadID) {
+    convolveRow(id,stride);
+}
+
+// 建图时已确认步长为 1，编译器可删除循环内的跨像素采样分支。
+[numthreads(8,4,1)]
+void convolutionUnit(uint3 id : SV_DispatchThreadID) {
+    convolveRow(id,1);
 }
 
 #ifndef OUTPUT_PIXEL

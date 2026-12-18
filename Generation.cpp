@@ -79,7 +79,7 @@ std::map<int, int> encoderTwins(const Network& net) {
 }
 
 void enablePlus(Network& net) {
-    net.kernelCount = std::size(graphKernels);
+    net.kernelCount = plusKernel + 1;
     for (auto& step : net.plan) {
         const auto& p = step.constants;
         if (step.shader != convolutionKernel || p.stride != 1 || p.w % 2 || p.h % 2) continue;
@@ -441,7 +441,16 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     auto twins = cfg.fast ? encoderTwins(net) : std::map<int, int>{};
     // TODO(Plus) dev 独立使用 Plus 时可删除此开关，始终调用 enablePlus。
     // 步长为 2 或宽高为奇数时仍需原卷积。计算图、FP32 权重和帧间缓存由两条路径共用。
-    if (cfg.plusOptimizations) enablePlus(net);
+    if (cfg.plusOptimizations) {
+        enablePlus(net);
+    } else if (d && cfg.renderer == "dx11") {
+        // 纯 DX11 的步长 1 卷积每组覆盖 32 列、4 行，计算次序和边缘处理保持不变。
+        for (auto& step : net.plan) {
+            if (step.shader != convolutionKernel || step.constants.stride != 1) continue;
+            step.shader = unitStrideKernel;
+            step.y = (step.constants.h + 3) / 4;
+        }
+    }
     std::set<int> needed;
     if (!twins.empty()) {
         auto read = [&](int base) { needed.insert(std::prev(blocks.upper_bound(base))->first); };
@@ -515,10 +524,14 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     auto arena = buffer(d, used * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
-    for (size_t i = 0; i < net.kernelCount; ++i) {
+    // 只编译当前 DX11 计算图实际使用的入口。跨帧复用还需要 evaluate 做拷贝。
+    auto compileKernel = [&](int i) {
+        if (net.kernels[i]) return;
         auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
         check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
-    }
+    };
+    for (auto& step : net.plan) compileKernel(step.shader);
+    if (!net.carried.empty()) compileKernel(0);
     if (cfg.scene) {
         const char* steps[] = {"compare", "cells", "movement", "summarize"};
         for (int i = 0; i < 4; ++i) {
