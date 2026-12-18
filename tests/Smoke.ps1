@@ -1,14 +1,15 @@
 param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$Desktop, [string]$Model="", [string]$Gpu="", [ValidateRange(0,2)][int]$Transfer=0, [switch]$Full, [switch]$Smart, [switch]$Hdr, [switch]$NoCursor, [string]$ReferenceEngine="", [switch]$Images, [ValidateRange(0,10)][int[]]$ImageCases=(0..10), [ValidateRange(2,4)][int[]]$Motion,
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
-    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations)
+    [ValidateSet("dx12","dx11-enhanced","dx11","vulkan")][string]$Renderer="dx12", [switch]$PlusOptimizations,
+    [switch]$SkipCore)
 $ErrorActionPreference="Stop"
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $sampler=$exe
 if($ReferenceEngine){
     if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne (Get-Content -Raw "$PSScriptRoot/Parity.json"|ConvertFrom-Json).referenceSha256) { throw "Unexpected reference binary" }
     $exe=$ReferenceEngine
-}elseif (!$FocusedRetry){
+}elseif (!$FocusedRetry -and !$SkipCore){
     $test=Start-Process $exe -ArgumentList "--self-test" -WindowStyle Hidden -PassThru -Wait
     if ($test.ExitCode) { throw "Core test failed $($test.ExitCode)" }
 }
@@ -125,7 +126,7 @@ function Invoke-EngineRequest($request) {
             if ($reply.result.scale_shader -cne $shader) {throw 'Unexpected Lanczos shader'}
         }
         $compute=if ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
-        $present=if ($Renderer -eq 'dx11') {'D3D11'} else {'D3D12'}
+        $present=if ($Renderer -eq 'vulkan') {'Vulkan'} elseif ($Renderer -eq 'dx11') {'D3D11'} else {'D3D12'}
         if ($reply.result.compute_api -ne $compute -or $reply.result.present_api -ne $present) {throw "Unexpected API path"}
     }
     return $reply.result

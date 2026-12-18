@@ -265,8 +265,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox transfer(form, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(form, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(form, choices({"auto", "0", "1", "2", "3"}));
-    ui::ComboBox renderer(form, choices({"DriectX11", "DriectX11 Enhanced", "DriectX12"}));
-    constexpr const char* engines[] = {"dx11", "dx11-enhanced", "dx12"};
+    auto engineChoices = choices({"DriectX11", "DriectX11 Enhanced", "DriectX12"});
+    std::vector<const char*> engines = {"dx11", "dx11-enhanced", "dx12"};
+#ifdef CHI_VULKAN
+    if (auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        FreeLibrary(loader);
+        engines.push_back("vulkan");
+        engineChoices.items.push_back("Vulkan");
+    }
+#endif
+    ui::ComboBox renderer(form, engineChoices);
     int initialRenderer = 1;
     ui::CheckBox fallback(form, tr("gpuFallback"));
     ui::TextBox pointerScale(form), fontSize(form);
@@ -350,11 +358,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             c.font({face,14}).draw_text({{24,54},{556,124}},tr("licenseSummary"),ink);
             c.font({face,17,true}).draw_text({{24,182},{556,30}},tr("thirdParty"),ink);
             int y = 218;
-            auto row = [&](std::string name, const char* terms) {
-                c.font({face,14}).draw_text({{24,y},{278,26}},name,ink);
-                c.draw_text({{392,y},{188,26}},terms,muted);
-                y += 26;
+            auto row = [&](std::string name, const std::string& terms) {
+                c.font({face,14}).draw_text({{24,y},{302,23}},name,ink);
+                c.draw_text({{342,y},{238,23}},terms,muted);
+                y += 23;
             };
+            row("FluxScale · kldhsh123",tr("fluxTerms"));
             row("NinaUI","MIT");
             row("nlohmann/json","MIT");
             row("yaml-cpp","MIT");
@@ -362,7 +371,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             row("NVIDIA Image Scaling","MIT");
             row("FlyHigh Engine","Apache-2.0");
             row(tr("weightsLicense"),"CC BY-NC 4.0");
-            c.font({face,13}).draw_text({{24,406},{556,28}},tr("notices"),muted);
+            c.font({face,13}).draw_text({{24,406},{556,34}},tr("fluxOpinion"),muted);
             c.draw_line({0,442},{604,442},border);
         });
         picking = true;
@@ -668,7 +677,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0);
+        hdr.enabled(edit && api.value() == 0 && renderer.value() != 3);
         clip.enabled(edit && full.value() == 1);
         screen.enabled(edit && full.value() == 1);
         if (api.value() == 1) independent.checked(false);
@@ -769,7 +778,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"Depth", depth.value() + 1},
                     {"Responsive", pacing.value() == 1},
                     {"Clip", clip.checked()},
-                    {"Hdr", hdr.checked()},
+                    {"Hdr", renderer.value() != 3 && hdr.checked()},
                     {"Osd", osd.value()},
                     {"Corner", corner.value()},
                     {"Color", color.value()}});
@@ -837,8 +846,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             if (devices[i]["id"] == cfg["GpuId"]) gpu.value(i + 3);
         captureGpu.value(cfg["CaptureCard"]);
         renderer.value(initialRenderer);
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < int(engines.size()); ++i)
             if (cfg["Renderer"] == engines[i]) renderer.value(i);
+        if (renderer.value() == 3) hdr.checked(false);
         transfer.value(renderer.value() == 0 ? 1 : cfg["Transfer"].get<int>());
         limit.value(cfg["TransferLimit"]);
         fallback.checked(cfg["FallbackEnabled"]);
@@ -1378,6 +1388,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     independent.on_click([&] { if (independent.checked()) cursor.checked(false); update(); });
     renderer.on_change([&] {
         if (renderer.value() == 0) transfer.value(1);
+        if (renderer.value() == 3) hdr.checked(false);
         update();
         form.redraw();
     });

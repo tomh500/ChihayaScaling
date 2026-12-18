@@ -27,6 +27,8 @@ static const Words japanese = {
     {"transfer","GPU 間転送"},{"transferLimit","転送解像度"},{"present","表示方式"},{"blend","合成方式"},
     {"theme","テーマ"},{"light","ライト"},{"dark","ダーク"},{"experimental","試験機能"},
     {"license","ライセンス"},{"thirdParty","第三者ライセンス"},{"fullLicense","ライセンス全文を表示"},
+    {"fluxTerms","GPL3（無効なライセンス）"},
+    {"fluxOpinion","「無効」は本プロジェクト作者の見解です。出典は NOTICE.txt を参照してください。"},
     {"licenseError","LICENSE を開けません"},
     {"licenseSummary","© 2026 tomh500。ChihayaScaling の独自部分は Nina 1.0（Apache 2.0 に追加条項を付したもの）に従い、使用、変更、再配布できます。指定のライセンスでの再配布は禁止されます。商品性や特定目的への適合性を含め、いかなる保証もありません。第三者の部品とモデルには各権利者のライセンスが適用されます。"},
     {"closeLicenses","閉じる"},{"credits","謝辞 · FluxScale の kldhsh123 氏と貢献者の皆様"},

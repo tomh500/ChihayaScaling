@@ -79,6 +79,8 @@ inline constexpr Translation dictionary[] = {
     {"experimental","Experimental features","实验功能"},
     {"license","Licenses","许可声明"},
     {"thirdParty","Third-party licenses","第三方许可"},
+    {"fluxTerms","GPL3 (invalid license)","GPL3(无效许可)"},
+    {"fluxOpinion","“Invalid license” is the project author's assessment. See NOTICE.txt for sources.","“无效许可”为本项目作者的评价。完整来源声明见 NOTICE.txt。"},
     {"fullLicense","View full license","查看完整许可"},
     {"licenseError","Cannot open LICENSE","无法打开 LICENSE"},
     {"licenseSummary","© 2026 tomh500. Original contributions to ChihayaScaling are licensed under Nina 1.0 (Apache 2.0 with additional terms). Use, modification and redistribution are subject to those terms, including restrictions on copyleft distribution. No warranty of merchantability or fitness for a particular purpose is provided. Third-party components and models remain subject to their respective licenses.",
