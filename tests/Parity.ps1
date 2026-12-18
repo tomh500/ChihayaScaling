@@ -6,6 +6,7 @@ param(
     [switch]$Images,
     [switch]$Motion,
     [switch]$Scenes,
+    [ValidateRange(1,3)][int]$ModelWorkers=1,
     [switch]$Ui,
     [string]$Gpu="",
     [string]$Report="",
@@ -234,33 +235,54 @@ if ($Motion -or $Scenes) {
             if ($actual -ne $expected) { throw "Unexpected model file $file" }
         }
     }
-    foreach ($model in $spec.generation.models) {
-        $key="generation/$model"
-        $options=@{Configuration=$Configuration;Model=$model;Motion=@(2,3,4)}
+    $models=foreach ($model in $spec.generation.models) {
         try {
             Test-ModelFiles $ReferenceEngine $model
             Test-ModelFiles $exe $model
-            if ($Scenes) {
-                . "$PSScriptRoot/Scenes.ps1"
-                $referenceClips=@()
-                $candidateClips=@()
+            $model
+        } catch { $notes["generation/$model"]=$_.Exception.Message }
+    }
+    if ($Scenes) { . "$PSScriptRoot/Scenes.ps1" }
+    $smoke="$PSScriptRoot/Smoke.ps1"
+    # Workers only collect WGC data for their own HWND. All scoring and
+    # duplicate checks stay on the main thread, along with DXGI and UI.
+    $runs=$models | ForEach-Object -Parallel {
+        $ErrorActionPreference="Stop"
+        $model=$_
+        $sample=@{model=$model;errors=@{};original=@();candidate=@()}
+        try {
+            if ($using:Scenes) {
                 foreach ($mode in "soft","decisive","straight","adaptive","pacer") {
-                    $clipOptions=@{Configuration=$Configuration;Model=$model;Scenes=$mode}
+                    $clipOptions=@{Configuration=$using:Configuration;Model=$model;Scenes=$mode}
                     try {
                         Write-Host "Measuring $model $mode scenes"
-                        $referenceClips+=@(& "$PSScriptRoot/Smoke.ps1" @clipOptions -ReferenceEngine $ReferenceEngine)
-                        $candidateClips+=@(& "$PSScriptRoot/Smoke.ps1" @clipOptions)
+                        $sample.original+=@(& $using:smoke @clipOptions -ReferenceEngine $using:ReferenceEngine)
+                        $sample.candidate+=@(& $using:smoke @clipOptions)
                     } catch {
-                        $notes["$key/scenes-$mode"]=$_.Exception.Message
+                        $sample.errors[$mode]=$_.Exception.Message
                     }
                 }
-                Compare-Scenes $model $referenceClips $candidateClips
             }
+            if ($using:Motion) {
+                $options=@{Configuration=$using:Configuration;Model=$model;Motion=@(2,3,4)}
+                Write-Host "Measuring $model on the reference engine"
+                $sample.a=@(& $using:smoke @options -ReferenceEngine $using:ReferenceEngine)
+                Write-Host "Measuring $model on the C++ engine"
+                $sample.b=@(& $using:smoke @options)
+            }
+        } catch { $sample.error=$_.Exception.Message }
+        $sample
+    } -ThrottleLimit $ModelWorkers
+    foreach ($sample in $runs) {
+        $model=$sample.model
+        $key="generation/$model"
+        foreach ($mode in $sample.errors.Keys) { $notes["$key/scenes-$mode"]=$sample.errors[$mode] }
+        try {
+            if ($Scenes) { Compare-Scenes $model $sample.original $sample.candidate }
+            if ($sample.error) { throw $sample.error }
             if (!$Motion) {continue}
-            Write-Host "Measuring $model on the reference engine"
-            $a=@(& "$PSScriptRoot/Smoke.ps1" @options -ReferenceEngine $ReferenceEngine)
-            Write-Host "Measuring $model on the C++ engine"
-            $b=@(& "$PSScriptRoot/Smoke.ps1" @options)
+            $a=$sample.a
+            $b=$sample.b
             if ($a.Count -ne 3 -or $b.Count -ne 3) { throw "Incomplete motion samples" }
         } catch {
             $notes[$key]=$_.Exception.Message
@@ -298,7 +320,7 @@ $summary=[ordered]@{
     referenceSha256=$spec.referenceSha256
     manifestSha256=(Get-FileHash -LiteralPath $manifest).Hash
     candidateSha256=$candidateHash
-    utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration
+    utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration;modelWorkers=$ModelWorkers
     passed=$passed;failed=$failed;untested=200-$passed-$failed
     percent=$passed/2;requiredPasses=$requiredPasses;checkpoint=($passed -ge $requiredPasses)
     eligible=($passed -ge $requiredPasses);cases=$results;notes=$notes

@@ -181,8 +181,14 @@ function Invoke-SceneTests {
                 if ($last.state -ne "running") { throw "Scene stopped during $kind" }
                 $sample=@{mode=$mode;kind=$kind;frames=$last.frames-$first.frames;generated=$last.generated-$first.generated
                     cuts=$last.cuts-$first.cuts;state=$last;observations=$bytes.Length/40960}
-                if ($kind -eq 'moving') {
+                if ($kind -eq 'hold') {
+                    $raw=[SceneSamples]::Brightness($bytes) | Measure-Object -Minimum -Maximum
+                    $sample.rawRange=$raw.Maximum-$raw.Minimum
+                }
+                if ($kind -in 'moving','hold') {
                     [SceneSamples]::Calibrate($bytes)
+                }
+                if ($kind -eq 'moving') {
                     $sample.counts=@()
                     foreach ($phase in 0..3) {
                         $indices=[SceneSamples]::Classify($bytes,$phase)
@@ -219,6 +225,7 @@ function Measure-Scene($s,$model) {
         $info.high=$light.Maximum
         $info.mean=$light.Average
         $info.range=$light.Maximum-$light.Minimum
+        if ($s.kind -eq 'hold') { $info.rawRange=$s.rawRange }
         $info.transitions=@($s.light | Where-Object {$_ -gt 32 -and $_ -lt 223}).Count
         $info.steps=@($s.light | ForEach-Object {[math]::Round($_/4)} | Sort-Object -Unique).Count
     }
@@ -311,7 +318,7 @@ function Compare-Scenes($model,$original,$candidate) {
         $throughput=[math]::Abs($ratio-$refRatio) -lt 0.35
         switch ($a.mode) {
             'soft' {
-                if ($r.generation.blend -eq 'soft') { Set-Verdict $id ($match -and $throughput) }
+                if ($r.generation.blend -eq 'soft') { Set-Verdict $id ($c.generation.blend -eq 'soft' -and $match -and $throughput) }
                 $notes["$prefix/smart"]=@{reference=$r;candidate=$c;smart=$b.state.smart;internal=$b.state.internal}
                 if ($r.pair -gt 0 -and $r.mid -gt 0 -and $r.generation.height -eq 160) {
                     Set-Verdict "$prefix/smart" ($b.state.smart -and $b.state.internal -eq 360 -and
@@ -319,7 +326,7 @@ function Compare-Scenes($model,$original,$candidate) {
                 }
             }
             'decisive' {
-                if ($r.generation.blend -eq 'decisive') { Set-Verdict $id ($match -and $throughput) }
+                if ($r.generation.blend -eq 'decisive') { Set-Verdict $id ($c.generation.blend -eq 'decisive' -and $match -and $throughput) }
             }
             'adaptive' {
                 if ($r.target -eq 40 -and $refRatio -gt 1.1 -and $refRatio -lt 2.8) {
