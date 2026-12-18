@@ -635,13 +635,17 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     ctx->CSSetUnorderedAccessViews(0, 1, &arena, nullptr);
     // Only the time-dependent portion needs to run again for 3x/4x.
     size_t begin = phase == 1 ? 0 : net.linear ? net.plan.size() : net.phaseStart;
+    auto phaseTime = net.time.get();
+    if (begin < net.plan.size()) ctx->CSSetConstantBuffers(1, 1, &phaseTime);
+    int previous = -1;
     for (size_t i = begin; i < net.plan.size(); ++i) {
         if (split && int(i) == net.phaseStart) ctx->End(split);
         auto& step = net.step(i);
         if (!step.x) continue;
-        ctx->CSSetShader(net.kernels[step.shader].get(), nullptr, 0);
-        ID3D11Buffer* params[] = {step.args.get(), net.time.get()};
-        ctx->CSSetConstantBuffers(0, 2, params);
+        if (step.shader != previous) ctx->CSSetShader(net.kernels[step.shader].get(), nullptr, 0);
+        previous = step.shader;
+        auto params = step.args.get();
+        ctx->CSSetConstantBuffers(0, 1, &params);
         ctx->Dispatch(step.x, step.y, step.z);
     }
     arena = nullptr;
