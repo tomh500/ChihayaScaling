@@ -29,7 +29,7 @@ inline constexpr Translation dictionary[] = {
     {"middles","Apply to generated frames","对中间帧应用补偿"},
     {"warpStrength","Compensation strength","补偿强度"},
     {"fov","Field of view","视野角度"},
-    {"competitiveDetail","FG2s · Pacer 144 FPS","FG2s · Pacer 144 FPS"},
+    {"competitiveDetail","FG2s · Fixed 2×","FG2s · 固定 2×"},
     {"balancedDetail","FG2s · 2× · 480p","FG2s · 2× · 运动估计 480p"},
     {"casualDetail","FG2 · 120 FPS · FSR 1","FG2 · 120 FPS · FSR 1"},
     {"videoDetail","FG2 · 2× · Lanczos","FG2 · 2× · Lanczos"},
