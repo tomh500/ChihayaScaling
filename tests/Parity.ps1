@@ -23,6 +23,7 @@ if (($ComparePlus -or $Performance) -and !$AllRenderers) {throw 'Use -AllRendere
 if ($PlusOptimizations -and ($ComparePlus -or $RequireBase)) {throw 'Plus-only runs are diagnostic'}
 if ($BasedCandidate -and !$Performance) {throw 'Use -Performance with -BasedCandidate'}
 $manifest="$PSScriptRoot/Parity.json"
+$manifestHash=(Get-FileHash -LiteralPath $manifest).Hash
 $spec=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $candidateHash=(Get-FileHash -LiteralPath $exe).Hash
@@ -51,6 +52,7 @@ if ($AllRenderers) {
             & $PSCommandPath @params -Renderer $backend -PlusOptimizations:$plus -Report $file
             $result=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json -AsHashtable
             if ($result.candidateSha256 -ne $candidateHash -or $result.round -ne $round -or
+                $result.manifestSha256 -ne $manifestHash -or $result.renderer -ne $backend -or
                 $result.plusOptimizations -ne $plus) {throw 'Round changed'}
             if (!$plus -and !$result.eligible) {$passedAll=$false}
         }
@@ -371,6 +373,7 @@ if ($Ui) {
 $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
+if ((Get-FileHash -LiteralPath $manifest).Hash -ne $manifestHash) {throw "Manifest changed during the run"}
 Assert-FluxReference $spec
 $eligible=if (!$PlusOptimizations) {$passed -ge $requiredPasses}
 $summary=[ordered]@{
@@ -378,7 +381,7 @@ $summary=[ordered]@{
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
     sourceModelsTree=$spec.sourceModelsTree;sourceShadersTree=$spec.sourceShadersTree;sourceEngineTree=$spec.sourceEngineTree
     referenceSha256=$spec.referenceSha256
-    manifestSha256=(Get-FileHash -LiteralPath $manifest).Hash
+    manifestSha256=$manifestHash
     candidateSha256=$candidateHash
     utc=[DateTime]::UtcNow.ToString("o");configuration=$Configuration;modelWorkers=$ModelWorkers
     passed=$passed;failed=$failed;untested=200-$passed-$failed
