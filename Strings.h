@@ -5,6 +5,11 @@ namespace chihaya {
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
     {"crop","Border crop","边框裁剪"},
+    {"cropAuto","Auto crop","自动裁剪"},
+    {"cropDetected","Client area selected","已选中窗口客户区"},
+    {"cropAlready","DXGI captures the client area","DXGI 已捕获客户区"},
+    {"cropUncertain","No reliable border detected","未检测到可确认的窗口边框"},
+    {"cropHud","Crop and HUD","裁剪与 HUD"},
     {"cropStart","Start crop","开始裁剪"},
     {"cropClear","Restore","恢复"},
     {"cropNone","No border crop","未裁剪边框"},

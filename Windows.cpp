@@ -59,6 +59,23 @@ void showAppIcon(ui::Window& win, bool visible, int x, int y, int size) {
     SendMessageW(control, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
     SetWindowPos(control, nullptr, px(x), px(y), px(size), px(size), SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
+// DWM excludes the invisible resize border, matching WGC's physical pixel origin.
+std::optional<CropRect> detectClient(const Json& target, int w, int h) {
+    auto hwnd = reinterpret_cast<HWND>(std::stoull(target.at("hwnd").get<std::string>()));
+    RECT frame{}, client{};
+    POINT origin{};
+    if (!alive(hwnd, target.at("pid")) || IsIconic(hwnd) ||
+        FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) ||
+        frame.right - frame.left != w || frame.bottom - frame.top != h ||
+        !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin))
+        return {};
+    CropRect rect{origin.x - frame.left, origin.y - frame.top, client.right, client.bottom};
+    if (rect.x < 0 || rect.y < 0 || rect.w < 64 || rect.h < 64 || rect.x + rect.w > w || rect.y + rect.h > h ||
+        (rect.w == w && rect.h == h))
+        return {};
+    return rect;
+}
+
 bool pointerPosition(ui::Window& win, ui::Point& position) {
     HWND hwnd = handle(win);
     POINT pt{};

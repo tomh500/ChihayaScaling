@@ -18,6 +18,7 @@ std::string cropSummary(const Json& rect) {
 namespace {
 struct Snapshot {
     fs::path file;
+    std::optional<CropRect> client;
     int w{}, h{};
     ~Snapshot() {
         std::error_code ec;
@@ -35,7 +36,7 @@ struct CropEditor {
     std::future<std::unique_ptr<Snapshot>> pending;
     ui::Window win{PRODUCT_NAME " · " + tr("crop"), {1024, 700}};
     ui::TextBox fields[4]{ui::TextBox(win), ui::TextBox(win), ui::TextBox(win), ui::TextBox(win)};
-    ui::Button again{win, tr("recapture")}, reset{win, tr("cropReset")}, cancel{win, tr("cancel")},
+    ui::Button again{win, tr("recapture")}, reset{win, tr("cropReset")}, automatic{win, tr("cropAuto")}, cancel{win, tr("cancel")},
         apply{win, tr("cropApply")};
     std::string notice;
     bool syncing = false, closed = false, accepted = false;
@@ -50,11 +51,22 @@ struct CropEditor {
         query = {{"command", "snapshot"}, {"hwnd", target.at("hwnd")}, {"pid", target.at("pid")}, {"dxgi", dxgi}};
         setIcon(win);
         if (ui::supports(ui::GraphicsBackend::GDIPlus)) win.backend(ui::GraphicsBackend::GDIPlus);
-        for (auto button : {&again, &reset, &cancel, &apply})
+        for (auto button : {&again, &reset, &automatic, &cancel, &apply})
             ui::modern::apply(*button, button == &apply ? ui::modern::Style::Accent : ui::modern::Style::Standard,
                               ui::modern::Theme{});
         again.on_click([&] { capture(); });
         reset.on_click([&] { load(nullptr); });
+        automatic.on_click([&] {
+            if (shot->client) {
+                auto [x, y, w, h] = *shot->client;
+                box = {x, y, x + w, y + h};
+                sync();
+                notice = tr("cropDetected");
+            } else {
+                notice = tr(query.at("dxgi") == true ? "cropAlready" : "cropUncertain");
+            }
+            win.redraw();
+        });
         apply.on_click([&] { accepted = closed = true; });
         cancel.on_click([&] { closed = true; });
         win.on_close([&] { closed = true; });
@@ -68,7 +80,7 @@ struct CropEditor {
         if (pending.valid()) return;
         drag = 0;
         notice = tr("cropWait");
-        for (auto b : {&again, &reset, &apply}) b->enabled(false);
+        for (auto b : {&again, &reset, &automatic, &apply}) b->enabled(false);
         for (auto& field : fields) field.enabled(false);
         win.redraw();
         pending = std::async(std::launch::async, [request = query, &owner = host] {
@@ -77,6 +89,7 @@ struct CropEditor {
             next->file = wide(data.at("path").get<std::string>());
             next->w = data.at("width");
             next->h = data.at("height");
+            if (request.at("dxgi") != true) next->client = detectClient(request, next->w, next->h);
             return next;
         });
     }
@@ -95,7 +108,7 @@ struct CropEditor {
             }
             win.redraw();
         }
-        for (auto b : {&again, &reset, &apply}) b->enabled(true);
+        for (auto b : {&again, &reset, &automatic, &apply}) b->enabled(true);
         for (auto& field : fields) field.enabled(true);
     }
     Json normalized() const {
@@ -191,13 +204,14 @@ struct CropEditor {
     void paint(ui::Canvas& c) {
         if (!shot || closed) return;
         auto size = win.size();
-        int w = std::max(620, size.width), h = std::max(350, size.height), column = (w - 26) / 4;
+        int w = std::max(660, size.width), h = std::max(350, size.height), column = (w - 26) / 4;
         if (w != width || h != height) {
             width = w;
             height = h;
             for (int i = 0; i < 4; ++i) fields[i].position(18 + i * column, h - 96).size(column - 10, 32);
             again.position(18, h - 50).size(102, 32);
             reset.position(128, h - 50).size(145, 32);
+            automatic.position(281, h - 50).size(116, 32);
             cancel.position(w - 232, h - 50).size(88, 32);
             apply.position(w - 136, h - 50).size(118, 32);
         }
@@ -246,7 +260,7 @@ struct CropEditor {
               std::make_format_args(shot->w, shot->h, outW, outH, box.l, box.t, right, bottom)), true);
         constexpr const char* sides[]{"cropLeft", "cropTop", "cropRight", "cropBottom"};
         for (int i = 0; i < 4; ++i) label(18 + i * column, h - 124, column - 10, tr(sides[i]));
-        label(284, h - 46, w - 526, notice);
+        label(409, h - 46, w - 650, notice);
     }
 };
 

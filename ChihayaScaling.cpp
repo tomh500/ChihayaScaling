@@ -52,6 +52,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ULONGLONG deadline = 0;
 
     RegionEdit editHud;
+    std::shared_ptr<CropEditor> editor;
     ui::Window win({PRODUCT_NAME, {960, 620}, false});
     try {
         if (ui::supports(ui::GraphicsBackend::GDIPlus)) win.backend(ui::GraphicsBackend::GDIPlus);
@@ -149,6 +150,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     stats.position(626, 63).size(109, 34);
     gpuPage.position(742, 63).size(124, 34);
     hud.position(873, 63).size(67, 34);
+    ui::Button cropStart(win, tr("cropStart")), cropClear(win, tr("cropClear"));
+    cropStart.position(708, 111).size(128, 34);
+    cropClear.position(844, 111).size(96, 34);
+    style(cropStart, true, background);
+    style(cropClear, false, background);
     ui::CheckBox staticHud(win, tr("staticHud")), pin(win, tr("hudPin"));
     ui::ComboBox blend(win, choices({"fhBlend", "softBlend", "decisiveBlend"}));
     reference.position(739, 216).size(180, 34);
@@ -318,6 +324,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.active = show == 4 && !running;
         style(hud, show == 4, background);
         for (auto b : regionTools) b->visible(show == 4);
+        cropStart.visible(show == 4);
+        cropClear.visible(show == 4);
         staticHud.visible(show == 4);
         pin.visible(show == 4);
         blend.visible(show == 4);
@@ -402,6 +410,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (profiles) profiles->enabled(edit);
         if (target) target->enabled(edit && !targets.empty());
         bool chosen = target && target->value() > 0;
+        cropStart.enabled(edit && chosen);
+        cropClear.enabled(edit && !cfg["Crop"].is_null());
         add.enabled(edit && chosen);
         bool custom = profiles && profiles->value() > 0;
         profileName.enabled(edit);
@@ -895,6 +905,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         update();
         win.redraw({{604, 382}, {320, 26}});
     });
+    auto cropChanged = [&] {
+        update();
+        win.redraw({{222, 109}, {718, 40}});
+    };
+    cropClear.on_click([&] {
+        cfg["Crop"] = nullptr;
+        cropChanged();
+    });
+    cropStart.on_click([&] {
+        if (running || editor || !target || target->value() <= 0) return;
+        try {
+            editor = openCrop(host, targets.at(target->value() - 1), api.value() == 1, cfg["Crop"]);
+            win.enabled(false);
+            showInfo(tr("cropWait"));
+        } catch (...) {
+            showInfo(tr("cropError"));
+        }
+    });
     auto launch = [&] {
         auto r = request(cfg);
         auto& item = targets.at(target->value() - 1);
@@ -1008,7 +1036,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         text(17, 17, 180, tr("profiles"), 18, true);
         auto title = profiles && profiles->value() > 0 ? profiles->text() : tr("default");
         text(222, 69, 138, title, 17, true);
-        constexpr const char* headings[] = {"quick", "inputPage", "gpuCursor", "monitor", "hud", "manage", "settings"};
+        constexpr const char* headings[] = {"quick", "inputPage", "gpuCursor", "monitor", "cropHud", "manage", "settings"};
         if (section != 0) text(222, 115, 718, tr(headings[section]), 21, true);
         if (section == 4)
             panel(222, 162, 718, 382);
@@ -1037,6 +1065,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(606, 370, 140, tr("uiInfo"), 14, false, muted);
             text(751, 370, 170, "NinaUI");
         } else if (section == 4) {
+            text(392, 115, 308, cropSummary(cfg["Crop"]), 12, false, muted);
             text(240, 177, 600, tr("regionTitle") + "    " + std::to_string(editHud.areas.size()) + " / 16", 16, true);
             drawRegions(c, win, editHud);
             text(240, 502, 680, tr("regionHint"), 14, false, muted);
@@ -1128,7 +1157,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     uint64_t auxiliaryTimer = 0;
     if (!smoke)
         auxiliaryTimer = ui::start_timer(3000, [&] {
-            if (!win.valid() || picking || running || files.size() < 2) return;
+            if (!win.valid() || picking || editor || running || files.size() < 2) return;
             std::set<DWORD> active;
             Json list;
             int selected = profiles->value();
@@ -1177,6 +1206,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
     auto timer = ui::start_timer(100, [&, sample = 0]() mutable {
         if (!win.valid() || picking) return;
+        if (editor) {
+            hotkeys.pending = 0;
+            std::string error;
+            if (pollCrop(editor, cfg["Crop"], error)) {
+                win.enabled(true);
+                cropChanged();
+                auto message = tr("ready");
+                message.replace(message.find("{0}"), 3, std::to_string(targets.size()));
+                showInfo(error.empty() ? message : error);
+            }
+            return;
+        }
         if (++sample == 3) {
             sample = 0;
             saveDefault(false);
