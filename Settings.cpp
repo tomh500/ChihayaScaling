@@ -259,13 +259,13 @@ Json readProfile(const fs::path& path) {
     require(s.contains("Generate"));
     return settings(s);
 }
-static void replaceProfile(const fs::path& path, const Json& profile, const fs::path& backup) {
+static void replaceDocument(const fs::path& path, const Json& document, const fs::path& backup) {
     auto tmp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     try {
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out.open(tmp, std::ios::binary);
-        auto bytes = profileYaml(settings(profile));
+        auto bytes = profileYaml(document);
         require(bytes.size() <= 262144);
         out << bytes;
         out.close();
@@ -286,13 +286,16 @@ Json loadProfile(const fs::path& path) {
         return readProfile(path);
     } catch (const std::exception&) {
         auto s = readProfile(path.wstring() + L".bak");
-        replaceProfile(path, s, path.wstring() + L".corrupt-" + std::to_wstring(GetTickCount64()));
+        replaceDocument(path, s, path.wstring() + L".corrupt-" + std::to_wstring(GetTickCount64()));
         return s;
     }
 }
-void saveProfile(const fs::path& path, const Json& profile) {
+void saveDocument(const fs::path& path, const Json& document) {
     if (path.has_parent_path()) fs::create_directories(path.parent_path());
-    replaceProfile(path, profile, path.wstring() + L".bak");
+    replaceDocument(path, document, path.wstring() + L".bak");
+}
+void saveProfile(const fs::path& path, const Json& profile) {
+    saveDocument(path, settings(profile));
 }
 
 Config::Config(const Json& j) {

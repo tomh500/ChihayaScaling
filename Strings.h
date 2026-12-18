@@ -4,7 +4,44 @@
 namespace chihaya {
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
-    {"manage","Manage","管理"},
+    {"appPage","App settings","软件设置"},
+    {"advancedFrames","Advanced frame generation","高级插帧设置"},
+    {"render","Rendering and capture","渲染与捕获"},
+    {"camera","First-person camera","第一人称视角"},
+    {"warp","Mouse camera compensation (experimental)","鼠标视角补偿 · 实验性"},
+    {"middles","Apply to generated frames","对中间帧应用补偿"},
+    {"warpStrength","Compensation strength","补偿强度"},
+    {"fov","Field of view","视野角度"},
+    {"competitiveDetail","FG2s · Pacer 144 FPS","FG2s · Pacer 144 FPS"},
+    {"balancedDetail","FG2s · 2× · 480p","FG2s · 2× · 运动估计 480p"},
+    {"casualDetail","FG2 · 120 FPS · FSR 1","FG2 · 120 FPS · FSR 1"},
+    {"videoDetail","FG2 · 2× · Lanczos","FG2 · 2× · Lanczos"},
+    {"presetHint","Presets adjust the model, frame generation and scaling. Save the profile to keep your changes.","预设会调整模型、插帧和缩放。点击“保存配置”保留修改。"},
+    {"pacing","Frame pacing","呈现节奏"},
+    {"trajectory","Trajectory","运动轨迹"},
+    {"renderPath","Render path","渲染路径"},
+    {"linearTime","Linear time","线性时间"},
+    {"repairMode","Repair mode","修复模式"},
+    {"on","On","开启"},
+    {"editHud","Edit HUD regions","编辑 HUD 区域"},
+    {"personalization","Personalization","个性化"},
+    {"settings","Settings","设置"},
+    {"appearance","Interface","界面"},
+    {"language","Language","语言"},
+    {"system","System default","跟随系统"},
+    {"restart","The new language takes effect on restart.","语言设置将在下次启动时生效。"},
+    {"about","About","软件信息"},
+    {"engineInfo","Frame generation","插帧引擎"},
+    {"uiInfo","Interface library","界面库"},
+    {"referenceVersion","Reference version","对照版本"},
+    {"modelLabel","Model","模型"},
+    {"modeLabel","Mode","模式"},
+    {"motionLabel","Resolution","运动分辨率"},
+    {"filterLabel","Filter","缩放算法"},
+    {"qualityLabel","Quality","画质"},
+    {"captureLabel","Capture","捕获"},
+    {"renderLabel","Rendering","渲染选项"},
+    {"manage","Manage profiles","管理配置"},
     {"copyProfile","Make copy","创建副本"},
     {"renameProfile","Rename","重命名"},
     {"removeProfile","Delete profile","删除配置"},
@@ -170,7 +207,7 @@ inline constexpr Translation dictionary[] = {
     {"color", "Text color", "文字颜色"},
     {"motionPasses", "Motion passes", "运动估计次数"},
     {"smart", "Adaptive motion resolution (experimental)", "智能调节运动分辨率（实验性）"},
-    {"cursorScale", "Independent cursor size (%)", "独立光标大小 (%)"},
+    {"cursorScale", "Cursor size (%)", "光标大小 (%)"},
     {"osdFps","Input / output FPS","输入 / 输出 FPS"},
     {"osdCapture","Capture / P95","捕获延迟 / P95"},
     {"osdLow","1% low / GPU","1% 低帧 / GPU"},
@@ -232,8 +269,8 @@ inline constexpr Translation dictionary[] = {
     {"engine.capture","Capture failed.","捕获失败。"},
     {"engine.pending","This option is not available in the C++ port yet.","此选项尚未移植到 C++。"},
 };
+inline bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
 inline std::string tr(std::string_view key) {
-    static bool chinese = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     for (auto& row : dictionary) if (key == row.key) return chinese ? row.zh : row.en;
     return std::string(key);
 }

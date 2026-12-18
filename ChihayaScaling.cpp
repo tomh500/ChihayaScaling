@@ -27,6 +27,23 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     History history;
     Json cfg = settings(), targets;
     fs::path dir = probePid ? fs::current_path() / L"Profiles" : profilesDir();
+    const auto preferences = dir.parent_path() / L"settings.yml";
+    constexpr const char* locales[] = {"system", "en-US", "zh-CN"};
+    int locale = 0;
+    Json appSettings = Json::object();
+    if (!dir.empty() && !smoke) {
+        try {
+            if (fs::exists(preferences)) {
+                auto data = readDocument(preferences, 262144);
+                if (data.is_object()) appSettings = std::move(data);
+                for (int i = 1; i < 3; ++i)
+                    if (appSettings.value("Language", "") == locales[i]) locale = i;
+            }
+        } catch (const std::exception&) {
+            // Use the system language until another choice is saved.
+        }
+    }
+    if (locale) chinese = locale == 2;
     std::vector<fs::path> files;
     std::string info;
     bool running = false, picking = false;
@@ -35,12 +52,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ULONGLONG deadline = 0;
 
     RegionEdit editHud;
-    ui::Window win({"ChihayaScaling", {960, 620}, false});
+    ui::Window win({"ChihayaScaling", {1000, 680}, false});
+    ui::Window options(ui::WindowOptions{"Options", {730, 460}, false, ui::GraphicsBackend::Auto, {}, true});
+    embedOptions(win, options, {{248, 148}, {730, 460}});
     try {
         if (ui::supports(ui::GraphicsBackend::GDIPlus)) win.backend(ui::GraphicsBackend::GDIPlus);
+        if (ui::supports(ui::GraphicsBackend::GDIPlus)) options.backend(ui::GraphicsBackend::GDIPlus);
     } catch (const ui::UIError&) { /* Outline only on GDI. */
     }
     setIcon(win);
+    showAppIcon(win, true, 22, 10, 28);
     // A native file dialog may re-enter the UI loop. Do not start capture or
     // access destroyed widgets while a picker owns the interaction.
     auto pickFile = [&] {
@@ -58,7 +79,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         beginRegion(editHud, p);
         if (editHud.dragging) win.redraw();
     });
-    constexpr ui::Color background{244, 246, 249}, ink{26, 35, 47}, muted{79, 93, 110}, accent{0, 103, 177};
+    constexpr ui::Color background{243, 243, 243}, muted{87, 87, 87}, accent{0, 103, 177};
     auto style = [](ui::Button& b, bool primary = false, ui::Color surface = ui::colors::white) {
         ui::modern::Theme theme;
         theme.surface = surface;
@@ -71,71 +92,78 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button manage(win, tr("manage"));
     ui::Button reset(win, tr("reset")), importFile(win, tr("import"));
     ui::Button pause(win, tr("pause")), start(win, tr("start"));
-    refresh.position(836, 16).size(104, 34);
-    add.position(32, 122).size(162, 35);
-    importFile.position(32, 406).size(77, 34);
-    manage.position(117, 406).size(77, 34);
+    ui::ComboBox language(win, choices({"system","English","简体中文"})),
+        appLanguage(win, choices({"system","English","简体中文"}));
+    refresh.position(731, 58).size(86, 32);
+    language.position(833, 58).size(145, 32).value(locale);
+    appLanguage.position(596, 238).size(306, 32).value(locale);
+    add.position(34, 158).size(186, 32);
+    importFile.position(604, 388).size(316, 34);
+    manage.position(34, 484).size(186, 32);
     style(manage);
-    save.position(32, 450).size(162, 34);
-    reset.position(32, 494).size(162, 34);
-    pause.position(704, 563).size(108, 40);
-    start.position(824, 563).size(116, 40);
+    save.position(34, 524).size(186, 32);
+    reset.position(34, 564).size(186, 32);
+    pause.position(716, 624).size(106, 38);
+    start.position(838, 624).size(140, 38);
     for (auto b : {&add, &save, &reset, &importFile}) style(*b);
     style(refresh, false, background);
     style(pause, false, background);
     style(start, true, background);
 
-    ui::Button buttons[] = {{win, tr("Competitive")}, {win, tr("Balanced")}, {win, tr("Casual")}, {win, tr("Video")}};
-    for (int i = 0; i < 4; ++i) buttons[i].position(222 + 182 * i, 105).size(172, 44);
-    ui::CheckBox fg(win, "FlyHigh"), sr(win, tr("srOn")), fast(win, tr("fast"));
-    ui::ComboBox model(win, choices({"classicModel", "fullModel", "lightModel"}));
-    ui::ComboBox mode(win, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
+    ui::Button buttons[] = {{options, tr("Competitive")}, {options, tr("Balanced")}, {options, tr("Casual")}, {options, tr("Video")}};
+    constexpr const char* details[] = {"competitiveDetail", "balancedDetail", "casualDetail", "videoDetail"};
+    int selectedPreset = -1;
+    for (int i = 0; i < 4; ++i) {
+        buttons[i].position(178*i, 39).size(169, 82);
+        buttons[i].on_paint([&, i](ui::Canvas& c, const ui::ButtonPaint& b) {
+            c.fill_rect(b.bounds, background);
+            c.fill_rounded_rect({{1,1},{167,80}},8,b.pressed || b.hovered ? ui::Color{231,240,248} : ui::colors::white);
+            c.draw_rounded_rect({{1,1},{167,80}},8,i == selectedPreset || b.focused ? accent : ui::Color{216,216,216});
+            c.font({"Microsoft YaHei UI",16,true}).draw_text({{12,12},{146,25}},b.text,b.enabled ? ui::Color{24,24,24} : muted);
+            c.font({"Microsoft YaHei UI",11}).draw_text({{12,42},{146,35}},tr(details[i]),muted);
+        });
+    }
+    ui::CheckBox fg(options, "FlyHigh"), sr(options, tr("srOn")), fast(options, tr("fast"));
+    ui::ComboBox model(options, choices({"classicModel", "fullModel", "lightModel"}));
+    ui::ComboBox mode(options, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
     ui::ComboBox motion(
-        win, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800", "motionNative"}));
-    fg.position(240, 206).size(302, 26);
-    model.position(240, 242).size(318, 32);
-    mode.position(240, 280).size(318, 32);
-    motion.position(240, 318).size(318, 32);
-    fast.position(240, 354).size(318, 26);
+        options, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800", "motionNative"}));
+    fg.position(18, 215).size(308, 26);
+    model.position(18, 272).size(308, 32);
+    mode.position(18, 336).size(308, 32);
+    motion.position(18, 698).size(308, 32);
+    fast.position(18, 510).size(308, 26);
 
-    ui::ComboBox quality(win, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
-    ui::ComboBox filter(win, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
-    ui::Slider strength(win);
-    sr.position(604, 206).size(316, 26);
-    quality.position(604, 242).size(318, 32);
-    filter.position(604, 280).size(318, 32);
-    strength.position(604, 344).size(318, 34);
+    ui::ComboBox quality(options, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
+    ui::ComboBox filter(options, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
+    ui::Slider strength(options);
+    sr.position(376, 215).size(308, 26);
+    quality.position(376, 272).size(308, 32);
+    filter.position(376, 336).size(308, 32);
+    strength.position(376, 400).size(308, 34);
 
-    ui::ComboBox api(win, choices({"wgc", "desktop"})), full(win, choices({"preview", "fullscreen"}));
-    ui::ComboBox ratio(win, choices({"fit", "one", "half", "two", "integer"})),
-        sync(win, choices({"vsync", "nosync", "vrr"}));
-    ui::ComboBox cursor(win, choices({"off", "cursor", "independent"}));
-    ui::CheckBox fps(win, tr("showFps"));
-    api.position(240, 461).size(158, 32);
-    full.position(408, 461).size(164, 32);
-    ratio.position(582, 461).size(140, 32);
-    sync.position(732, 461).size(190, 32);
-    cursor.position(240, 502).size(306, 28);
-    fps.position(582, 502).size(340, 28);
-
-    ui::Button game(win, tr("allSettings")), more(win, tr("inputPage")), stats(win, tr("monitor"));
-    ui::Button gpuPage(win, tr("gpuCursor"));
-    ui::Button hud(win, tr("hud")), reference(win, tr("reference")), undo(win, tr("undo")),
+    ui::ComboBox api(options, choices({"wgc", "desktop"})), full(options, choices({"preview", "fullscreen"}));
+    ui::ComboBox ratio(options, choices({"fit", "one", "half", "two", "integer"})),
+        sync(options, choices({"vsync", "nosync", "vrr"}));
+    ui::ComboBox cursor(options, choices({"off", "cursor", "independent"}));
+    ui::CheckBox fps(options, tr("showFps"));
+    ui::Button game(win, tr("allSettings")), appPage(win, tr("appPage")), stats(options, tr("monitor"));
+    ui::Button advanced(options, tr("advancedFrames"));
+    advanced.position(18, 618).size(308, 36);
+    ui::Button hud(options, tr("editHud")), reference(win, tr("reference")), undo(win, tr("undo")),
         clear(win, tr("clearRegions")), revert(win, tr("revertRegions"));
-    game.position(365, 63).size(125, 34);
-    more.position(497, 63).size(122, 34);
-    stats.position(626, 63).size(109, 34);
-    gpuPage.position(742, 63).size(124, 34);
-    hud.position(873, 63).size(67, 34);
-    ui::CheckBox staticHud(win, tr("staticHud")), pin(win, tr("hudPin"));
-    ui::ComboBox blend(win, choices({"fhBlend", "softBlend", "decisiveBlend"}));
+    game.position(248, 104).size(132, 34);
+    appPage.position(388, 104).size(132, 34);
+    hud.position(18, 1192).size(308, 34);
+    ui::CheckBox staticHud(options, tr("staticHud")), pin(options, tr("hudPin"));
+    ui::ComboBox blend(options, choices({"fhBlend", "softBlend", "decisiveBlend"}));
     reference.position(739, 216).size(180, 34);
     undo.position(739, 254).size(180, 34);
     clear.position(739, 292).size(180, 34);
     revert.position(739, 330).size(180, 34);
-    staticHud.position(739, 374).size(180, 30);
-    pin.position(739, 410).size(180, 30);
-    blend.position(739, 452).size(180, 32);
+    blend.position(18, 762).size(308, 32);
+    pin.position(18, 801).size(308, 28);
+    staticHud.position(18, 835).size(308, 28);
     ui::Button* regionTools[] = {&reference, &undo, &clear, &revert};
     for (auto b : regionTools) style(*b);
     reference.on_click([&] {
@@ -162,83 +190,117 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.areas = editHud.initial;
         win.redraw();
     });
-    ui::CheckBox follow(win, tr("followRefresh")), clip(win, tr("clip")), hdr(win, tr("hdr"));
-    ui::ComboBox latency(win, choices({"1", "2", "3"})), depth(win, choices({"1", "2", "3"}));
-    ui::ComboBox pacing(win, choices({"uniform", "responsive"}));
-    ui::ComboBox osd(win, choices({"off", "compact", "detail"})), corner(win, choices({"tl", "tr", "bl", "br"}));
-    ui::ComboBox color(win, choices({"white", "mint", "amber"}));
-    ui::TextBox targetFps(win), countdown(win);
-    ui::CheckBox keys[] = {{win, tr("toggle")}, {win, tr("pause")}, {win, tr("osdKey")}};
-    ui::TextBox shortcuts[] = {ui::TextBox(win), ui::TextBox(win), ui::TextBox(win)};
+    ui::CheckBox follow(options, tr("followRefresh")), clip(options, tr("clip")), hdr(options, tr("hdr"));
+    ui::ComboBox latency(options, choices({"1", "2", "3"})), depth(options, choices({"1", "2", "3"}));
+    ui::ComboBox pacing(options, choices({"uniform", "responsive"}));
+    ui::ComboBox osd(options, choices({"off", "compact", "detail"})), corner(options, choices({"tl", "tr", "bl", "br"}));
+    ui::ComboBox color(options, choices({"white", "mint", "amber"}));
+    ui::TextBox targetFps(options), countdown(options);
+    ui::CheckBox keys[] = {{options, tr("toggle")}, {options, tr("pause")}, {options, tr("osdKey")}};
+    ui::TextBox shortcuts[] = {ui::TextBox(options), ui::TextBox(options), ui::TextBox(options)};
     const std::string prefixes[] = {"Toggle", "Pause", "Osd"};
-    for (int i = 0; i < 3; ++i) {
-        keys[i].position(604, 220 + i * 46).size(152, 30);
-        shortcuts[i].position(766, 220 + i * 46).size(152, 30);
-    }
     auto displays = screens();
     auto names = choices({"gameDisplay"});
     for (auto& display : displays) names.items.push_back(display["title"]);
-    ui::ComboBox screen(win, names);
-    targetFps.position(452, 212).size(102, 30);
-    follow.position(240, 250).size(316, 28);
-    latency.position(452, 286).size(102, 32);
-    depth.position(452, 326).size(102, 32);
-    pacing.position(240, 362).size(314, 32);
-    countdown.position(838, 364).size(80, 30);
-    screen.position(240, 462).size(312, 32);
-    clip.position(240, 500).size(312, 30);
-    hdr.position(602, 500).size(318, 30);
-    osd.position(602, 462).size(100, 32);
-    corner.position(710, 462).size(100, 32);
-    color.position(818, 462).size(100, 32);
-    ui::Widget* basic[] = {&fg,       &sr,  &fast, &model, &motion, &mode,   &quality, &filter,
-                           &strength, &api, &full, &ratio, &sync,   &cursor, &fps};
-    ui::Widget* extra[] = {&follow,  &clip,    &hdr,     &latency,      &depth,        &pacing,
-                           &osd,     &corner,  &color,   &targetFps,    &countdown,    &screen,
-                           &keys[0], &keys[1], &keys[2], &shortcuts[0], &shortcuts[1], &shortcuts[2]};
+    ui::ComboBox screen(options, names);
+    targetFps.position(18,400).size(308,32);
+    pacing.position(18,464).size(308,32);
+    follow.position(18,578).size(308,28);
     auto devices = adapters();
     auto deviceNames = choices({"auto", "high", "low"});
     for (auto& adapter : devices) deviceNames.items.push_back(adapter["name"]);
-    ui::ComboBox gpu(win, deviceNames), captureGpu(win, choices({"auto", "sourceCard", "renderCard"}));
-    ui::ComboBox transfer(win, choices({"auto", "compatTransfer", "directTransfer"}));
-    ui::ComboBox limit(win, choices({"nativeTransfer", "limit1440", "limit1080"}));
-    ui::ComboBox passes(win, choices({"auto", "0", "1", "2", "3"}));
+    ui::ComboBox gpu(options, deviceNames), captureGpu(options, choices({"auto", "sourceCard", "renderCard"}));
+    ui::ComboBox transfer(options, choices({"auto", "compatTransfer", "directTransfer"}));
+    ui::ComboBox limit(options, choices({"nativeTransfer", "limit1440", "limit1080"}));
+    ui::ComboBox passes(options, choices({"auto", "0", "1", "2", "3"}));
     ui::ComboBox renderer(win, choices({"dx12", "dx11-enhanced", "dx11"}));
     constexpr const char* engines[] = {"dx12", "dx11-enhanced", "dx11"};
-    ui::CheckBox fallback(win, tr("gpuFallback"));
-    ui::TextBox pointerScale(win), fontSize(win);
-    gpu.position(240, 216).size(316, 32);
-    captureGpu.position(240, 300).size(316, 32);
-    fallback.position(240, 352).size(316, 32);
-    transfer.position(604, 216).size(316, 32);
-    limit.position(604, 300).size(316, 32);
-    renderer.position(240, 477).size(274, 32);
-    passes.position(530, 477).size(126, 32);
-    pointerScale.position(670, 477).size(126, 32);
-    fontSize.position(810, 477).size(110, 32);
-    ui::CheckBox smart(win, tr("smart")), scene(win, tr("sceneGuard")), autoStart(win, tr("autoStart"));
-    scene.position(604, 337).size(316, 28);
-    smart.position(604, 369).size(316, 28);
-    autoStart.position(32, 163).size(162, 30);
-    ui::Widget* graphics[] = {&gpu,      &captureGpu,   &transfer, &limit, &passes,
-                              &fallback, &pointerScale, &fontSize, &scene, &renderer};
+    ui::CheckBox fallback(options, tr("gpuFallback"));
+    ui::TextBox pointerScale(options), fontSize(options);
+    renderer.position(270, 238).size(310, 32);
+    ui::CheckBox smart(options, tr("smart")), scene(options, tr("sceneGuard")), autoStart(win, tr("autoStart"));
+    smart.position(18,544).size(308,28);
+    autoStart.position(34,198).size(186,30);
+    ui::ComboBox trajectory(options,choices({"auto","on","off"})), pathMode(options,choices({"auto","on","off"})),
+        linearTime(options,choices({"auto","on","off"})), repair(options,choices({"auto","0","1","2"}));
+    trajectory.position(18,892).size(308,32);
+    pathMode.position(18,956).size(308,32);
+    linearTime.position(18,1020).size(308,32);
+    passes.position(18,1084).size(308,32);
+    repair.position(18,1148).size(308,32);
+    scene.position(18,1234).size(308,28);
+    ui::CheckBox warp(options,tr("warp")), middles(options,tr("middles"));
+    ui::Slider warpStrength(options);
+    ui::TextBox fov(options);
+    // Preserve imported values, but do not offer camera compensation before the renderer implements it.
+    warp.enabled(false);
+    middles.enabled(false);
+    warpStrength.enabled(false);
+    fov.enabled(false);
+    repair.enabled(false);
     ui::ComboBox series(win, choices({"rowFps", "timeChart", "loadChart"}));
     ui::Button freeze(win, tr("pause")), exportFile(win, tr("export"));
     auto rowOptions =
         choices({"osdFps", "osdCapture", "osdLow", "osdPresent", "osdLoad", "osdMemory", "osdLatency", "osdGenerated"});
-    ui::ComboBox rows[] = {ui::ComboBox(win, rowOptions), ui::ComboBox(win, rowOptions), ui::ComboBox(win, rowOptions),
-                           ui::ComboBox(win, rowOptions)};
-    for (int i = 0; i < 4; ++i) rows[i].position(240 + 172 * i, 458).size(164, 30);
-    ui::CheckBox csv(win, tr("log"));
-    ui::Slider alpha(win);
+    ui::ComboBox rows[] = {ui::ComboBox(options, rowOptions), ui::ComboBox(options, rowOptions), ui::ComboBox(options, rowOptions),
+                           ui::ComboBox(options, rowOptions)};
+    ui::CheckBox csv(options, tr("log"));
+    ui::Slider alpha(options);
     series.position(240, 180).size(310, 32).value(0);
     freeze.position(690, 176).size(110, 34);
     exportFile.position(808, 176).size(112, 34);
     style(freeze);
     style(exportFile);
-    csv.position(240, 499).size(288, 30);
-    alpha.position(734, 499).size(186, 30);
-    ui::Widget* monitoring[] = {&series, &freeze, &exportFile, &csv, &alpha, &rows[0], &rows[1], &rows[2], &rows[3]};
+    ui::Widget* monitoring[] = {&series, &freeze, &exportFile};
+    ui::Label extent(options, "");
+    extent.visible(false);
+    bool expanded = false;
+    int outputTop = 0;
+    auto layout = [&] {
+        ui::Widget* advancedItems[] = {&motion,&blend,&pin,&staticHud,&trajectory,&pathMode,&linearTime,&passes,&repair,&scene,&hud};
+        for (auto item : advancedItems) item->visible(expanded);
+        style(advanced,expanded);
+        outputTop = expanded ? 1294 : 686;
+        const int y = outputTop;
+        full.position(18,y+78).size(308,32);
+        screen.position(18,y+142).size(308,32);
+        ratio.position(18,y+206).size(308,32);
+        fps.position(18,y+250).size(308,28);
+        countdown.position(18,y+312).size(308,32);
+        clip.position(376,y+54).size(308,28);
+        cursor.position(376,y+112).size(308,32);
+        pointerScale.position(376,y+176).size(308,32);
+        api.position(18,y+454).size(308,32);
+        hdr.position(18,y+504).size(308,30);
+        sync.position(18,y+570).size(308,32);
+        latency.position(18,y+634).size(308,32);
+        depth.position(18,y+698).size(308,32);
+        gpu.position(376,y+454).size(308,32);
+        captureGpu.position(376,y+518).size(308,32);
+        transfer.position(376,y+582).size(308,32);
+        limit.position(376,y+646).size(308,32);
+        fallback.position(376,y+700).size(308,28);
+        warp.position(18,y+822).size(316,28);
+        middles.position(376,y+822).size(308,28);
+        warpStrength.position(18,y+884).size(308,32);
+        fov.position(376,y+884).size(308,32);
+        for (int i=0;i<3;++i) {
+            keys[i].position(18,y+1008+i*42).size(150,30);
+            shortcuts[i].position(182,y+1008+i*42).size(210,30);
+        }
+        osd.position(18,y+1238).size(158,32);
+        corner.position(188,y+1238).size(158,32);
+        color.position(358,y+1238).size(158,32);
+        fontSize.position(528,y+1238).size(156,32);
+        alpha.position(18,y+1304).size(308,30);
+        csv.position(376,y+1304).size(308,30);
+        for (int i=0;i<4;++i) rows[i].position(18+i*170,y+1370).size(156,32);
+        stats.position(18,y+1418).size(308,32);
+        ui::column(options,{ui::fixed(extent,y+1472)},{0,0});
+        options.redraw();
+    };
+    advanced.on_click([&]{expanded=!expanded;layout();});
+    layout();
     auto logPath = [&](std::string_view prefix) {
         if (dir.empty()) throw std::runtime_error("saveFailed");
         auto now = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
@@ -252,7 +314,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     auto redrawChart = [&] { win.redraw({{234, 218}, {694, 184}}); };
     series.on_change(redrawChart);
-    alpha.on_change([&] { win.redraw({{540, 501}, {190, 26}}); });
+    alpha.on_change([&] { options.redraw({{18,outputTop+1278-options.scroll_offset()},{308,26}}); });
     exportFile.on_click([&] {
         try {
             auto path = logPath("history");
@@ -285,33 +347,28 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         confirmDelete.clear();
         remove.text(tr("removeProfile"));
     };
+    style(hud);
+    style(stats);
     auto page = [&](int show) {
         section = show;
-        smart.visible(show == 2);
+        options.visible(show == 0);
+        renderer.visible(show == 1);
+        appLanguage.visible(show == 1);
+        importFile.visible(show == 5);
         editHud.dragging = false;
         editHud.active = show == 4 && !running;
-        style(hud, show == 4, background);
         for (auto b : regionTools) b->visible(show == 4);
-        staticHud.visible(show == 4);
-        pin.visible(show == 4);
-        blend.visible(show == 4);
         resetDelete();
         for (auto item : management) item->visible(show == 5);
         style(manage, show == 5);
-        for (auto item : basic) item->visible(show == 0);
-        for (auto item : extra) item->visible(show == 1);
-        for (auto item : graphics) item->visible(show == 2);
         for (auto item : monitoring) item->visible(show == 3);
-        style(stats, show == 3, background);
         style(game, show == 0, background);
-        style(more, show == 1, background);
-        style(gpuPage, show == 2, background);
+        style(appPage, show == 1, background);
         win.redraw();
     };
     hud.on_click([&] { page(4); });
     game.on_click([&] { page(0); });
-    more.on_click([&] { page(1); });
-    gpuPage.on_click([&] { page(2); });
+    appPage.on_click([&] { page(1); });
     stats.on_click([&] { page(3); });
     manage.on_click([&] { page(section == 5 ? 0 : 5); });
     page(0);
@@ -327,6 +384,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         staticHud.enabled(edit && fg.checked());
         pin.enabled(edit && fg.checked());
         blend.enabled(edit && fg.checked());
+        for (auto control : {&trajectory, &pathMode, &linearTime}) control->enabled(edit && fg.checked());
         // Assign each dependent control once. Toggling it on and back off
         // during one notification can repaint it and discard keyboard focus.
         for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
@@ -393,7 +451,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto warning = bindKeys(win, hotkeys, cfg);
         if (!warning.empty() && info != warning) {
             info = warning;
-            win.redraw({{42, 562}, {650, 26}});
+            win.redraw({{22, 616}, {680, 28}});
         }
     };
     auto snapshot = [&](bool normalize) {
@@ -410,6 +468,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         Json next = cfg;
         int device = gpu.value();
         next.update({{"Smart", smart.checked()},
+                    {"Trajectory", trajectory.value()},
+                    {"RenderPath", pathMode.value()},
+                    {"LinearTime", linearTime.value()},
                     {"SceneGuard", scene.checked()},
                     {"Csv", csv.checked()},
                     {"Alpha", alpha.value()},
@@ -468,6 +529,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fg.checked(cfg["Generate"]);
         model.value(cfg["FrameModel"]);
         motion.value(cfg["MotionSize"]);
+        trajectory.value(cfg["Trajectory"]);
+        pathMode.value(cfg["RenderPath"]);
+        linearTime.value(cfg["LinearTime"]);
+        repair.value(cfg["RepairMode"]);
+        warp.checked(cfg["Warp"]);
+        middles.checked(cfg["MiddleWarp"]);
+        warpStrength.value(cfg["WarpStrength"]);
+        fov.text(cfg["Fov"].dump());
         mode.value(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
         pin.checked(cfg["HudPin"]);
@@ -524,15 +593,33 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         bind();
 
-        for (int i = 0; i < 4; ++i) style(buttons[i], i == index, background);
+        selectedPreset = index;
+        for (auto& button : buttons) button.redraw();
+        options.redraw();
         update();
         win.redraw();
     };
     auto showInfo = [&](std::string message) {
         if (message == info) return;
         info = std::move(message);
-        win.redraw({{18, 560}, {678, 30}});
+        win.redraw({{22, 616}, {680, 28}});
     };
+    auto changeLanguage = [&](int index) {
+        if (index < 0 || index >= 3 || index == locale) return;
+        try {
+            if (dir.empty() || smoke) throw std::runtime_error("saveFailed");
+            appSettings["Language"] = locales[index];
+            saveDocument(preferences, appSettings);
+            locale = index;
+            showInfo(tr("restart"));
+        } catch (const std::exception&) {
+            showInfo(tr("saveFailed"));
+        }
+        language.value(locale);
+        appLanguage.value(locale);
+    };
+    language.on_change([&] { changeLanguage(language.value()); });
+    appLanguage.on_change([&] { changeLanguage(appLanguage.value()); });
     auto listTargets = [&] {
         auto list = windows();
         if (probePid)
@@ -554,7 +641,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         // NinaUI 1.0 creates list items in WidgetOptions.
         target.emplace(win, items);
-        target->position(222, 18).size(602, 34).value(current).on_change(update);
+        target->position(248, 58).size(467, 32).value(current).on_change(update);
         auto message = tr("ready");
         message.replace(message.find("{0}"), 3, std::to_string(targets.size()));
         showInfo(message);
@@ -641,7 +728,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         resetDelete();
         profileName.text(index ? items.items[index] : "");
         profiles.emplace(win, items);
-        profiles->position(32, 202).size(162, 194).value(index).on_change(load);
+        profiles->position(34, 236).size(186, 210).value(index).on_change(load);
     };
     refresh.on_click(reload);
     auto bindTarget = [&] {
@@ -825,7 +912,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         update();
-        win.redraw({{604, 318}, {305, 26}});
+        options.redraw({{376,375-options.scroll_offset()},{308,25}});
     });
     for (auto box : {&full, &filter, &mode, &cursor, &captureGpu}) box->on_change(update);
     renderer.on_change([&] {
@@ -834,25 +921,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     api.on_change([&] {
         update();
-        win.redraw({{42, 590}, {652, 26}});
+        win.redraw({{22,646},{680,26}});
     });
-    auto motionChanged = [&] {
-        update();
-        if (section == 0) win.redraw({{240, 382}, {320, 26}});
-    };
+    auto motionChanged = [&] { update(); };
     motion.on_change(motionChanged);
     for (auto& key : keys) key.on_click(bind);
     for (auto& key : shortcuts) key.on_change(bind);
     follow.on_click(update);
     strength.on_change([&] {
         updateQuality();
-        win.redraw({{604, 318}, {305, 26}});
+        options.redraw({{376,375-options.scroll_offset()},{308,25}});
     });
     fg.on_click(motionChanged);
     smart.on_click(motionChanged);
     sr.on_click([&] {
         update();
-        win.redraw({{604, 382}, {320, 26}});
+        options.redraw({{376,444-options.scroll_offset()},{308,40}});
     });
     auto launch = [&] {
         auto r = request(cfg);
@@ -886,7 +970,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         std::string state = s["state"];
         if (state == "error" || state == "idle") {
             running = false;
-            win.redraw({{18, 566}, {16, 16}});
+            win.redraw({{22,616},{680,28}});
             start.text(tr("start"));
             pause.text(tr("pause"));
             update();
@@ -930,7 +1014,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 else
                     launch();
                 running = true;
-                win.redraw({{18, 566}, {16, 16}});
+                win.redraw({{22,616},{680,28}});
                 start.text(tr("stop"));
                 update();
             }
@@ -951,6 +1035,71 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     start.on_click(toggle);
     pause.on_click(pauseResume);
 
+    options.on_paint([&](ui::Canvas& c) {
+        const int scroll = options.scroll_offset();
+        c.fill_rect({{0,0},{730,460}},background);
+        auto label = [&](int x, int y, std::string title, int width=308, int size=14, bool bold=false) {
+            if (y+26<=scroll || y>=scroll+460) return;
+            c.font({"Microsoft YaHei UI",float(size),bold}).draw_text({{x,y-scroll},{width,26}},title,{32,32,32});
+        };
+        auto card = [&](int x,int y,int w,int h,const char* title) {
+            if (y+h<=scroll || y>=scroll+460) return;
+            c.fill_rounded_rect({{x,y-scroll},{w,h}},10,{251,251,251});
+            c.draw_rounded_rect({{x,y-scroll},{w,h}},10,{226,226,226});
+            label(x+18,y+15,tr(title),w-36,20,true);
+        };
+        label(0,5,tr("quick"),703,20,true);
+        label(0,128,tr("presetHint"),703,12);
+        const int y=outputTop;
+        card(1,162,343,y-176,"generation");
+        card(358,162,344,y-176,"scaling");
+        label(18,247,tr("frameModel"));
+        label(18,311,tr("mode"));
+        label(18,375,tr("target"));
+        label(18,439,tr("pacing"));
+        label(376,247,tr("qualityMode"));
+        label(376,311,tr("filter"));
+        label(376,375,tr("strength")+"  "+std::to_string(strength.value()));
+        label(376,444,tr(sr.checked()?"srHelp":"srOff"),308,12);
+        if (expanded) {
+            label(18,673,tr("motionSize"));
+            label(18,737,tr("fhBlend"));
+            label(18,867,tr("trajectory"));
+            label(18,931,tr("renderPath"));
+            label(18,995,tr("linearTime"));
+            label(18,1059,tr("motionPasses"));
+            label(18,1123,tr("repairMode"));
+        }
+        card(1,y,343,362,"outputSettings");
+        card(358,y,344,362,"pointer");
+        label(18,y+53,tr("outputMode"));
+        label(18,y+117,tr("screen"));
+        label(18,y+181,tr("ratio"));
+        label(18,y+287,tr("countdown"));
+        label(376,y+87,tr("pointer"));
+        label(376,y+151,tr("cursorScale"));
+        card(1,y+376,343,375,"render");
+        card(358,y+376,344,375,"gpuCursor");
+        label(18,y+429,tr("api"));
+        label(18,y+545,tr("sync"));
+        label(18,y+609,tr("latency"));
+        label(18,y+673,tr("depth"));
+        label(376,y+429,tr("gpu"));
+        label(376,y+493,tr("captureCard"));
+        label(376,y+557,tr("transferMode"));
+        label(376,y+621,tr("transferSize"));
+        card(1,y+765,701,171,"camera");
+        label(18,y+859,tr("warpStrength"));
+        label(376,y+859,tr("fov"));
+        card(1,y+950,701,194,"keys");
+        card(1,y+1158,701,310,"monitor");
+        label(18,y+1213,tr("osd"),158);
+        label(188,y+1213,tr("corner"),158);
+        label(358,y+1213,tr("color"),158);
+        label(528,y+1213,tr("font"),156);
+        label(18,y+1278,tr("opacity")+"  "+std::to_string(alpha.value()));
+        label(18,y+1345,tr("osdRows"),656);
+    });
     win.on_paint([&](ui::Canvas& c) {
         auto text = [&](int x, int y, int width, std::string label, float size = 14, bool bold = false,
                         ui::Color color = {26, 35, 47}) {
@@ -960,27 +1109,29 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             c.fill_rounded_rect({{x, y}, {w, h}}, 9, ui::colors::white);
             c.draw_rounded_rect({{x, y}, {w, h}}, 9, {222, 227, 234});
         };
-        c.fill_rect({{0, 0}, {960, 620}}, background);
-        text(22, 21, 190, tr("sourceWindow"), 17, true);
-        panel(18, 70, 190, 474);
-        text(32, 85, 168, tr("profiles"), 18, true);
-        text(222, 72, 340, tr("quick"), 18, true);
+        c.fill_rect({{0, 0}, {1000, 680}}, background);
+        text(60,12,153,"ChihayaScaling",17,true);
+        text(218,16,200,"0.2.4",12,false,muted);
+        text(22, 62, 210, tr("sourceWindow"), 16, true);
+        panel(22, 104, 210, 504);
+        text(40, 120, 180, tr("profiles"), 20, true);
+        auto binding = cfg["ProcessName"].is_string() ? cfg["ProcessName"].get<std::string>() : tr("notBound");
+        text(38,454,180,binding,12,false,muted);
         if (section == 4)
-            panel(222, 162, 718, 382);
+            panel(235, 162, 704, 382);
         else if (section == 3)
-            panel(222, 162, 718, 246);
-        else {
-            panel(222, 162, 354, 246);
-            panel(586, 162, 354, 246);
+            panel(235, 162, 704, 246);
+        else if (section == 5) {
+            panel(235, 162, 341, 266);
+            panel(586, 162, 354, 266);
+            panel(235, 432, 704, 112);
         }
-        if (section != 4) panel(222, 418, 718, 126);
         if (section == 4) {
             text(240, 177, 600, tr("regionTitle") + "    " + std::to_string(editHud.areas.size()) + " / 16", 16, true);
             drawRegions(c, win, editHud);
             text(240, 502, 680, tr("regionHint"), 14, false, muted);
         } else if (section == 5) {
             text(240, 180, 310, tr("nameLabel"), 16, true);
-            text(604, 180, 310, tr("profileFiles"), 16, true);
             text(240, 436, 675, cfg["Executable"].is_string() ? cfg["Executable"].get<std::string>() : tr("notBound"),
                  14, true);
         } else if (section == 3) {
@@ -1012,43 +1163,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 label.replace(label.find("{1}"), 3, std::to_string(samples.size()));
                 text(240, 373, 670, label, 14, false, muted);
             }
-            text(240, 428, 650, tr("osdRows"), 14, true);
-            text(540, 501, 190, tr("opacity") + "  " + std::to_string(alpha.value()), 13, true);
-        } else if (section == 2) {
-            text(240, 180, 314, tr("gpu"), 16, true);
-            text(240, 266, 314, tr("captureCard"), 16, true);
-            text(604, 180, 314, tr("transferMode"), 16, true);
-            text(604, 266, 314, tr("transferSize"), 15, true);
-            text(240, 438, 274, tr("renderer"), 14, true);
-            text(530, 438, 126, tr("motionPasses"), 14, true);
-            text(670, 438, 126, tr("cursorScale"), 14, true);
-            text(810, 438, 110, tr("font"), 14, true);
         } else if (section == 1) {
-            text(240, 175, 318, tr("outputSettings"), 18, true);
-            text(240, 215, 208, tr("target"));
-            text(240, 288, 208, tr("latency"));
-            text(240, 328, 208, tr("depth"));
-            text(604, 175, 318, tr("keys"), 18, true);
-            text(604, 368, 230, tr("countdown"), 13);
-            text(240, 431, 300, tr("screen"), 14, true);
-            text(602, 431, 106, tr("osd"), 14, true);
-            text(710, 431, 102, tr("corner"), 14, true);
-            text(818, 431, 102, tr("color"), 14, true);
-        } else {
-            text(240, 175, 316, tr("generation"), 18, true);
-            text(604, 175, 318, tr("scaling"), 18, true);
-            text(240, 382, 320, smart.checked() ? tr("smart") : tr("motionSize") + "  ·  " + motion.text(), 13, false,
-                 fg.checked() ? accent : muted);
-            text(604, 318, 305, tr("strength") + "    " + std::to_string(strength.value()), 14, false, ink);
-            text(604, 382, 320, tr(sr.checked() ? "srHelp" : "srOff"), 13, false, muted);
-            text(240, 431, 160, tr("api"), 14, true);
-            text(408, 431, 164, tr("outputMode"), 14, true);
-            text(582, 431, 142, tr("ratio"), 14, true);
-            text(732, 431, 188, tr("sync"), 14, true);
+            panel(248,148,716,182);
+            text(270,166,650,tr("personalization"),20,true);
+            text(270,211,310,tr("renderer"));
+            text(596,211,310,tr("language"));
+            text(270,285,640,tr("restart"),13,false,muted);
+            panel(248,344,716,138);
+            text(270,362,650,tr("about"),20,true);
+            text(270,400,650,"ChihayaScaling  /  NinaUI  /  C++20");
+            text(270,433,650,"FluxScale 0.2.4  /  FlyHigh 175d15f",14,false,muted);
         }
-        c.fill_circle({26, 574}, 5, running ? ui::Color{12, 148, 98} : accent);
-        text(42, 562, 650, info, 15, true);
-        text(42, 590, 652, tr(api.value() == 1 ? "desktopHelp" : "hint"), 13, false, muted);
+        text(22, 616, 680, info, 15, true);
+        text(22, 646, 680, tr(api.value() == 1 ? "desktopHelp" : "hint"), 13, false, muted);
     });
     apply(settings());
     reload();
@@ -1142,7 +1269,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             if (step == 0)
                 win.show();
             else if (step < 4) {
-                page(step);
+                page(step == 2 ? 0 : step);
                 apply(preset(cfg, step), step);
             } else if (step == 4) {
                 wchar_t path[MAX_PATH]{};

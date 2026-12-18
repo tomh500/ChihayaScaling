@@ -40,6 +40,25 @@ void setIcon(ui::Window& win) {
     SendMessageW(handle(win), WM_SETICON, ICON_SMALL,
                  LPARAM(LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_SMALL))));
 }
+// NinaUI Canvas accepts image paths, while the VS application icon lives in the executable.
+void showAppIcon(ui::Window& win, bool visible, int x, int y, int size) {
+    constexpr int iconId = 0x5c11;
+    auto parent = handle(win);
+    HWND control = GetDlgItem(parent, iconId);
+    if (!visible) {
+        if (control) ShowWindow(control, SW_HIDE);
+        return;
+    }
+    auto px = [dpi = GetDpiForWindow(parent)](int n) { return MulDiv(n, dpi, 96); };
+    auto module = GetModuleHandleW(nullptr);
+    if (!control)
+        control = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | SS_ICON | SS_REALSIZECONTROL, 0, 0, 0, 0,
+                                  parent, reinterpret_cast<HMENU>(INT_PTR(iconId)), module, nullptr);
+    if (!control) return;
+    auto icon = LoadImageW(module, MAKEINTRESOURCEW(IDI_CHIHAYASCALING), IMAGE_ICON, px(size), px(size), LR_SHARED);
+    SendMessageW(control, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
+    SetWindowPos(control, nullptr, px(x), px(y), px(size), px(size), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
 bool pointerPosition(ui::Window& win, ui::Point& position) {
     HWND hwnd = handle(win);
     POINT pt{};
@@ -48,6 +67,27 @@ bool pointerPosition(ui::Window& win, ui::Point& position) {
     position = {MulDiv(pt.x, 96, dpi), MulDiv(pt.y, 96, dpi)};
     int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
     return (GetAsyncKeyState(primary) & 0x8000) != 0;
+}
+
+// NinaUI scrolls the controls but leaves the canvas fixed. Repaint the section
+// headings at the same offset immediately after a native scroll notification.
+static LRESULT CALLBACK optionsProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, optionsProc, id);
+    auto result = DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_MOUSEWHEEL || (msg == WM_VSCROLL && !l)) InvalidateRect(hwnd, nullptr, FALSE);
+    return result;
+}
+void embedOptions(ui::Window& parent, ui::Window& options, ui::Rect area) {
+    // The public API has scrollable windows but no nested ScrollViewer.
+    auto child = handle(options);
+    auto px = [dpi = GetDpiForWindow(handle(parent))](int n) { return MulDiv(n, dpi, 96); };
+    SetWindowLongPtrW(child, GWL_STYLE, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VSCROLL);
+    SetWindowLongPtrW(child, GWL_EXSTYLE, WS_EX_CONTROLPARENT);
+    SetParent(child, handle(parent));
+    if (GetParent(child) != handle(parent) || !SetWindowSubclass(child, optionsProc, 2, 0) ||
+        !SetWindowPos(child, nullptr, px(area.position.x), px(area.position.y), px(area.size.width),
+                      px(area.size.height), SWP_FRAMECHANGED | SWP_NOACTIVATE))
+        throw std::runtime_error("options");
 }
 
 // DXGI requires an HWND, physical monitor bounds, click-through styles and
