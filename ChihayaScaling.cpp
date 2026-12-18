@@ -58,7 +58,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         beginRegion(editHud, p);
         if (editHud.dragging) win.redraw();
     });
-    win.on_close([&] { host.worker.request_stop(); });
     constexpr ui::Color background{244, 246, 249}, ink{26, 35, 47}, muted{79, 93, 110}, accent{0, 103, 177};
     auto style = [](ui::Button& b, bool primary = false, ui::Color surface = ui::colors::white) {
         ui::modern::Theme theme;
@@ -393,24 +392,25 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             win.redraw({{42, 562}, {650, 26}});
         }
     };
-    auto number = [](ui::TextBox& box, int lo, int hi, int fallback) {
-        auto text = box.text();
-        int v = fallback;
-        auto end = text.data() + text.size();
-        auto result = std::from_chars(text.data(), end, v);
-        if (result.ec != std::errc{} || result.ptr != end) v = fallback;
-        v = std::clamp(v, lo, hi);
-        box.text(std::to_string(v));
-        return v;
-    };
-    auto read = [&] {
+    auto snapshot = [&](bool normalize) {
+        auto number = [normalize](ui::TextBox& box, int lo, int hi, int fallback) {
+            auto text = box.text();
+            int v = fallback;
+            auto end = text.data() + text.size();
+            auto result = std::from_chars(text.data(), end, v);
+            if (result.ec != std::errc{} || result.ptr != end) v = fallback;
+            v = std::clamp(v, lo, hi);
+            if (normalize) box.text(std::to_string(v));
+            return v;
+        };
+        Json next = cfg;
         int device = gpu.value();
-        cfg.update({{"Smart", smart.checked()},
+        next.update({{"Smart", smart.checked()},
                     {"SceneGuard", scene.checked()},
                     {"Csv", csv.checked()},
                     {"Alpha", alpha.value()},
                     {"AutoStart", autoStart.enabled() && autoStart.checked()}});
-        cfg.update({{"Gpu", device > 2 ? 0 : device},
+        next.update({{"Gpu", device > 2 ? 0 : device},
                     {"GpuId", device >= 3 ? devices.at(device - 3).at("id") : Json(nullptr)},
                     {"CaptureCard", captureGpu.value()},
                     {"Transfer", transfer.value()},
@@ -419,7 +419,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"MotionPasses", passes.value()},
                     {"PointerScale", number(pointerScale, 50, 300, 100)},
                     {"Font", number(fontSize, 12, 36, 18)}});
-        cfg.update({{"Generate", fg.checked()},
+        next.update({{"Generate", fg.checked()},
                     {"FrameModel", model.value()},
                     {"MotionSize", motion.value()},
                     {"Mode", mode.value()},
@@ -449,13 +449,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         Json order = Json::array();
         for (auto& row : rows)
             if (row.value() >= 0) order.push_back(row.value());
-        if (!cfg["Rows"].is_null() || order != Json::array({0, 1, 2, 3})) cfg["Rows"] = order;
-        cfg["StaticHud"] = staticHud.checked();
-        cfg["HudPin"] = pin.checked();
-        cfg["BlendMode"] = blend.value();
-        cfg["Regions"] = editHud.areas;
-        cfg = settings(cfg);
+        if (!next["Rows"].is_null() || order != Json::array({0, 1, 2, 3})) next["Rows"] = order;
+        next["StaticHud"] = staticHud.checked();
+        next["HudPin"] = pin.checked();
+        next["BlendMode"] = blend.value();
+        next["Regions"] = editHud.areas;
+        return settings(next);
     };
+    auto read = [&] { cfg = snapshot(true); };
     auto apply = [&](Json s, int index = -1) {
         cfg = settings(s);
         editHud.initial = editHud.areas = cfg["Regions"].is_array() ? cfg["Regions"] : Json::array();
@@ -552,13 +553,49 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         showInfo(message);
         update();
     };
+    bool editingDefault = false;
+    Json savedDefault, pendingDefault;
+    ULONGLONG changedAt = 0;
+    auto saveDefault = [&](bool flush) {
+        if (!editingDefault) return true;
+        try {
+            auto next = snapshot(false);
+            if (next != pendingDefault) {
+                pendingDefault = next;
+                changedAt = GetTickCount64();
+            }
+            if (next != savedDefault && (flush || GetTickCount64() - changedAt >= 500)) {
+                saveProfile(files.front(), next);
+                savedDefault = std::move(next);
+            }
+            return true;
+        } catch (...) {
+            showInfo(tr("saveFailed"));
+            return false;
+        }
+    };
+    win.on_close([&] {
+        saveDefault(true);
+        host.worker.request_stop();
+    });
     auto load = [&] {
         int i = profiles->value();
         if (i < 0) return;
+        if (!saveDefault(true)) {
+            profiles->value(0);
+            return;
+        }
+        editingDefault = false;
         resetDelete();
         profileName.text(i ? utf8(files[i].stem().wstring().substr(5)) : "");
         try {
-            apply(i ? gameProfile(files[i]) : fs::exists(files[i]) ? loadProfile(files[i]) : settings());
+            bool exists = fs::exists(files[i]) || fs::exists(files[i].wstring() + L".bak");
+            if (!i && !exists && fs::exists(dir / "default.json")) throw std::runtime_error("badProfile");
+            apply(i ? gameProfile(files[i]) : exists ? loadProfile(files[i]) : settings());
+            if (!i && !dir.empty() && !smoke) {
+                savedDefault = pendingDefault = exists ? snapshot(false) : Json(nullptr);
+                editingDefault = true;
+            }
             if (cfg["Executable"].is_string() || cfg["ProcessName"].is_string()) {
                 int match = 0;
                 for (int j = 0; j < int(targets.size()); ++j) {
@@ -578,12 +615,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     };
     auto listProfiles = [&](const fs::path& current) {
-        files = {dir / "default.json"};
+        editingDefault = false;
+        files = {dir / "default.yml"};
         std::error_code ec;
         if (!dir.empty() && fs::exists(dir, ec)) {
             for (auto& entry : fs::directory_iterator(dir, ec)) {
                 auto p = entry.path();
-                if (p.extension() == L".json" && p.stem().wstring().starts_with(L"game-")) files.push_back(p);
+                if (p.extension() == L".yml" && p.stem().wstring().starts_with(L"game-")) files.push_back(p);
             }
         }
         std::sort(files.begin() + 1, files.end());
@@ -614,8 +652,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         try {
             read();
             if (dir.empty()) throw std::runtime_error("saveFailed");
-            if (target->value() > 0 && section != 5 && !cfg["Executable"].is_string()) bindTarget();
+            if (profiles->value() > 0 && target->value() > 0 && section != 5 && !cfg["Executable"].is_string())
+                bindTarget();
             saveProfile(files.at(profiles->value()), cfg);
+            if (!profiles->value()) {
+                editingDefault = true;
+                savedDefault = pendingDefault = cfg;
+            }
             editHud.initial = editHud.areas;
             update();
             showInfo(tr("saved"));
@@ -624,6 +667,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     });
     add.on_click([&] {
+        if (!saveDefault(true)) return;
+        auto previous = cfg;
         try {
             read();
             auto exe = bindTarget();
@@ -636,12 +681,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             update();
             showInfo(tr("saved"));
         } catch (...) {
+            cfg = std::move(previous);
             showInfo(tr("saveFailed"));
         }
     });
     importFile.on_click([&] {
         auto path = pickFile();
-        if (path.empty()) return;
+        if (path.empty() || !saveDefault(true)) return;
         try {
             auto s = sharedProfile(readProfile(wide(path)));
             auto dest = gamePath(dir, fs::path(wide(path)).stem().wstring(), true);
@@ -655,7 +701,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     auto manageProfile = [&](std::string_view op) {
         try {
-            if (running || dir.empty()) return;
+            if (running || dir.empty() || !saveDefault(true)) return;
             read();
             int i = profiles->value();
             auto current = files.at(i);
@@ -676,9 +722,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             resetDelete();
             if (op == "backup" || op == "share") {
                 auto now = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
-                auto path = dir.parent_path() / "Exports" / std::format("{}-{:%Y%m%d-%H%M%S}.json", op, now);
+                auto path = dir.parent_path() / "Exports" / std::format("{}-{:%Y%m%d-%H%M%S}.yml", op, now);
                 if (op == "share")
-                    exportJson(path, sharedProfile(cfg));
+                    exportYaml(path, sharedProfile(cfg));
                 else
                     exportProfiles(path, files);
                 showInfo(utf8(path.wstring()));
@@ -726,6 +772,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 }
                 cfg["AutoStart"] = false;
                 saveProfile(current, cfg);
+                editingDefault = false;
                 load();
             }
             showInfo(tr("saved"));
@@ -992,6 +1039,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     apply(settings());
     reload();
+    try {
+        if (!smoke && !migrateProfiles(dir)) showInfo(tr("badProfile"));
+    } catch (...) {
+        showInfo(tr("badProfile"));
+    }
     listProfiles({});
     if (!smoke) load();
     std::set<DWORD> observed;
@@ -1033,6 +1085,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                         observed.erase(pid);
                         continue;
                     }
+                    if (!saveDefault(true)) return;
+                    editingDefault = false;
                     profiles->value(i);
                     target->value(match);
                     profileName.text(utf8(files[i].stem().wstring().substr(5)));
@@ -1043,8 +1097,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             }
             observed = std::move(active);
         });
-    auto timer = ui::start_timer(100, [&] {
+    auto timer = ui::start_timer(100, [&, sample = 0]() mutable {
         if (!win.valid() || picking) return;
+        if (++sample == 3) {
+            sample = 0;
+            saveDefault(false);
+        }
         unsigned actions = std::exchange(hotkeys.pending, 0u);
         if (actions & 1) toggle();
         if (actions & 2) pauseResume();
@@ -1054,6 +1112,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             auto state = status(host);
             state["hidden"] = host.hide.load();
             state["active"] = running;
+            if (!running && profiles->value() >= 0) {
+                auto& path = files.at(profiles->value());
+                try {
+                    if (fs::exists(path)) state["saved"] = readProfile(path);
+                } catch (...) {
+                    state["profileError"] = true;
+                }
+            }
             std::cout << state.dump() << std::endl;
         }
     });

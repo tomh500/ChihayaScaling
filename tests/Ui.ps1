@@ -13,6 +13,7 @@ public static class ChihayaControls {
     [DllImport("user32")] static extern bool ClientToScreen(IntPtr h,ref Point p);
     [DllImport("user32")] static extern bool GetCursorPos(out Point p);
     [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32")] static extern bool RedrawWindow(IntPtr h,IntPtr rect,IntPtr region,uint flags);
     [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,int flags);
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
@@ -80,7 +81,7 @@ public static class ChihayaControls {
             // The actual canvas reads the cursor on its next paint.
             SendMessageW(window,513,1,(int)Math.Round(360*b.r/960.0) |
                 ((int)Math.Round(270*b.r/960.0)<<16));
-            System.Threading.Thread.Sleep(250);
+            RedrawWindow(window,IntPtr.Zero,IntPtr.Zero,0x101);
             SendMessageW(window,514,0,(int)Math.Round(480*b.r/960.0) |
                 ((int)Math.Round(351*b.r/960.0)<<16));
         } finally {
@@ -158,6 +159,16 @@ try {
     $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "startup"
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
+    [ChihayaControls]::Select(650,472,2)
+    $null=Wait-UiEvent {param($s) $s.saved.Ratio -eq 2} "unbound autosave"
+    [ChihayaControls]::Select(650,472,3)
+    Stop-TestUi
+    $process=Start-TestUi
+    $initial=Wait-UiEvent {param($s) $s.state -eq "idle"} "restart"
+    $process.Refresh()
+    [ChihayaControls]::Attach($process.MainWindowHandle)
+    $evidence.defaultYaml=(Test-Path "$root/Profiles/default.yml") -and !$initial.saved.Executable -and
+        $initial.saved.Ratio -eq 3 -and [ChihayaControls]::Index(650,472) -eq 3
     $disabled=![ChihayaControls]::Enabled(860,580)
     [ChihayaControls]::Select(340,30,1)
     $selected=[ChihayaControls]::Enabled(860,580)
@@ -181,8 +192,7 @@ try {
         [ChihayaControls]::Click(624,325)
     }
     [ChihayaControls]::Click(84,140)
-    $file=Get-ChildItem "$root/Profiles/game-*.json" | Select-Object -First 1
-    $saved=Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json -AsHashtable
+    $saved=(Wait-UiEvent {param($s) $s.saved.Executable} "saved game YAML").saved
     [ChihayaControls]::Click(860,580)
     $launch=Wait-UiEvent {param($s) $s.request} "start"
     $r=$launch.request
@@ -220,7 +230,7 @@ try {
     $result['start-stop']=$live.active -and $live.generated -gt 0 -and [ChihayaControls]::Enabled(860,580)
     [ChihayaControls]::Click(62,175)
     [ChihayaControls]::Click(84,469)
-    $bound=Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json -AsHashtable
+    $bound=(Wait-UiEvent {param($s) $s.saved.AutoStart} "saved binding").saved
     Stop-TestUi
     $process=Start-TestUi
     $again=Wait-UiEvent {param($s) $s.request} "automatic launch"

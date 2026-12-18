@@ -46,19 +46,52 @@ static void validateName(const std::wstring& name) {
 fs::path gamePath(const fs::path& dir, std::wstring name, bool unique) {
     if (dir.empty()) throw std::runtime_error("saveFailed");
     validateName(name);
-    auto path = dir / (L"game-" + name + L".json");
+    auto path = dir / (L"game-" + name + L".yml");
     for (int i = 2; fs::exists(path) || fs::exists(path.wstring() + L".bak"); ++i) {
         if (!unique) throw std::runtime_error("exists");
         auto suffix = L" (" + std::to_wstring(i) + L")";
         auto prefix = name.substr(0, 150 - suffix.size());
         if (IS_HIGH_SURROGATE(prefix.back())) prefix.pop_back();
-        path = dir / (L"game-" + prefix + suffix + L".json");
+        path = dir / (L"game-" + prefix + suffix + L".yml");
     }
     return path;
 }
 
-void exportJson(const fs::path& path, const Json& data) {
-    auto bytes = data.dump();
+bool migrateProfiles(const fs::path& dir) {
+    if (dir.empty() || !fs::exists(dir)) return true;
+    std::vector<fs::path> old;
+    for (auto& entry : fs::directory_iterator(dir)) {
+        auto p = entry.path();
+        if (p.extension() == L".json" && (p.stem() == L"default" || p.stem().native().starts_with(L"game-")))
+            old.push_back(p);
+    }
+    bool ok = true;
+    for (auto& path : old) {
+        try {
+            auto dest = fs::path(path).replace_extension(L".yml");
+            if (!fs::exists(dest)) {
+                Json profile;
+                try {
+                    profile = readProfile(path);
+                } catch (...) {
+                    profile = readProfile(path.wstring() + L".bak");
+                }
+                saveProfile(dest, profile);
+            }
+            auto archive = dir / "Legacy" / path.filename();
+            fs::create_directories(archive.parent_path());
+            if (fs::exists(archive)) archive += L"." + std::to_wstring(GetTickCount64());
+            fs::rename(path, archive);
+            if (fs::exists(path.wstring() + L".bak")) fs::rename(path.wstring() + L".bak", archive.wstring() + L".bak");
+        } catch (...) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+void exportYaml(const fs::path& path, const Json& data) {
+    auto bytes = profileYaml(data);
     if (bytes.size() > 16777216) throw std::runtime_error("badProfile");
     fs::create_directories(path.parent_path());
     std::ofstream out;
@@ -75,13 +108,11 @@ void exportProfiles(const fs::path& path, const std::vector<fs::path>& files) {
         if (i) validateName(name);
         profiles[utf8(name)] = !i && !fs::exists(files[i]) ? settings() : loadProfile(files[i]);
     }
-    exportJson(path, {{"Schema", 1}, {"Profiles", profiles}});
+    exportYaml(path, {{"Schema", 1}, {"Profiles", profiles}});
 }
 
 fs::path restoreProfiles(const fs::path& dir, const fs::path& path) {
-    if (fs::file_size(path) > 16777216) throw std::runtime_error("badProfile");
-    std::ifstream input(path, std::ios::binary);
-    auto archive = Json::parse(input);
+    auto archive = readDocument(path, 16777216);
     auto& profiles = archive.at("Profiles");
     if (archive.at("Schema") != 1 || !profiles.is_object() || profiles.empty() || profiles.size() > 1000)
         throw std::runtime_error("badProfile");
@@ -90,7 +121,7 @@ fs::path restoreProfiles(const fs::path& dir, const fs::path& path) {
         if (!name.empty()) validateName(wide(name));
         s = settings(s);
         for (auto k : {"AutoStart", "PauseEnabled", "ToggleEnabled", "OsdEnabled"}) s[k] = false;
-        if (s.dump().size() > 262144) throw std::runtime_error("badProfile");
+        if (profileYaml(s).size() > 262144) throw std::runtime_error("badProfile");
     }
     fs::path last;
     for (auto& [name, s] : profiles.items()) {

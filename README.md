@@ -23,7 +23,7 @@
 
 WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗口的内容，要求客户区位于同一台未旋转的显示器内。仅 WGC 支持独立光标和实验性 scRGB HDR。全屏监控和预览标题的 FPS 指输出提交速率，不能代表游戏自身处理输入的频率。
 
-配置位于 `%LOCALAPPDATA%\ChihayaScaling\Profiles`，保留 FluxScale 的 Schema 1 JSON 字段。程序不会主动修改 FluxScale 的配置。导入单个文件会新建游戏配置，清除本机绑定、自动启动和全局热键开关。发生损坏时，本程序的配置会尝试从同名 `.bak` 恢复。可选 CSV 和曲线导出写入 `%LOCALAPPDATA%\ChihayaScaling\Logs`。
+配置位于 `%LOCALAPPDATA%\ChihayaScaling\Profiles`。默认配置 `default.yml` 无需绑定进程，修改后自动保存，切换配置和退出时立即保存。游戏配置 `game-名称.yml` 仍需手动保存。两者及分享、整组备份都使用展开的 UTF-8 YAML。旧版 JSON 可导入，本程序配置目录中的旧配置迁移后原件保存在 `Legacy`，已有的 YAML 优先。程序不会主动修改 FluxScale 的配置。导入单个文件会新建游戏配置，清除本机绑定、自动启动和全局热键开关。发生损坏时，本程序的配置会尝试从同名 `.bak` 恢复。可选 CSV 和曲线导出写入 `%LOCALAPPDATA%\ChihayaScaling\Logs`。
 
 「管理」支持复制、重命名、两次点击确认删除、绑定正在运行的窗口或 EXE、解绑、分享单个配置和整组备份。分享文件和归档在 `%LOCALAPPDATA%\ChihayaScaling\Exports`。完整备份包含本机路径，恢复时会创建新配置并关闭自动启动和热键。分享给别人建议选择「导出分享配置」。
 
@@ -33,7 +33,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
 - 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows` 和 `nlohmann-json:x64-windows` 3.12.0。使用 [NinaUI 公开主线](https://github.com/tomh500/NinaUI/commit/f8471f7b09d42b99082d75c28c84b8fba833a1bf) 含 `Window::redraw(Rect)` 和窗口双缓冲的版本。早期 1.0.0 发行包缺少该接口，开发端口的版本号仍为 1.0.0，需核对源码提交。
-- 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
+- 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
 - 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/175d15fd43386b44a339c6b807d5c99d2eb73c9b/models)。将原版的模型目录和许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。只做空间缩放时可关闭帧生成，无需模型。
 

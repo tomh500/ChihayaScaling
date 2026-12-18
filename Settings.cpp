@@ -4,6 +4,10 @@
 #include <fstream>
 #include <numeric>
 #include <regex>
+#pragma warning(push)
+#pragma warning(disable : 4251 4275)
+#include <yaml-cpp/yaml.h>
+#pragma warning(pop)
 
 namespace chihaya {
 namespace {
@@ -175,10 +179,81 @@ Json request(const Json& profile) {
             {"show", s["Show"]}};
 }
 
-Json readProfile(const fs::path& path) {
-    require(fs::file_size(path) <= 262144);
+namespace {
+void emitYaml(YAML::Emitter& out, const Json& value) {
+    if (value.is_object()) {
+        out << YAML::Block << YAML::BeginMap;
+        for (auto& [key, child] : value.items()) {
+            out << YAML::Key;
+            if (key.empty() || key.front() < 'A' || key.front() > 'Z' ||
+                key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != key.npos)
+                out << YAML::DoubleQuoted;
+            out << key << YAML::Value;
+            emitYaml(out, child);
+        }
+        out << YAML::EndMap;
+    } else if (value.is_array()) {
+        out << YAML::Block << YAML::BeginSeq;
+        for (auto& child : value) emitYaml(out, child);
+        out << YAML::EndSeq;
+    } else if (value.is_string()) {
+        out << YAML::DoubleQuoted << value.get_ref<const std::string&>();
+    } else if (value.is_null()) {
+        out << YAML::Null;
+    } else {
+        out << value.dump();
+    }
+}
+
+// Aliases may refer to a large subtree, or even back to an ancestor.
+Json decodeYaml(const YAML::Node& n, size_t& budget, unsigned depth = 0) {
+    require(depth <= 24 && budget >= 1 + n.Scalar().size());
+    budget -= 1 + n.Scalar().size();
+    if (n.IsNull()) return nullptr;
+    if (n.IsScalar()) {
+        const auto& text = n.Scalar();
+        if (n.Tag() == "!" || n.Tag() == "tag:yaml.org,2002:str") return text;
+        if (text == "true" || text == "True" || text == "TRUE") return true;
+        if (text == "false" || text == "False" || text == "FALSE") return false;
+        if (!text.empty() && std::string_view("-0123456789").find(text.front()) != std::string_view::npos) {
+            auto v = Json::parse(text, nullptr, false);
+            if (v.is_number()) return v;
+        }
+        return text;
+    }
+    Json result = n.IsMap() ? Json::object() : Json::array();
+    for (auto it = n.begin(); it != n.end(); ++it) {
+        if (n.IsMap()) {
+            auto& key = it->first.Scalar();
+            require(it->first.IsScalar() && budget >= key.size() && !result.contains(key));
+            budget -= key.size();
+            result[key] = decodeYaml(it->second, budget, depth + 1);
+        } else {
+            result.push_back(decodeYaml(*it, budget, depth + 1));
+        }
+    }
+    return result;
+}
+} // namespace
+
+std::string profileYaml(const Json& profile) {
+    YAML::Emitter out;
+    emitYaml(out, profile);
+    require(out.good());
+    return std::string(out.c_str(), out.size()) + "\n";
+}
+
+Json readDocument(const fs::path& path, size_t limit) {
+    require(fs::file_size(path) <= limit);
     std::ifstream input(path, std::ios::binary);
-    auto s = Json::parse(input);
+    if (path.extension() == L".json" || path.stem().extension() == L".json") return Json::parse(input);
+    auto docs = YAML::LoadAll(input);
+    require(docs.size() == 1);
+    return decodeYaml(docs.front(), limit);
+}
+
+Json readProfile(const fs::path& path) {
+    auto s = readDocument(path, 262144);
     require(s.contains("Generate"));
     return settings(s);
 }
@@ -188,7 +263,9 @@ static void replaceProfile(const fs::path& path, const Json& profile, const fs::
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
         out.open(tmp, std::ios::binary);
-        out << settings(profile).dump();
+        auto bytes = profileYaml(settings(profile));
+        require(bytes.size() <= 262144);
+        out << bytes;
         out.close();
         if (fs::exists(path)) {
             require(ReplaceFileW(path.c_str(), tmp.c_str(), backup.c_str(), 0, nullptr, nullptr));

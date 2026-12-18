@@ -88,7 +88,11 @@ int testCore() {
     auto dir = fs::temp_directory_path() /
                (L"ChihayaTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(dir)) return 12;
-    auto file = dir / "default.json";
+    auto file = dir / "default.yml";
+    auto old = settings({{"ProcessName", "true"}, {"WindowKey", "0123"}, {"Regions", {{1, 2, 30, 40}}}});
+    std::ofstream(dir / "default.json") << old.dump();
+    if (!migrateProfiles(dir) || readProfile(file) != old || !fs::exists(dir / "Legacy/default.json")) return 75;
+    if (profileYaml(old).find("Regions:\n  -") == std::string::npos) return 76;
     saveProfile(file, s);
     saveProfile(file, preset(s, 2));
     if (loadProfile(file) != preset(s, 2)) return 13;
@@ -114,21 +118,21 @@ int testCore() {
     if (!share["Executable"].is_null() || share["Csv"] || share["ToggleEnabled"] || share["AutoStart"] ||
         share.contains("Extra"))
         return 23;
-    auto backup = dir / "export.json";
+    auto backup = dir / "export.yml";
     exportProfiles(backup, {file, game});
     auto restored = restoreProfiles(dir, backup);
     auto restoredCfg = readProfile(restored);
-    if (restored.filename() != L"game-游戏 (2).json" || restoredCfg["AutoStart"] || restoredCfg["ToggleEnabled"] ||
+    if (restored.filename() != L"game-游戏 (2).yml" || restoredCfg["AutoStart"] || restoredCfg["ToggleEnabled"] ||
         restoredCfg["Executable"] != bound["Executable"] || readProfile(game) != bound)
         return 24;
-    auto bad = dir / "invalid.json";
-    exportJson(bad, {{"Schema", 1}, {"Profiles", {{"A", s}, {"x/../bad", s}}}});
+    auto bad = dir / "invalid.yml";
+    exportYaml(bad, {{"Schema", 1}, {"Profiles", {{"A", s}, {"x/../bad", s}}}});
     try {
         restoreProfiles(dir, bad);
         return 25;
     } catch (const std::runtime_error&) {
     }
-    if (fs::exists(dir / "game-A.json")) return 26;
+    if (fs::exists(dir / "game-A.yml")) return 26;
     History history;
     history.file = dir / "session.csv";
     track(history, {{"frames", 1}, {"fps", 30}, {"output_fps", 60}});
@@ -139,6 +143,7 @@ int testCore() {
     if (history.samples.size() != 60) return 21;
     exportHistory(history, dir / "history.csv");
     if (!fs::file_size(dir / "history.csv")) return 22;
+    fs::remove(dir / "Legacy/default.json");
     for (auto& entry : fs::directory_iterator(dir)) fs::remove(entry.path());
     fs::remove(dir);
     Guard g;
