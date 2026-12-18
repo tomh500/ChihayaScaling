@@ -1,6 +1,6 @@
 # ChihayaScaling
 
-在现有 Visual Studio 工程中将 [FluxScale 0.2.3](https://github.com/kldhsh123/FluxScale/tree/68cb1d929b1376cc9123a7dad1538c64d6587a13) 移植到 C++20。当前仍处于移植阶段，尚未实现原版的全部功能。
+在现有 Visual Studio 工程中将 [FluxScale](https://github.com/kldhsh123/FluxScale) 移植到 C++20。当前仍处于移植阶段，尚未实现原版的全部功能。
 
 ## 上游和分支
 
@@ -13,7 +13,7 @@
 | `dev` | 从通过验收的 `base` 开始独立开发。引擎和模型升级直接对照 FlyHigh 最新版本。 |
 | `main` | 发布经过 `dev` 集成和回归的版本，沿用其选定的 FlyHigh 提交。 |
 
-本轮以 FluxScale `68cb1d9` 核对宿主、协议、配置、捕获及界面。FlyHigh 部分直接对照 `175d15f`，包含 `0ced994` 的全局匹配更新，跳过 FluxScale 内嵌的 Pacer 修改。精确提交与目录哈希见 [tests/Parity.json](tests/Parity.json)。更新任一来源时独立核对差异并重跑验收。
+`base` 和 `based` 始终对照 FluxScale `main` 最新提交，本轮为 `0.2.4`（`5f65c24`）。FlyHigh 部分直接对照 `175d15f`，跳过 FluxScale 内嵌的 Pacer 修改。精确提交与目录哈希见 [tests/Parity.json](tests/Parity.json)。每轮开始和结束核验远端。上游有新提交时，先检查差异、更新清单与对应的参照程序，再整轮重测。若发布包滞后，使用最新提交构建的引擎并记录哈希。
 
 ## 运行
 
@@ -84,10 +84,10 @@ foreach ($test in "--self-test", "--model-test", "--smoke") {
 
 ## 原版行为对照
 
-在 PowerShell 7.4 或更高版本运行。Git 对象库需包含清单列出的两个上游提交，可分别用 `git fetch flyhigh` 和 `git fetch fluxscale` 获取。将 [FluxScale 0.2.3 便携包](https://github.com/kldhsh123/FluxScale/releases/tag/v0.2.3) 解压到本地测试目录。脚本先核对官方引擎 SHA-256，再运行测试。
+在 PowerShell 7.4 或更高版本运行。Git 对象库需包含清单列出的两个上游提交，可分别用 `git fetch flyhigh` 和 `git fetch fluxscale` 获取。将 [FluxScale 0.2.4 便携包](https://github.com/kldhsh123/FluxScale/releases/tag/v0.2.4) 解压到本地测试目录。脚本先核对官方引擎 SHA-256，再运行测试。
 
 ```powershell
-$ref = ".\_work\reference-0.2.3\fluxscale-engine.exe"
+$ref = ".\_work\reference-0.2.4\FluxScale\fluxscale-engine.exe"
 $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 ID
 .\tests\Parity.ps1 -ReferenceEngine $ref -Gpu $gpu `
     -Capture wgc,dxgi,wgc-cpu,wgc-d3d12,wgc-full,dxgi-full,wgc-hdr,wgc-independent `

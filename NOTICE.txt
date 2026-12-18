@@ -1,5 +1,6 @@
 ChihayaScaling — C++ port of FluxScale by kldhsh123, GPL-3.0, see LICENSE.
 https://github.com/kldhsh123/FluxScale/tree/68cb1d929b1376cc9123a7dad1538c64d6587a13
+https://github.com/kldhsh123/FluxScale/tree/5f65c246489d772643ff30f255adce5c8adb4431
 
 Scaling shader attribution
 
