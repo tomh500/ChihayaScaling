@@ -21,8 +21,10 @@ $exe=(Resolve-Path "$PSScriptRoot/../x64/$Configuration/ChihayaScaling.exe").Pat
 $candidateHash=(Get-FileHash -LiteralPath $exe).Hash
 $ReferenceEngine=(Resolve-Path -LiteralPath $ReferenceEngine).Path
 if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne $spec.referenceSha256) {
-    throw "Expected the FluxScale 0.2.3 portable engine"
+    throw "Expected the FluxScale $($spec.referenceVersion) reference engine"
 }
+. "$PSScriptRoot/Reference.ps1"
+Assert-FluxReference $spec
 if ($AllRenderers) {
     if (!$Report) {throw 'Supply the report path prefix for the three engine reports'}
     $round=[guid]::NewGuid().ToString()
@@ -46,7 +48,6 @@ if (!$referenceSamples) {
     $referenceSamples=[hashtable]::Synchronized(@{})
 }
 $vendor=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.upstream):vendor/flyhigh"
-if ($LASTEXITCODE -or $vendor -ne $spec.fluxScaleVendorTree) { throw "FluxScale vendor snapshot mismatch" }
 foreach ($entry in @{"models"=$spec.sourceModelsTree;"shaders"=$spec.sourceShadersTree;
                       "crates/flyhigh-engine/src"=$spec.sourceEngineTree}.GetEnumerator()) {
     $tree=git -C "$PSScriptRoot/.." rev-parse --verify "$($spec.source):$($entry.Key)"
@@ -352,8 +353,9 @@ if ($Ui) {
 $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
+Assert-FluxReference $spec
 $summary=[ordered]@{
-    round=$round;renderer=$Renderer
+    round=$round;renderer=$Renderer;referenceVersion=$spec.referenceVersion
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
     sourceModelsTree=$spec.sourceModelsTree;sourceShadersTree=$spec.sourceShadersTree;sourceEngineTree=$spec.sourceEngineTree
     referenceSha256=$spec.referenceSha256

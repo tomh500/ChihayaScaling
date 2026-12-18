@@ -8,6 +8,8 @@ $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 $spec=Get-Content "$PSScriptRoot/Parity.json" -Raw | ConvertFrom-Json
 if ((Get-FileHash $ReferenceEngine).Hash -ne $spec.referenceSha256) {throw 'Reference hash mismatch'}
+. "$PSScriptRoot/Reference.ps1"
+Assert-FluxReference $spec
 $hash=(Get-FileHash $Candidate).Hash
 foreach ($f in 'graph.json','flyhighfg.json','flyhighfg.bin') {
     $a=Join-Path (Split-Path $ReferenceEngine) "models/flyhighfg2s/$f"
@@ -118,7 +120,10 @@ try {
         if ($baseline.gpu -ne $row.gpu -or $hash -ne $row.sha256) {throw 'Adapter or executable changed'}
         $rows+=$row
     }
+    Assert-FluxReference $spec
     foreach ($row in $rows) {
+        $row | Add-Member -NotePropertyName upstream -NotePropertyValue $spec.upstream
+        $row | Add-Member -NotePropertyName referenceVersion -NotePropertyValue $spec.referenceVersion
         $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
     }
     $rows | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Report
