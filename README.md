@@ -67,7 +67,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 ## 构建名称
 
-用 Visual Studio 打开 `ChihayaScaling.slnx`，选择 `Release | x64`。`based` 生成 `FluxScale-Chihaya.exe`，`base` 生成 `ChihayaScaling-Lite.exe`，`dev` 和 `main` 生成 `ChihayaScaling.exe`。切换分支后重新加载工程。分离 HEAD 的 CI 构建可显式传入 `/p:ProductBranch=dev` 等分支名。`ChihayaScaling.product` 记录本次产物名，供本地测试脚本定位程序。
+用 Visual Studio 打开 `ChihayaScaling.slnx`，选择 `Release | x64`。`based` 生成 `FluxScale-Chihaya.exe`，`base` 生成 `ChihayaScaling.exe`，`dev` 和 `main` 生成 `ChihayaScalingPlus.exe`。切换分支后重新加载工程。分离 HEAD 的 CI 构建可显式传入 `/p:ProductBranch=dev` 等分支名。`ChihayaScaling.product` 记录本次产物名，供本地测试脚本定位程序。
 
 ## 测试
 
