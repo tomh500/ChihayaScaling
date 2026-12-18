@@ -78,7 +78,7 @@
     <ProductBranch Condition="'$(ProductBranch)'==''">based</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
-    <TargetName Condition="'$(ProductBranch)'=='base'">ChihayaScaling-Lite</TargetName>
+    <TargetName Condition="'$(ProductBranch)'=='dev' or '$(ProductBranch)'=='main'">ChihayaScalingPlus</TargetName>
   </PropertyGroup>
   <ItemDefinitionGroup>
     <ResourceCompile>
