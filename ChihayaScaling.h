@@ -28,9 +28,15 @@ bool alive(HWND window, DWORD pid);
 
 // NinaUI owns all windows on its UI thread. The render thread borrows only
 // the output handle and publishes display requests for the next UI tick.
+// TODO: set false to restore upstream pointer behavior on every renderer.
+inline constexpr bool fixOutputPointer=true;
 struct Surface {
     RECT bounds;
     bool full, dxgi;
+    HWND source{}, drag{};
+    CropRect crop{};
+    bool windowFrame{};
+    float ratio{};
     std::atomic<HWND> hwnd{};
     std::atomic<bool> visible{}, closed{}, failed{};
     std::string title; // protected by Host::mutex

@@ -28,7 +28,7 @@ void drawOverlay(ID3D11Device*, ID3D11DeviceContext*, Overlay&, const Config&, H
                  int, int, bool);
 struct ClipGuard {
     RECT old{}, applied{};
-    bool active = false;
+    bool active = false, hidden = false;
     void apply(HWND);
     void restore();
     ~ClipGuard() { restore(); }

@@ -470,6 +470,9 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,con
     surface->bounds=mi.rcMonitor;
     surface->full=c.full;
     surface->dxgi=false;
+    surface->source=hwnd;
+    surface->crop={x,y,w,h};
+    surface->ratio=c.ratio;
     {
         std::lock_guard lock(host.mutex);
         host.surface=surface;
@@ -495,12 +498,14 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,con
     std::vector<unsigned char> previous(size_t(w)*h*4);
     auto timer=frameTimer();
     bool have=false,paused=false;
+    ClipGuard clip;
     int frames=0,generated=0,inputs=0,outputs=0;
     double start=milliseconds(),last=start,period=1000./60,age=0;
     while (!stop.stop_requested() && !surface->closed && alive(hwnd,pid)) {
         if (host.pause || IsIconic(hwnd) || (c.full && GetForegroundWindow()!=hwnd)) {
             if (!paused) {
                 surface->visible=false;
+                clip.restore();
                 publish(host,{{"state","paused"},{"manual",host.pause.load()},{"frames",frames}});
                 paused=true;
             }
@@ -520,6 +525,20 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,con
         auto source=GetDC(hwnd);
         BOOL ok=source && BitBlt(dib.dc,0,0,w,h,source,x,y,SRCCOPY);
         if (source) ReleaseDC(hwnd,source);
+        if (fixOutputPointer && c.full && ok) {
+            if (surface->visible) clip.apply(hwnd);
+            CURSORINFO ci{sizeof ci};
+            if (GetCursorInfo(&ci) && ci.flags==CURSOR_SHOWING && ci.hCursor &&
+                ScreenToClient(hwnd,&ci.ptScreenPos)) {
+                ICONINFO info{};
+                if (GetIconInfo(ci.hCursor,&info)) {
+                    DrawIconEx(dib.dc,ci.ptScreenPos.x-x-int(info.xHotspot),ci.ptScreenPos.y-y-int(info.yHotspot),
+                               ci.hCursor,0,0,0,nullptr,DI_NORMAL);
+                    DeleteObject(info.hbmColor);
+                    DeleteObject(info.hbmMask);
+                }
+            }
+        }
         GdiFlush();
         if (!ok) throw std::runtime_error("engine.capture");
         if (have && !std::memcmp(previous.data(),pixels,previous.size())) {
@@ -569,7 +588,9 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,con
     }
 }
 #endif
-void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config& c) {
+void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config& options) {
+    Config c=options;
+    if (fixOutputPointer && c.full) c.independent=true;
 #ifdef CHI_VULKAN
     if (c.renderer=="vulkan") return renderVulkan(stop,host,hwnd,pid,c);
 #endif
@@ -685,6 +706,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     surfaceRequest->bounds = mi.rcMonitor;
     surfaceRequest->full = c.full;
     surfaceRequest->dxgi = c.dxgi;
+    surfaceRequest->source = hwnd;
+    surfaceRequest->crop = cap.crop;
+    surfaceRequest->windowFrame = !c.dxgi;
+    surfaceRequest->ratio = c.ratio;
     {
         std::lock_guard lock(host.mutex);
         host.surface = surfaceRequest;
@@ -879,7 +904,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             continue;
         }
         if (!visible) start = lastFrame;
-        if (c.clip && c.full) clip.apply(hwnd);
+        if (c.full && (c.clip || (fixOutputPointer && surfaceRequest->visible))) clip.apply(hwnd);
         if (cross) {
             if (resized.texture) draw(captureCtx.get(), resize, raw, resized);
             transferFrame(link, captureCtx.get(), ctx.get(), (resized.texture ? resized : raw).texture.get(),

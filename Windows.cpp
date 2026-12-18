@@ -600,15 +600,12 @@ bool openLicense(ui::Window& win) {
     return INT_PTR(ShellExecuteW(handle(win),L"open",(fs::path(system)/L"notepad.exe").c_str(),
                                 (L"\""+file.wstring()+L"\"").c_str(),nullptr,SW_SHOWNORMAL))>32;
 }
-std::string comparisonPath() {
-    auto file=badgePath().parent_path()/L"comparison.png";
-    std::error_code ec;
-    return fs::is_regular_file(file,ec) ? utf8(file.wstring()) : "";
-}
 void openFluxLink(ui::Window& win) {
     ShellExecuteW(handle(win),L"open",wide(fluxLink).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
 }
 static LRESULT CALLBACK badgeProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR action) {
+    if (msg==WM_DESTROY) DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,0)));
+    if (GetDlgCtrlID(h)==0x5c13) return DefSubclassProc(h,msg,wp,lp);
     if (msg==WM_SETCURSOR) {
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
         return TRUE;
@@ -618,19 +615,19 @@ static LRESULT CALLBACK badgeProc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,D
         else ShellExecuteW(h,L"open",badgePath(true).c_str(),nullptr,nullptr,SW_SHOWNORMAL);
         return 0;
     }
-    if (msg==WM_DESTROY) DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,0)));
     return DefSubclassProc(h,msg,wp,lp);
 }
-static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int size,bool dark,std::function<void()>* action=nullptr) {
+static bool aboutImage(ui::Window& win,bool visible,int resource,int x,int y,int width,int height,bool dark,std::function<void()>* action=nullptr) {
     using Microsoft::WRL::ComPtr;
-    const int id=app ? 0x5c11 : 0x5c12;
+    const bool app=resource==IDR_AVATAR, chart=resource==IDR_COMPARISON;
+    const int id=chart ? 0x5c13 : app ? 0x5c11 : 0x5c12;
     HWND parent=handle(win), h=GetDlgItem(parent,id);
     if (!visible) {
         if (h) ShowWindow(h,SW_HIDE);
         return false;
     }
     auto px=[dpi=GetDpiForWindow(parent)](int n){return MulDiv(n,dpi,96);};
-    const int side=px(size);
+    const int side=px(width), rows=px(height);
     RECT bounds{};
     if (!h || !GetClientRect(h,&bounds) || bounds.right!=side || GetWindowLongPtrW(h,GWLP_USERDATA)!=LONG_PTR(dark)) {
         ComPtr<IWICImagingFactory> factory;
@@ -638,24 +635,34 @@ static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int siz
         ComPtr<IWICBitmapFrameDecode> frame;
         ComPtr<IWICBitmapScaler> scaler;
         ComPtr<IWICBitmapSource> pixels;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))) ||
-            FAILED(factory->CreateDecoderFromFilename(badgePath(app).c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder)) ||
-            FAILED(decoder->GetFrame(0,&frame)) || FAILED(factory->CreateBitmapScaler(&scaler)) ||
+        ComPtr<IWICStream> stream;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory)))) return false;
+        // NinaUI draw_image accepts paths only. Decode embedded PNGs without writing a temporary file.
+        if (resource) {
+            auto module=GetModuleHandleW(nullptr);
+            auto info=FindResourceW(module,MAKEINTRESOURCEW(resource),RT_RCDATA);
+            auto bytes=info ? static_cast<BYTE*>(LockResource(LoadResource(module,info))) : nullptr;
+            if (!bytes || FAILED(factory->CreateStream(&stream)) ||
+                FAILED(stream->InitializeFromMemory(bytes,SizeofResource(module,info))) ||
+                FAILED(factory->CreateDecoderFromStream(stream.Get(),nullptr,WICDecodeMetadataCacheOnLoad,&decoder))) return false;
+        } else if (FAILED(factory->CreateDecoderFromFilename(badgePath().c_str(),nullptr,GENERIC_READ,WICDecodeMetadataCacheOnLoad,&decoder))) return false;
+        if (FAILED(decoder->GetFrame(0,&frame)) || FAILED(factory->CreateBitmapScaler(&scaler)) ||
             FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppPBGRA,frame.Get(),&pixels)) ||
-            FAILED(scaler->Initialize(pixels.Get(),side,side,WICBitmapInterpolationModeFant))) return false;
+            FAILED(scaler->Initialize(pixels.Get(),side,rows,WICBitmapInterpolationModeFant))) return false;
         BITMAPINFO bi{};
-        bi.bmiHeader={sizeof(BITMAPINFOHEADER),side,-side,1,32,BI_RGB};
+        bi.bmiHeader={sizeof(BITMAPINFOHEADER),side,-rows,1,32,BI_RGB};
         void* data=nullptr;
         HBITMAP image=CreateDIBSection(nullptr,&bi,DIB_RGB_COLORS,&data,nullptr,0);
         if (!image) return false;
-        if (FAILED(scaler->CopyPixels(nullptr,side*4,side*side*4,static_cast<BYTE*>(data)))) {
+        if (FAILED(scaler->CopyPixels(nullptr,side*4,side*rows*4,static_cast<BYTE*>(data)))) {
             DeleteObject(image);
             return false;
         }
         // SS_BITMAP needs opaque pixels. Remove the JPEG's white matte and
         // composite premultiplied edges onto the same surface as the card.
         auto p=static_cast<BYTE*>(data);
-        for (int j=0;j<side;++j) for (int i=0;i<side;++i,p+=4) {
+        for (int j=0;j<rows;++j) for (int i=0;i<side;++i,p+=4) {
+            if (chart) {p[3]=0; continue;}
             if (app && i>=side*96/100 && j>=side/5 && j<side*42/100)
                 std::fill_n(p,4,0);
             int white=app ? 0 : std::min({p[0],p[1],p[2]});
@@ -672,7 +679,7 @@ static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int siz
             p[3]=0;
         }
         if (!h) {
-            h=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_BITMAP|SS_NOTIFY,0,0,side,side,parent,
+            h=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_BITMAP|(chart ? 0 : SS_NOTIFY),0,0,side,rows,parent,
                               reinterpret_cast<HMENU>(INT_PTR(id)),GetModuleHandleW(nullptr),nullptr);
             if (!h) {DeleteObject(image); return false;}
             SetWindowSubclass(h,badgeProc,id,DWORD_PTR(action));
@@ -681,14 +688,18 @@ static bool aboutImage(ui::Window& win,bool visible,bool app,int x,int y,int siz
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h,STM_SETIMAGE,IMAGE_BITMAP,LPARAM(image))));
         if (SendMessageW(h,STM_GETIMAGE,IMAGE_BITMAP,0)!=LRESULT(image)) DeleteObject(image);
     }
-    SetWindowPos(h,nullptr,px(x),px(y),side,side,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    SetWindowPos(h,nullptr,px(x),px(y),side,rows,SWP_NOACTIVATE|SWP_SHOWWINDOW);
     return true;
 }
 void showAppIcon(ui::Window& win,bool visible,int x,int y,int size,bool dark) {
-    aboutImage(win,visible,true,x,y,size,dark);
+    aboutImage(win,visible,IDR_AVATAR,x,y,size,size,dark);
+}
+bool showComparison(ui::Window& win,int x,int y,int width,int height) {
+    return aboutImage(win,true,IDR_COMPARISON,x,y,width,height,false);
 }
 bool showBadge(ui::Window& win,bool visible,int layout,int offset,bool dark,std::function<void()>& action) {
-    return aboutImage(win,visible,false,layout ? 134 : 667,(layout ? 114 : 80)-offset,layout ? 104 : 152,dark,&action);
+    int size=layout ? 104 : 152;
+    return aboutImage(win,visible,0,layout ? 134 : 667,(layout ? 114 : 80)-offset,size,size,dark,&action);
 }
 // DWM excludes the invisible resize border, matching WGC's physical pixel origin.
 std::optional<CropRect> detectClient(HWND hwnd, int w, int h) {
@@ -716,6 +727,58 @@ bool pointerPosition(ui::Window& win, ui::Point& position) {
     return (GetAsyncKeyState(primary) & 0x8000) != 0;
 }
 
+
+// NinaUI doesn't expose child-window hit testing across processes. Invert the
+// centered viewport before delivering client coordinates to the source control.
+static LRESULT CALLBACK outputPointer(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+    auto& s=*reinterpret_cast<Surface*>(data);
+    if (msg==WM_CAPTURECHANGED || msg==WM_CANCELMODE || msg==WM_DESTROY || (msg==WM_SHOWWINDOW && !wp)) {
+        if (auto drag=std::exchange(s.drag,nullptr)) PostMessageW(drag,WM_CANCELMODE,0,0);
+        if (GetCapture()==h) ReleaseCapture();
+    }
+    if (msg<WM_MOUSEFIRST || msg>WM_MOUSELAST) return DefSubclassProc(h,msg,wp,lp);
+    if (!IsWindow(s.source) || (s.full && GetForegroundWindow()!=s.source)) return 0;
+    bool wheel=msg==WM_MOUSEWHEEL || msg==WM_MOUSEHWHEEL;
+    POINT p{short(LOWORD(lp)),short(HIWORD(lp))};
+    if (wheel) ScreenToClient(h,&p);
+    RECT out{},frame{};
+    if (!GetClientRect(h,&out) || !out.right || !out.bottom) return 0;
+    auto [x,y,w,height]=s.crop;
+    float k=fitScale(float(out.right),float(out.bottom),float(w),float(height),s.ratio);
+    int u=int(std::floor((p.x+.5-out.right*.5)/k+w*.5));
+    int v=int(std::floor((p.y+.5-out.bottom*.5)/k+height*.5));
+    if (!s.drag && (u<0 || u>=w || v<0 || v>=height)) return 0;
+    p={x+std::clamp(u,0,w-1),y+std::clamp(v,0,height-1)};
+    if (s.windowFrame) {
+        if (FAILED(DwmGetWindowAttribute(s.source,DWMWA_EXTENDED_FRAME_BOUNDS,&frame,sizeof frame)) &&
+            !GetWindowRect(s.source,&frame)) return 0;
+        p.x+=frame.left;
+        p.y+=frame.top;
+    } else if (!ClientToScreen(s.source,&p)) return 0;
+    HWND target=s.drag ? s.drag : s.source;
+    if (target!=s.source && !IsChild(s.source,target)) return 0;
+    if (!wheel) {
+        if (!ScreenToClient(target,&p)) return 0;
+        while (!s.drag) {
+            HWND child=ChildWindowFromPointEx(target,p,CWP_SKIPDISABLED|CWP_SKIPINVISIBLE|CWP_SKIPTRANSPARENT);
+            if (!child || child==target) break;
+            MapWindowPoints(target,child,&p,1);
+            target=child;
+        }
+    }
+    if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK || msg==WM_RBUTTONDOWN || msg==WM_MBUTTONDOWN) {
+        s.drag=target;
+        SetCapture(h);
+    }
+    PostMessageW(target,msg,wp,MAKELPARAM(p.x,p.y));
+    if ((msg==WM_LBUTTONUP || msg==WM_RBUTTONUP || msg==WM_MBUTTONUP) &&
+        !(wp & (MK_LBUTTON|MK_RBUTTON|MK_MBUTTON))) {
+        s.drag=nullptr;
+        if (GetCapture()==h) ReleaseCapture();
+    }
+    return 0;
+}
+
 // DXGI requires an HWND, physical monitor bounds, click-through styles and
 // capture exclusion. NinaUI owns the window and handles every window event.
 void configureOutput(ui::Window& win, Surface& s) {
@@ -725,6 +788,8 @@ void configureOutput(ui::Window& win, Surface& s) {
     int offset = s.full ? 0 : 48;
     DWORD style = s.full ? WS_POPUP : WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     DWORD ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if (fixOutputPointer && !s.full && s.source && !SetWindowSubclass(hwnd,outputPointer,1,DWORD_PTR(&s)))
+        throw std::runtime_error("engine.surface");
     if (s.full) ex |= WS_EX_LAYERED | WS_EX_TRANSPARENT;
     SetWindowLongPtrW(hwnd, GWL_STYLE, style);
     SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);

@@ -343,9 +343,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fullLicense.reset();
         licenses.reset();
         shade.emplace(ui::WindowOptions{"",size,false});
-        auto path=flux ? comparisonPath() : std::string{};
-        int chartW=path.empty() ? 0 : std::min(880,(size.height-250)*2200/1140);
-        int chartH=chartW*1140/2200;
+        int chartW=flux ? std::clamp((size.height-250)*22/10,0,880) : 0;
+        int chartH=chartW*10/22;
         ui::Size bounds=flux ? ui::Size{928,236+chartH} : ui::Size{604,514};
         licenses.emplace(ui::WindowOptions{flux ? "FluxScale" : tr("license"),bounds,false,win.backend()});
         shade->on_paint([&](ui::Canvas& c) { c.fill_rect({{0,0},size},ui::colors::black); });
@@ -368,7 +367,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             licenses->on_mouse_down([&](ui::Point p) {
                 if (p.x>=24 && p.x<=310 && p.y>=48 && p.y<=72) openFluxLink(*licenses);
             });
-            licenses->on_paint([&,bounds,path,chartW,chartH](ui::Canvas& c) {
+            bool chart=chartH && showComparison(*licenses,(bounds.width-chartW)/2,154,chartW,chartH);
+            licenses->on_paint([&,bounds,chart](ui::Canvas& c) {
                 c.fill_rect({{0,0},bounds},surface);
                 c.font({face,19,true}).draw_text({{24,12},{880,34}},
                     "FluxScale    ·    kldhsh123    ·    GPL3（"+tr("fluxTerms")+"）",ink);
@@ -379,10 +379,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     c.draw_line({24,y+11},{i ? 743 : 612,y+11},muted);
                 }
                 c.font({face,15,true}).draw_text({{24,123},{880,26}},tr("fluxTerms"),ink);
-                if (!path.empty()) {
-                    try { c.draw_image({{(bounds.width-chartW)/2,154},{chartW,chartH}},path); }
-                    catch (const ui::UIError&) { c.draw_text({{24,154},{880,30}},tr("reportError"),muted); }
-                }
+                if (!chart) c.draw_text({{24,154},{880,30}},tr("reportError"),muted);
                 c.draw_line({0,bounds.height-72},{bounds.width,bounds.height-72},border);
             });
         } else licenses->on_paint([&](ui::Canvas& c) {

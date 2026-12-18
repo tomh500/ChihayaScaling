@@ -36,7 +36,7 @@ struct RegionEdit;
 void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
 void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
 bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark,std::function<void()>&);
-std::string comparisonPath();
+bool showComparison(ui::Window&,int x,int y,int width,int height);
 void openFluxLink(ui::Window&);
 bool firstInstance();
 struct Tray {

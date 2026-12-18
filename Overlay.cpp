@@ -5,6 +5,8 @@
 #include "Strings.h"
 #include <dwmapi.h>
 #include <format>
+#include <magnification.h>
+#pragma comment(lib,"Magnification.lib")
 
 namespace chihaya {
 namespace {
@@ -151,8 +153,15 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
         r.bottom = r.top + o.crop.h;
         return PtInRect(&r, ci.ptScreenPos);
     };
-    if (c.independent && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor && overTarget() &&
-        (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || GetWindowRect(hwnd, &r)) &&
+    auto origin = [&] {
+        if (!c.dxgi) return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) || !!GetWindowRect(hwnd, &r);
+        POINT p{};
+        if (!ClientToScreen(hwnd,&p)) return false;
+        r.left=p.x;
+        r.top=p.y;
+        return true;
+    };
+    if (c.independent && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor && overTarget() && origin() &&
         overCrop()) {
         if (ci.hCursor != o.lastCursor) cursorImage(d, o, ci.hCursor);
         float k = fitScale(float(w), float(h), float(sw), float(sh), c.ratio), scale = c.cursorScale;
@@ -170,15 +179,30 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
 }
 
 void ClipGuard::apply(HWND hwnd) {
-    if (active || !GetClipCursor(&old)) return;
+    if (active || hidden || !GetClipCursor(&old)) return;
     RECT r{};
     if (!GetClientRect(hwnd, &r)) return;
     POINT p{};
     if (!ClientToScreen(hwnd, &p)) return;
     OffsetRect(&r, p.x, p.y);
-    if (IntersectRect(&applied, &old, &r) && !EqualRect(&old, &applied)) active = ClipCursor(&applied);
+    if (!IntersectRect(&applied, &old, &r)) return;
+    if (!EqualRect(&old, &applied)) {
+        active = ClipCursor(&applied);
+        if (!active) return;
+    }
+    // Keep native hit testing and hover in the source. Only the enlarged
+    // pointer should be visible while the fullscreen surface is active.
+    if (fixOutputPointer && MagInitialize()) {
+        hidden=!!MagShowSystemCursor(FALSE);
+        if (!hidden) MagUninitialize();
+    }
 }
 void ClipGuard::restore() {
+    if (hidden) {
+        MagShowSystemCursor(TRUE);
+        MagUninitialize();
+        hidden=false;
+    }
     RECT current{};
     if (active && GetClipCursor(&current) && EqualRect(&current, &applied)) ClipCursor(&old);
     active = false;
