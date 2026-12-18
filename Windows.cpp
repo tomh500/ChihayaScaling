@@ -40,6 +40,25 @@ void setIcon(ui::Window& win) {
     SendMessageW(handle(win), WM_SETICON, ICON_SMALL,
                  LPARAM(LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_SMALL))));
 }
+// NinaUI Canvas accepts image paths, while the VS application icon lives in the executable.
+void showAppIcon(ui::Window& win, bool visible, int x, int y, int size) {
+    constexpr int iconId = 0x5c11;
+    auto parent = handle(win);
+    HWND control = GetDlgItem(parent, iconId);
+    if (!visible) {
+        if (control) ShowWindow(control, SW_HIDE);
+        return;
+    }
+    auto px = [dpi = GetDpiForWindow(parent)](int n) { return MulDiv(n, dpi, 96); };
+    auto module = GetModuleHandleW(nullptr);
+    if (!control)
+        control = CreateWindowExW(0, L"STATIC", nullptr, WS_CHILD | SS_ICON | SS_REALSIZECONTROL, 0, 0, 0, 0,
+                                  parent, reinterpret_cast<HMENU>(INT_PTR(iconId)), module, nullptr);
+    if (!control) return;
+    auto icon = LoadImageW(module, MAKEINTRESOURCEW(IDI_CHIHAYASCALING), IMAGE_ICON, px(size), px(size), LR_SHARED);
+    SendMessageW(control, STM_SETICON, reinterpret_cast<WPARAM>(icon), 0);
+    SetWindowPos(control, nullptr, px(x), px(y), px(size), px(size), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
 bool pointerPosition(ui::Window& win, ui::Point& position) {
     HWND hwnd = handle(win);
     POINT pt{};

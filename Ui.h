@@ -15,6 +15,7 @@ void syncPreview(Preview&, Host&);
 void configureOutput(ui::Window&, Surface&);
 void showOutput(ui::Window&);
 void setIcon(ui::Window&);
+void showAppIcon(ui::Window&, bool visible, int x, int y, int size);
 struct Hotkeys {
     unsigned pending = 0, registered = 0;
 };

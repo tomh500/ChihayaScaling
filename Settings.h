@@ -12,6 +12,7 @@ Json settings(const Json& profile = Json::object());
 Json preset(Json profile, int index);
 Json request(const Json& profile);
 Json readDocument(const fs::path& path, size_t limit);
+void saveDocument(const fs::path& path, const Json& document);
 std::string profileYaml(const Json& profile);
 Json readProfile(const fs::path& path);
 Json loadProfile(const fs::path& path);

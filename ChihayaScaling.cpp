@@ -27,6 +27,23 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     History history;
     Json cfg = settings(), targets;
     fs::path dir = probePid ? fs::current_path() / L"Profiles" : profilesDir();
+    const auto preferences = dir.parent_path() / L"settings.yml";
+    constexpr const char* locales[] = {"system", "en-US", "zh-CN"};
+    int locale = 0;
+    Json appSettings = Json::object();
+    if (!dir.empty() && !smoke) {
+        try {
+            if (fs::exists(preferences)) {
+                auto data = readDocument(preferences, 262144);
+                if (data.is_object()) appSettings = std::move(data);
+                for (int i = 1; i < 3; ++i)
+                    if (appSettings.value("Language", "") == locales[i]) locale = i;
+            }
+        } catch (const std::exception&) {
+            // Keep the system language if the settings file cannot be decoded.
+        }
+    }
+    if (locale) chinese = locale == 2;
     std::vector<fs::path> files;
     std::string info;
     bool running = false, picking = false;
@@ -58,7 +75,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         beginRegion(editHud, p);
         if (editHud.dragging) win.redraw();
     });
-    constexpr ui::Color background{244, 246, 249}, ink{26, 35, 47}, muted{79, 93, 110}, accent{0, 103, 177};
+    constexpr ui::Color background{249, 250, 252}, sidebar{237, 243, 249}, ink{26, 35, 47}, muted{79, 93, 110},
+        accent{0, 103, 177};
     auto style = [](ui::Button& b, bool primary = false, ui::Color surface = ui::colors::white) {
         ui::modern::Theme theme;
         theme.surface = surface;
@@ -71,19 +89,23 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button manage(win, tr("manage"));
     ui::Button reset(win, tr("reset")), importFile(win, tr("import"));
     ui::Button pause(win, tr("pause")), start(win, tr("start"));
-    refresh.position(836, 16).size(104, 34);
-    add.position(32, 122).size(162, 35);
-    importFile.position(32, 406).size(77, 34);
-    manage.position(117, 406).size(77, 34);
-    style(manage);
-    save.position(32, 450).size(162, 34);
-    reset.position(32, 494).size(162, 34);
-    pause.position(704, 563).size(108, 40);
-    start.position(824, 563).size(116, 40);
-    for (auto b : {&add, &save, &reset, &importFile}) style(*b);
-    style(refresh, false, background);
-    style(pause, false, background);
-    style(start, true, background);
+    ui::Button preferencesPage(win, tr("settings"));
+    ui::ComboBox language(win, choices({"system", "English", "简体中文"}));
+    language.position(244, 231).size(308, 34).value(locale);
+    preferencesPage.position(16, 563).size(170, 40);
+    refresh.position(628, 14).size(82, 34);
+    add.position(16, 366).size(170, 35);
+    importFile.position(16, 412).size(81, 34);
+    manage.position(105, 412).size(81, 34);
+    save.position(16, 456).size(170, 34);
+    reset.position(16, 500).size(170, 34);
+    pause.position(728, 14).size(94, 34);
+    start.position(832, 14).size(108, 34);
+    style(add, true, sidebar);
+    for (auto b : {&save, &reset, &importFile}) style(*b, false, sidebar);
+    style(refresh, false, sidebar);
+    style(pause, false, sidebar);
+    style(start, true, sidebar);
 
     ui::Button buttons[] = {{win, tr("Competitive")}, {win, tr("Balanced")}, {win, tr("Casual")}, {win, tr("Video")}};
     for (int i = 0; i < 4; ++i) buttons[i].position(222 + 182 * i, 105).size(172, 44);
@@ -92,31 +114,31 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox mode(win, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
     ui::ComboBox motion(
         win, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800", "motionNative"}));
-    fg.position(240, 206).size(302, 26);
-    model.position(240, 242).size(318, 32);
-    mode.position(240, 280).size(318, 32);
-    motion.position(240, 318).size(318, 32);
-    fast.position(240, 354).size(318, 26);
+    fg.position(467, 175).size(91, 26);
+    model.position(330, 214).size(228, 32);
+    mode.position(330, 255).size(228, 32);
+    motion.position(330, 296).size(228, 32);
+    fast.position(240, 345).size(318, 26);
 
     ui::ComboBox quality(win, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
     ui::ComboBox filter(win, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
     ui::Slider strength(win);
-    sr.position(604, 206).size(316, 26);
-    quality.position(604, 242).size(318, 32);
-    filter.position(604, 280).size(318, 32);
-    strength.position(604, 344).size(318, 34);
+    sr.position(838, 175).size(84, 26);
+    quality.position(682, 214).size(240, 32);
+    filter.position(682, 255).size(240, 32);
+    strength.position(604, 336).size(318, 34);
 
     ui::ComboBox api(win, choices({"wgc", "desktop"})), full(win, choices({"preview", "fullscreen"}));
     ui::ComboBox ratio(win, choices({"fit", "one", "half", "two", "integer"})),
         sync(win, choices({"vsync", "nosync", "vrr"}));
     ui::ComboBox cursor(win, choices({"off", "cursor", "independent"}));
     ui::CheckBox fps(win, tr("showFps"));
-    api.position(240, 461).size(158, 32);
-    full.position(408, 461).size(164, 32);
-    ratio.position(582, 461).size(140, 32);
-    sync.position(732, 461).size(190, 32);
-    cursor.position(240, 502).size(306, 28);
-    fps.position(582, 502).size(340, 28);
+    api.position(240, 458).size(148, 32);
+    full.position(396, 458).size(162, 32);
+    ratio.position(604, 458).size(140, 32);
+    sync.position(752, 458).size(170, 32);
+    cursor.position(240, 501).size(318, 30);
+    fps.position(604, 501).size(318, 30);
 
     ui::Button game(win, tr("allSettings")), more(win, tr("inputPage")), stats(win, tr("monitor"));
     ui::Button gpuPage(win, tr("gpuCursor"));
@@ -219,7 +241,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::CheckBox smart(win, tr("smart")), scene(win, tr("sceneGuard")), autoStart(win, tr("autoStart"));
     scene.position(604, 337).size(316, 28);
     smart.position(604, 369).size(316, 28);
-    autoStart.position(32, 163).size(162, 30);
+    autoStart.position(16, 325).size(170, 30);
     ui::Widget* graphics[] = {&gpu,      &captureGpu,   &transfer, &limit, &passes,
                               &fallback, &pointerScale, &fontSize, &scene, &renderer};
     ui::ComboBox series(win, choices({"rowFps", "timeChart", "loadChart"}));
@@ -287,6 +309,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     auto page = [&](int show) {
         section = show;
+        language.visible(show == 6);
+        showAppIcon(win, show == 6, 606, 222, 64);
+        style(preferencesPage, show == 6, sidebar);
+        for (auto& presetButton : buttons) presetButton.visible(show == 0);
         smart.visible(show == 2);
         editHud.dragging = false;
         editHud.active = show == 4 && !running;
@@ -297,7 +323,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         blend.visible(show == 4);
         resetDelete();
         for (auto item : management) item->visible(show == 5);
-        style(manage, show == 5);
+        style(manage, show == 5, sidebar);
         for (auto item : basic) item->visible(show == 0);
         for (auto item : extra) item->visible(show == 1);
         for (auto item : graphics) item->visible(show == 2);
@@ -314,6 +340,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     gpuPage.on_click([&] { page(2); });
     stats.on_click([&] { page(3); });
     manage.on_click([&] { page(section == 5 ? 0 : 5); });
+    preferencesPage.on_click([&] { page(section == 6 ? 0 : 6); });
     page(0);
     auto updateQuality = [&] {
         int f = filter.value(), v = strength.value();
@@ -393,7 +420,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto warning = bindKeys(win, hotkeys, cfg);
         if (!warning.empty() && info != warning) {
             info = warning;
-            win.redraw({{42, 562}, {650, 26}});
+            win.redraw({{242, 562}, {698, 26}});
         }
     };
     auto snapshot = [&](bool normalize) {
@@ -531,8 +558,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto showInfo = [&](std::string message) {
         if (message == info) return;
         info = std::move(message);
-        win.redraw({{18, 560}, {678, 30}});
+        win.redraw({{216, 558}, {730, 30}});
     };
+    language.on_change([&] {
+        const int index = language.value();
+        if (index < 0 || index >= 3 || index == locale) return;
+        try {
+            if (dir.empty() || smoke) throw std::runtime_error("saveFailed");
+            appSettings["Language"] = locales[index];
+            saveDocument(preferences, appSettings);
+            locale = index;
+            showInfo(tr("restart"));
+        } catch (const std::exception&) {
+            language.value(locale);
+            showInfo(tr("saveFailed"));
+        }
+    });
     auto listTargets = [&] {
         auto list = windows();
         if (probePid)
@@ -554,7 +595,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         // NinaUI 1.0 creates list items in WidgetOptions.
         target.emplace(win, items);
-        target->position(222, 18).size(602, 34).value(current).on_change(update);
+        target->position(222, 14).size(396, 34).value(current).on_change(update);
         auto message = tr("ready");
         message.replace(message.find("{0}"), 3, std::to_string(targets.size()));
         showInfo(message);
@@ -641,7 +682,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         resetDelete();
         profileName.text(index ? items.items[index] : "");
         profiles.emplace(win, items);
-        profiles->position(32, 202).size(162, 194).value(index).on_change(load);
+        profiles->position(16, 70).size(170, 244).value(index).on_change(load);
     };
     refresh.on_click(reload);
     auto bindTarget = [&] {
@@ -825,7 +866,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         update();
-        win.redraw({{604, 318}, {305, 26}});
+        win.redraw({{604, 300}, {305, 26}});
     });
     for (auto box : {&full, &filter, &mode, &cursor, &captureGpu}) box->on_change(update);
     renderer.on_change([&] {
@@ -834,7 +875,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     api.on_change([&] {
         update();
-        win.redraw({{42, 590}, {652, 26}});
+        win.redraw({{242, 590}, {698, 26}});
     });
     auto motionChanged = [&] {
         update();
@@ -846,7 +887,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     follow.on_click(update);
     strength.on_change([&] {
         updateQuality();
-        win.redraw({{604, 318}, {305, 26}});
+        win.redraw({{604, 300}, {305, 26}});
     });
     fg.on_click(motionChanged);
     smart.on_click(motionChanged);
@@ -886,7 +927,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         std::string state = s["state"];
         if (state == "error" || state == "idle") {
             running = false;
-            win.redraw({{18, 566}, {16, 16}});
+            win.redraw({{218, 566}, {16, 16}});
             start.text(tr("start"));
             pause.text(tr("pause"));
             update();
@@ -930,7 +971,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 else
                     launch();
                 running = true;
-                win.redraw({{18, 566}, {16, 16}});
+                win.redraw({{218, 566}, {16, 16}});
                 start.text(tr("stop"));
                 update();
             }
@@ -957,14 +998,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             c.font({"Microsoft YaHei UI", size, bold}).draw_text({{x, y}, {width, 26}}, label, color);
         };
         auto panel = [&](int x, int y, int w, int h) {
-            c.fill_rounded_rect({{x, y}, {w, h}}, 9, ui::colors::white);
-            c.draw_rounded_rect({{x, y}, {w, h}}, 9, {222, 227, 234});
+            c.fill_rounded_rect({{x, y}, {w, h}}, 8, ui::colors::white);
+            c.draw_rounded_rect({{x, y}, {w, h}}, 8, {226, 230, 236});
         };
         c.fill_rect({{0, 0}, {960, 620}}, background);
-        text(22, 21, 190, tr("sourceWindow"), 17, true);
-        panel(18, 70, 190, 474);
-        text(32, 85, 168, tr("profiles"), 18, true);
-        text(222, 72, 340, tr("quick"), 18, true);
+        c.fill_rect({{0, 0}, {202, 620}}, sidebar);
+        c.fill_rect({{202, 0}, {758, 56}}, sidebar);
+        c.draw_line({0, 547}, {202, 547}, {217, 226, 235});
+        text(17, 17, 180, tr("profiles"), 18, true);
+        auto title = profiles && profiles->value() > 0 ? profiles->text() : tr("default");
+        text(222, 69, 138, title, 17, true);
+        constexpr const char* headings[] = {"quick", "inputPage", "gpuCursor", "monitor", "hud", "manage", "settings"};
+        if (section != 0) text(222, 115, 718, tr(headings[section]), 21, true);
         if (section == 4)
             panel(222, 162, 718, 382);
         else if (section == 3)
@@ -973,8 +1018,25 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(222, 162, 354, 246);
             panel(586, 162, 354, 246);
         }
-        if (section != 4) panel(222, 418, 718, 126);
-        if (section == 4) {
+        if (section == 0) {
+            panel(222, 418, 354, 126);
+            panel(586, 418, 354, 126);
+        } else if (section != 4 && section != 6)
+            panel(222, 418, 718, 126);
+        if (section == 6) {
+            text(244, 178, 306, tr("appearance"), 18, true);
+            text(244, 207, 306, tr("language"));
+            text(244, 281, 306, tr("restart"), 13, false, muted);
+            text(606, 178, 310, tr("about"), 18, true);
+            text(688, 226, 229, "ChihayaScaling", 19, true);
+            text(688, 257, 229, "C++20  /  x64", 14, false, muted);
+            text(606, 302, 140, tr("referenceVersion"), 14, false, muted);
+            text(751, 302, 170, "FluxScale 0.2.3");
+            text(606, 336, 140, tr("engineInfo"), 14, false, muted);
+            text(751, 336, 170, "FlyHigh 175d15f");
+            text(606, 370, 140, tr("uiInfo"), 14, false, muted);
+            text(751, 370, 170, "NinaUI");
+        } else if (section == 4) {
             text(240, 177, 600, tr("regionTitle") + "    " + std::to_string(editHud.areas.size()) + " / 16", 16, true);
             drawRegions(c, win, editHud);
             text(240, 502, 680, tr("regionHint"), 14, false, muted);
@@ -1037,18 +1099,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else {
             text(240, 175, 316, tr("generation"), 18, true);
             text(604, 175, 318, tr("scaling"), 18, true);
-            text(240, 382, 320, smart.checked() ? tr("smart") : tr("motionSize") + "  ·  " + motion.text(), 13, false,
+            text(240, 218, 88, tr("modelLabel"));
+            text(240, 259, 88, tr("modeLabel"));
+            text(240, 300, 88, tr("motionLabel"));
+            text(604, 218, 76, tr("qualityLabel"));
+            text(604, 259, 76, tr("filterLabel"));
+            text(240, 382, 320, smart.checked() ? tr("smart") : renderer.text(), 13, false,
                  fg.checked() ? accent : muted);
-            text(604, 318, 305, tr("strength") + "    " + std::to_string(strength.value()), 14, false, ink);
+            text(604, 300, 305, tr("strength") + "    " + std::to_string(strength.value()), 14, false, ink);
             text(604, 382, 320, tr(sr.checked() ? "srHelp" : "srOff"), 13, false, muted);
-            text(240, 431, 160, tr("api"), 14, true);
-            text(408, 431, 164, tr("outputMode"), 14, true);
-            text(582, 431, 142, tr("ratio"), 14, true);
-            text(732, 431, 188, tr("sync"), 14, true);
+            text(240, 427, 316, tr("captureLabel"), 17, true);
+            text(604, 427, 318, tr("renderLabel"), 17, true);
         }
-        c.fill_circle({26, 574}, 5, running ? ui::Color{12, 148, 98} : accent);
-        text(42, 562, 650, info, 15, true);
-        text(42, 590, 652, tr(api.value() == 1 ? "desktopHelp" : "hint"), 13, false, muted);
+        c.fill_circle({226, 574}, 5, running ? ui::Color{12, 148, 98} : accent);
+        text(242, 562, 698, info, 15, true);
+        text(242, 590, 698, tr(api.value() == 1 ? "desktopHelp" : "hint"), 13, false, muted);
     });
     apply(settings());
     reload();
