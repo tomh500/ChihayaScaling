@@ -52,7 +52,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ULONGLONG deadline = 0;
 
     RegionEdit editHud;
-    ui::Window win({"ChihayaScaling", {960, 620}, false});
+    ui::Window win({PRODUCT_NAME, {960, 620}, false});
     try {
         if (ui::supports(ui::GraphicsBackend::GDIPlus)) win.backend(ui::GraphicsBackend::GDIPlus);
     } catch (const ui::UIError&) { /* Outline only on GDI. */
@@ -1028,10 +1028,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(244, 207, 306, tr("language"));
             text(244, 281, 306, tr("restart"), 13, false, muted);
             text(606, 178, 310, tr("about"), 18, true);
-            text(688, 226, 229, "ChihayaScaling", 19, true);
+            text(688, 226, 229, PRODUCT_NAME, 19, true);
             text(688, 257, 229, "C++20  /  x64", 14, false, muted);
             text(606, 302, 140, tr("referenceVersion"), 14, false, muted);
-            text(751, 302, 170, "FluxScale 0.2.3");
+            text(751, 302, 170, "FluxScale 0.2.4");
             text(606, 336, 140, tr("engineInfo"), 14, false, muted);
             text(751, 336, 170, "FlyHigh 175d15f");
             text(606, 370, 140, tr("uiInfo"), 14, false, muted);

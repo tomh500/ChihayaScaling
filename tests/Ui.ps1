@@ -25,10 +25,10 @@ public static class ChihayaControls {
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32")] static extern bool PostMessageW(IntPtr h,int m,int w,int l);
-    public static void CloseMain(uint pid) {
+    public static void CloseMain(uint pid,string title) {
         // The preview can precede the control window in Z order.
         IntPtr h=IntPtr.Zero;
-        while ((h=FindWindowEx(IntPtr.Zero,h,null,"ChihayaScaling"))!=IntPtr.Zero) {
+        while ((h=FindWindowEx(IntPtr.Zero,h,null,title))!=IntPtr.Zero) {
             GetWindowThreadProcessId(h,out uint owner);
             if(owner==pid) { PostMessageW(h,16,0,0); return; }
         }
@@ -124,7 +124,7 @@ function Wait-UiEvent([scriptblock]$Accept,[string]$Name) {
 }
 function Start-TestUi {
     $p=[Diagnostics.Process]::new()
-    $p.StartInfo.FileName=(Resolve-Path "$PSScriptRoot/../x64/$Configuration/ChihayaScaling.exe").Path
+    $p.StartInfo.FileName=& "$PSScriptRoot/Product.ps1" $Configuration
     $p.StartInfo.Arguments="--ui-probe"
     $p.StartInfo.WorkingDirectory=$root.FullName
     $p.StartInfo.UseShellExecute=$false
@@ -140,7 +140,7 @@ function Stop-TestUi {
     if (!$process.HasExited) {
         # Keep the status pipe drained until the UI thread processes WM_CLOSE.
         $drain=$process.StandardOutput.ReadToEndAsync()
-        [ChihayaControls]::CloseMain($process.Id)
+        [ChihayaControls]::CloseMain($process.Id,[IO.Path]::GetFileNameWithoutExtension($process.StartInfo.FileName))
         if (!$process.WaitForExit(4000)) {
             $process.Refresh()
             $evidence.closeError="UI did not close ($($process.MainWindowTitle))"

@@ -2,7 +2,7 @@ param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12")
 $ErrorActionPreference="Stop"
-$exe=Join-Path $PSScriptRoot "../x64/$Configuration/ChihayaScaling.exe"
+$exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $sampler=$exe
 if($ReferenceEngine){
     if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne (Get-Content -Raw "$PSScriptRoot/Parity.json"|ConvertFrom-Json).referenceSha256) { throw "Unexpected reference binary" }

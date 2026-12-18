@@ -992,7 +992,7 @@ int samplePreview() {
     std::string mode;
     std::getline(std::cin, mode);
     auto exe = program(pid).filename();
-    if (exe != L"ChihayaScaling.exe" && exe != L"fluxscale-engine.exe") return 63;
+    if (exe != wide(PRODUCT_NAME ".exe") && exe != L"fluxscale-engine.exe") return 63;
     HWND win = nullptr;
     for (auto h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (alive(h, pid) && IsWindowVisible(h) && (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {

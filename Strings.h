@@ -156,7 +156,7 @@ inline constexpr Translation dictionary[] = {
     {"height800", "800p", "800p"},
     {"motionNative", "Input resolution", "输入原分辨率"},
     {"resuming", "Resuming…", "正在恢复画面…"},
-    {"previewTitle", "ChihayaScaling Preview", "ChihayaScaling 预览"},
+    {"previewTitle", PRODUCT_NAME " Preview", PRODUCT_NAME " 预览"},
     {"default", "Default", "默认"},
     {"add","+ Add current game","+ 添加当前游戏"},
     {"import","Import","导入"},

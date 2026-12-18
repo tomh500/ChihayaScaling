@@ -70,8 +70,22 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
+  <PropertyGroup>
+    <GitMetadata>$(MSBuildProjectDirectory)\.git</GitMetadata>
+    <GitMetadata Condition="Exists('$(GitMetadata)') and !Exists('$(GitMetadata)\HEAD') and !$([System.IO.Directory]::Exists('$(GitMetadata)'))">$([System.IO.File]::ReadAllText('$(GitMetadata)').Trim().Replace('gitdir: ', ''))</GitMetadata>
+    <GitHead Condition="Exists('$(GitMetadata)\HEAD')">$([System.IO.File]::ReadAllText('$(GitMetadata)\HEAD').Trim())</GitHead>
+    <ProductBranch Condition="'$(ProductBranch)'=='' and $(GitHead.StartsWith('ref: refs/heads/'))">$(GitHead.Substring(16))</ProductBranch>
+    <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
+    <TargetName>ChihayaScaling</TargetName>
+    <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
+    <TargetName Condition="'$(ProductBranch)'=='base'">ChihayaScaling-Lite</TargetName>
+  </PropertyGroup>
   <ItemDefinitionGroup>
+    <ResourceCompile>
+      <PreprocessorDefinitions>PRODUCT_NAME=\"$(TargetName)\";PRODUCT_FILE=\"$(TargetName).exe\";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
     <ClCompile>
+      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -208,6 +222,9 @@
     <Image Include="small.ico" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="RecordProduct" AfterTargets="Build">
+    <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>
