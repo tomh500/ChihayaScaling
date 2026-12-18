@@ -173,7 +173,24 @@
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
   </ItemDefinitionGroup>
+  <PropertyGroup Condition="'$(Platform)'=='x64' and Exists('$(VULKAN_SDK)\Include\vulkan\vulkan.h') and Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')">
+    <ChihayaVulkan>true</ChihayaVulkan>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(ChihayaVulkan)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(VULKAN_SDK)\Include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>CHI_VULKAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(VULKAN_SDK)\Lib\vulkan-1.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>vulkan-1.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="VulkanOutput.h" />
+    <ClCompile Include="VulkanOutput.cpp" Condition="'$(ChihayaVulkan)'=='true'">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClInclude Include="ChihayaScaling.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="pch.h" />

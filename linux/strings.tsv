@@ -1,0 +1,11 @@
+target	X11 / XWayland window	X11 / XWayland 窗口
+refresh	Refresh	刷新
+start	Start	开始
+stop	Stop	停止
+filter	Scaling filter	缩放算法
+linear	Bilinear	双线性
+nearest	Nearest neighbour	最近邻
+empty	No visible windows	没有可用窗口
+ready	Ready	就绪
+lost	Window closed or resized	窗口已关闭或尺寸已变化
+size	Output size	输出尺寸

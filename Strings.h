@@ -137,6 +137,8 @@ inline constexpr Translation dictionary[] = {
     {"engine.dx12", "DX12 initialization failed", "DX12 引擎初始化失败"},
     {"renderer", "Rendering engine", "渲染引擎"},
     {"dx12", "DX12 · Performance", "DX12 · 最新技术与性能优化"},
+    {"vulkan", "Vulkan", "Vulkan"},
+    {"rendererVkInfo", "D3D11 processing, Vulkan SDR output", "D3D11 处理，Vulkan SDR 输出"},
     {"dx11-enhanced", "DX11 Enhanced · Balanced", "DX11E · 性能与兼容平衡"},
     {"dx11", "DX11 · Stable", "DX11 · 稳定兼容"},
     {"engine.timeout", "Capture timed out", "捕获超时"},

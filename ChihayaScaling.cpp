@@ -244,8 +244,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox transfer(win, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(win, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(win, choices({"auto", "0", "1", "2", "3"}));
-    ui::ComboBox renderer(win, choices({"auto", "dx12", "dx11-enhanced", "dx11"}));
-    constexpr const char* engines[] = {"auto", "dx12", "dx11-enhanced", "dx11"};
+    std::vector<const char*> engines = {"auto", "dx12", "dx11-enhanced", "dx11"};
+#ifdef CHI_VULKAN
+    if (auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+        engines.push_back("vulkan");
+        FreeLibrary(loader);
+    }
+#endif
+    ui::WidgetOptions rendererOptions;
+    for (auto id : engines) rendererOptions.items.push_back(tr(id));
+    ui::ComboBox renderer(win, rendererOptions);
     ui::CheckBox fallback(win, tr("gpuFallback"));
     ui::TextBox pointerScale(win), fontSize(win);
     gpu.position(240, 216).size(316, 32);
@@ -561,7 +569,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (int i = 0; i < int(devices.size()); ++i)
             if (devices[i]["id"] == cfg["GpuId"]) gpu.value(i + 3);
         captureGpu.value(cfg["CaptureCard"]);
-        for (int i = 0; i < 4; ++i)
+        renderer.value(0);
+        for (int i = 0; i < int(engines.size()); ++i)
             if (cfg["Renderer"] == engines[i]) renderer.value(i);
         transfer.value(renderer.value() == 3 ? 1 : cfg["Transfer"].get<int>());
         limit.value(cfg["TransferLimit"]);
@@ -1204,8 +1213,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(604, 427, 318, tr("renderLabel"), 17, true);
             text(604, 478, 204, tr("renderer"), 13, true);
             constexpr const char* rendererInfo[] = {"rendererAutoInfo", "rendererDx12Info",
-                                                     "rendererDx11eInfo", "rendererDx11Info"};
-            text(604, 532, 330, tr(rendererInfo[std::clamp(renderer.value(), 0, 3)]), 12, false, muted);
+                                                     "rendererDx11eInfo", "rendererDx11Info", "rendererVkInfo"};
+            text(604, 532, 330, tr(rendererInfo[std::clamp(renderer.value(), 0, 4)]), 12, false, muted);
         }
         c.fill_circle({226, 574}, 5, running ? ui::Color{12, 148, 98} : accent);
         text(242, 562, 698, info, 15, true);

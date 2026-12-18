@@ -1,0 +1,242 @@
+#ifdef _WIN32
+#define VK_USE_PLATFORM_WIN32_KHR
+#define NOMINMAX
+#else
+#define VK_USE_PLATFORM_XLIB_KHR
+#endif
+#include "VulkanOutput.h"
+#include <vulkan/vulkan.h>
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace chihaya {
+static void checkVk(VkResult result) {
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+        throw std::runtime_error("Vulkan " + std::to_string(result));
+}
+struct VulkanOutput::State {
+    VkInstance instance{};
+    VkSurfaceKHR surface{};
+    VkDevice device{};
+    VkQueue queue{};
+    VkSwapchainKHR swap{};
+    VkExtent2D size{}, input{};
+    std::vector<VkImage> targets;
+    std::vector<VkSemaphore> ready;
+    VkSemaphore acquired{};
+    VkCommandPool pool{};
+    VkCommandBuffer cmd{};
+    VkFence fence{};
+    VkImage image{};
+    VkBuffer upload{};
+    VkDeviceMemory gpu{}, host{};
+    void* mapped{};
+    VkPhysicalDeviceMemoryProperties memory{};
+    std::string name;
+    ~State() {
+        if (device) {
+            vkDeviceWaitIdle(device);
+            if (mapped) vkUnmapMemory(device,host);
+            vkDestroyCommandPool(device,pool,nullptr);
+            vkDestroyFence(device,fence,nullptr);
+            vkDestroySemaphore(device,acquired,nullptr);
+            for (auto s : ready) vkDestroySemaphore(device,s,nullptr);
+            vkDestroyBuffer(device,upload,nullptr);
+            vkDestroyImage(device,image,nullptr);
+            vkFreeMemory(device,gpu,nullptr);
+            vkFreeMemory(device,host,nullptr);
+            vkDestroySwapchainKHR(device,swap,nullptr);
+            vkDestroyDevice(device,nullptr);
+        }
+        if (surface) vkDestroySurfaceKHR(instance,surface,nullptr);
+        if (instance) vkDestroyInstance(instance,nullptr);
+    }
+    void allocate(VkMemoryRequirements req,VkMemoryPropertyFlags flags,VkDeviceMemory& out) {
+        for (uint32_t i=0;i<memory.memoryTypeCount;++i) {
+            if ((req.memoryTypeBits & (1u<<i)) && (memory.memoryTypes[i].propertyFlags & flags)==flags) {
+                VkMemoryAllocateInfo a{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,nullptr,req.size,i};
+                checkVk(vkAllocateMemory(device,&a,nullptr,&out));
+                return;
+            }
+        }
+        throw std::runtime_error("Vulkan memory type unavailable");
+    }
+};
+
+VulkanOutput::~VulkanOutput() = default;
+const char* VulkanOutput::deviceName() const {return state->name.c_str();}
+VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigned height,bool vsync)
+    : state(std::make_unique<State>()) {
+    auto& s=*state;
+    s.input={width,height};
+#ifdef _WIN32
+    const char* platform=VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+#else
+    const char* platform=VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+#endif
+    const char* extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,platform};
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.enabledExtensionCount=2;
+    ci.ppEnabledExtensionNames=extensions;
+    checkVk(vkCreateInstance(&ci,nullptr,&s.instance));
+#ifdef _WIN32
+    VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+    surface.hinstance=GetModuleHandleW(nullptr);
+    surface.hwnd=reinterpret_cast<HWND>(window);
+    checkVk(vkCreateWin32SurfaceKHR(s.instance,&surface,nullptr,&s.surface));
+#else
+    VkXlibSurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
+    surface.dpy=static_cast<Display*>(display);
+    surface.window=window;
+    checkVk(vkCreateXlibSurfaceKHR(s.instance,&surface,nullptr,&s.surface));
+#endif
+    uint32_t n=0, family=0;
+    checkVk(vkEnumeratePhysicalDevices(s.instance,&n,nullptr));
+    std::vector<VkPhysicalDevice> devices(n);
+    checkVk(vkEnumeratePhysicalDevices(s.instance,&n,devices.data()));
+    VkPhysicalDevice physical{};
+    for (auto candidate:devices) {
+        vkGetPhysicalDeviceQueueFamilyProperties(candidate,&n,nullptr);
+        std::vector<VkQueueFamilyProperties> queues(n);
+        vkGetPhysicalDeviceQueueFamilyProperties(candidate,&n,queues.data());
+        for (uint32_t i=0;i<n;++i) {
+            VkBool32 supported{};
+            checkVk(vkGetPhysicalDeviceSurfaceSupportKHR(candidate,i,s.surface,&supported));
+            if (!supported || !(queues[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
+            VkPhysicalDeviceProperties props{};
+            vkGetPhysicalDeviceProperties(candidate,&props);
+            if (physical && props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) break;
+            physical=candidate;
+            family=i;
+            s.name=props.deviceName;
+            break;
+        }
+    }
+    if (!physical) throw std::runtime_error("No Vulkan presentation queue");
+    vkGetPhysicalDeviceMemoryProperties(physical,&s.memory);
+    float priority=1;
+    VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,nullptr,0,family,1,&priority};
+    const char* ext=VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dc.queueCreateInfoCount=dc.enabledExtensionCount=1;
+    dc.pQueueCreateInfos=&q;
+    dc.ppEnabledExtensionNames=&ext;
+    checkVk(vkCreateDevice(physical,&dc,nullptr,&s.device));
+    vkGetDeviceQueue(s.device,family,0,&s.queue);
+    VkSurfaceCapabilitiesKHR caps{};
+    checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,s.surface,&caps));
+    checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(physical,s.surface,&n,nullptr));
+    std::vector<VkSurfaceFormatKHR> formats(n);
+    checkVk(vkGetPhysicalDeviceSurfaceFormatsKHR(physical,s.surface,&n,formats.data()));
+    constexpr auto format=VK_FORMAT_B8G8R8A8_UNORM;
+    auto match=std::find_if(formats.begin(),formats.end(),[](auto f){return f.format==format;});
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(physical,format,&props);
+    constexpr auto blit=VK_FORMAT_FEATURE_BLIT_SRC_BIT|VK_FORMAT_FEATURE_BLIT_DST_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (match==formats.end() || !(caps.supportedUsageFlags&VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        (props.optimalTilingFeatures&blit)!=blit) throw std::runtime_error("Vulkan BGRA blit unavailable");
+    VkSwapchainCreateInfoKHR sc{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    sc.surface=s.surface;
+    sc.minImageCount=caps.minImageCount+1;
+    if (caps.maxImageCount) sc.minImageCount=std::min(sc.minImageCount,caps.maxImageCount);
+    sc.imageFormat=format;
+    sc.imageColorSpace=match->colorSpace;
+    sc.imageExtent=s.size=caps.currentExtent;
+    sc.imageArrayLayers=1;
+    sc.imageUsage=VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    sc.preTransform=caps.currentTransform;
+    sc.compositeAlpha=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sc.presentMode=VK_PRESENT_MODE_FIFO_KHR;
+    if (!vsync) {
+        checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(physical,s.surface,&n,nullptr));
+        std::vector<VkPresentModeKHR> modes(n);
+        checkVk(vkGetPhysicalDeviceSurfacePresentModesKHR(physical,s.surface,&n,modes.data()));
+        if (std::find(modes.begin(),modes.end(),VK_PRESENT_MODE_IMMEDIATE_KHR)!=modes.end())
+            sc.presentMode=VK_PRESENT_MODE_IMMEDIATE_KHR;
+    }
+    checkVk(vkCreateSwapchainKHR(s.device,&sc,nullptr,&s.swap));
+    checkVk(vkGetSwapchainImagesKHR(s.device,s.swap,&n,nullptr));
+    s.targets.resize(n);
+    checkVk(vkGetSwapchainImagesKHR(s.device,s.swap,&n,s.targets.data()));
+    VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    checkVk(vkCreateSemaphore(s.device,&sem,nullptr,&s.acquired));
+    s.ready.resize(n);
+    for (auto& r:s.ready) checkVk(vkCreateSemaphore(s.device,&sem,nullptr,&r));
+    VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,nullptr,VK_FENCE_CREATE_SIGNALED_BIT};
+    checkVk(vkCreateFence(s.device,&fc,nullptr,&s.fence));
+    VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,nullptr,VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,family};
+    checkVk(vkCreateCommandPool(s.device,&pc,nullptr,&s.pool));
+    VkCommandBufferAllocateInfo ac{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,nullptr,s.pool,VK_COMMAND_BUFFER_LEVEL_PRIMARY,1};
+    checkVk(vkAllocateCommandBuffers(s.device,&ac,&s.cmd));
+    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bc.size=VkDeviceSize(width)*height*4;
+    bc.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    checkVk(vkCreateBuffer(s.device,&bc,nullptr,&s.upload));
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(s.device,s.upload,&req);
+    s.allocate(req,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,s.host);
+    checkVk(vkBindBufferMemory(s.device,s.upload,s.host,0));
+    checkVk(vkMapMemory(s.device,s.host,0,bc.size,0,&s.mapped));
+    VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ic.imageType=VK_IMAGE_TYPE_2D;
+    ic.format=format;
+    ic.extent={width,height,1};
+    ic.mipLevels=ic.arrayLayers=1;
+    ic.samples=VK_SAMPLE_COUNT_1_BIT;
+    ic.usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    checkVk(vkCreateImage(s.device,&ic,nullptr,&s.image));
+    vkGetImageMemoryRequirements(s.device,s.image,&req);
+    s.allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,s.gpu);
+    checkVk(vkBindImageMemory(s.device,s.image,s.gpu,0));
+}
+
+void VulkanOutput::present(const void* bgra,unsigned pitch,bool linear) {
+    auto& s=*state;
+    const unsigned row=s.input.width*4;
+    if (!bgra || pitch<row) throw std::runtime_error("Invalid BGRA input");
+    checkVk(vkWaitForFences(s.device,1,&s.fence,VK_TRUE,1000000000));
+    uint32_t index{};
+    checkVk(vkAcquireNextImageKHR(s.device,s.swap,1000000000,s.acquired,VK_NULL_HANDLE,&index));
+    for (unsigned y=0;y<s.input.height;++y)
+        std::memcpy(static_cast<char*>(s.mapped)+size_t(row)*y,static_cast<const char*>(bgra)+size_t(pitch)*y,row);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    checkVk(vkBeginCommandBuffer(s.cmd,&begin));
+    auto transition=[&](VkImage image,VkImageLayout from,VkImageLayout to,VkAccessFlags src,VkAccessFlags dst) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.image=image;
+        b.srcAccessMask=src;
+        b.dstAccessMask=dst;
+        b.oldLayout=from;
+        b.newLayout=to;
+        b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        vkCmdPipelineBarrier(s.cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
+            dst ? VK_PIPELINE_STAGE_TRANSFER_BIT : VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&b);
+    };
+    auto target=s.targets[index];
+    constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,read=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    transition(s.image,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    copy.imageExtent={s.input.width,s.input.height,1};
+    vkCmdCopyBufferToImage(s.cmd,s.upload,s.image,write,1,&copy);
+    transition(s.image,write,read,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    transition(target,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit region{};
+    region.srcSubresource=region.dstSubresource=copy.imageSubresource;
+    region.srcOffsets[1]={int(s.input.width),int(s.input.height),1};
+    region.dstOffsets[1]={int(s.size.width),int(s.size.height),1};
+    vkCmdBlitImage(s.cmd,s.image,read,target,write,1,&region,linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    transition(target,write,VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,VK_ACCESS_TRANSFER_WRITE_BIT,0);
+    checkVk(vkEndCommandBuffer(s.cmd));
+    VkPipelineStageFlags stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO,nullptr,1,&s.acquired,&stage,1,&s.cmd,1,&s.ready[index]};
+    checkVk(vkResetFences(s.device,1,&s.fence));
+    checkVk(vkQueueSubmit(s.queue,1,&submit,s.fence));
+    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,nullptr,1,&s.ready[index],1,&s.swap,&index};
+    checkVk(vkQueuePresentKHR(s.queue,&present));
+}
+}

@@ -82,7 +82,7 @@ Json settings(const Json& profile) {
         {"Corner", 0, 3},      {"Color", 0, 2}};
     for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
     require(s["Renderer"] == "auto" || s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" ||
-            s["Renderer"] == "dx11");
+            s["Renderer"] == "dx11" || s["Renderer"] == "vulkan");
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
@@ -327,7 +327,11 @@ Config::Config(const Json& j) {
     requestedRenderer = j.value("renderer", "auto");
     automaticRenderer = requestedRenderer == "auto";
     renderer = automaticRenderer ? "dx11-enhanced" : requestedRenderer;
-    require(automaticRenderer || renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11");
+    require(automaticRenderer || renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11"
+#ifdef CHI_VULKAN
+            || renderer == "vulkan"
+#endif
+    );
     if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");
     model = j.value("model", "flyhighfg");
     responsive = j.value("responsive", false);
@@ -374,6 +378,7 @@ Config::Config(const Json& j) {
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
+    require(!hdr || renderer != "vulkan");
     scene = j.value("scene", true);
     captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
     cursor = j.value("cursor", false);

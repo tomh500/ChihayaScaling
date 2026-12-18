@@ -1,5 +1,8 @@
 // C++ port of FluxScale capture/dxgi, capture/wgc, render/window and render/scaling.
 #include "pch.h"
+#ifdef CHI_VULKAN
+#include "VulkanOutput.h"
+#endif
 #include "ChihayaScaling.h"
 #include "Strings.h"
 #include "Phases.h"
@@ -575,6 +578,23 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     auto& a = cross ? remote : cap.src;
     bool native = c.renderer == "dx12";
     std::unique_ptr<Render12> output12;
+#ifdef CHI_VULKAN
+    std::unique_ptr<VulkanOutput> vk;
+    com_ptr<ID3D11Texture2D> readback;
+    if (c.renderer == "vulkan") {
+        static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!loader || c.hdr) throw std::runtime_error("engine.surface");
+        vk = std::make_unique<VulkanOutput>(nullptr, reinterpret_cast<uintptr_t>(outputWindow),
+                                             dst.w, dst.h, !c.nosync && !c.vrr);
+        dst = image(d.get(), dst.w, dst.h, true);
+        D3D11_TEXTURE2D_DESC staging{};
+        dst.texture->GetDesc(&staging);
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.BindFlags = staging.MiscFlags = 0;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(d->CreateTexture2D(&staging, nullptr, readback.put()));
+    } else
+#endif
     if (c.renderer != "dx11") {
         output12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), outputWindow, desc, a.w, a.h, c);
         chain = output12->chain;
@@ -658,6 +678,20 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
         }
         double begin = milliseconds();
+#ifdef CHI_VULKAN
+        if (vk) {
+            ctx->CopyResource(readback.get(), dst.texture.get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            check(ctx->Map(readback.get(), 0, D3D11_MAP_READ, 0, &data));
+            try {
+                vk->present(data.pData, data.RowPitch, false);
+            } catch (...) {
+                ctx->Unmap(readback.get(), 0);
+                throw;
+            }
+            ctx->Unmap(readback.get(), 0);
+        } else
+#endif
         check(chain->Present(c.nosync || c.vrr ? 0 : 1, desc.Flags ? DXGI_PRESENT_ALLOW_TEARING : 0), "engine.surface");
         double current = milliseconds();
         surface = std::max(surface, current - begin);
@@ -776,7 +810,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 bool changed = cadence.push(dt / (1. + dropped), arrival - lastArrival);
                 // Use refresh counts, since two presents may span many display ticks.
                 DXGI_FRAME_STATISTICS stats{};
-                if (SUCCEEDED(chain->GetFrameStatistics(&stats))) {
+                if (chain && SUCCEEDED(chain->GetFrameStatistics(&stats))) {
                     auto ticks = stats.SyncQPCTime.QuadPart - previousStats.SyncQPCTime.QuadPart;
                     if (previousStats.SyncQPCTime.QuadPart && ticks > 0 &&
                         stats.SyncRefreshCount > previousStats.SyncRefreshCount) {
@@ -916,7 +950,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                            {"requested_renderer", c.requestedRenderer},
                            {"plus_optimizations", c.plusOptimizations},
                            {"compute_api", native ? "D3D12" : "D3D11"},
-                           {"present_api", output12 ? "D3D12" : "D3D11"},
+                           {"present_api", c.renderer == "vulkan" ? "Vulkan" : output12 ? "D3D12" : "D3D11"},
                            {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
                            {"p95_ms", captureAge[(95 * count - 1) / 100]},
                            {"surface_ms", presentTime / std::max(1, submitted)},
