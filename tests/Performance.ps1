@@ -2,9 +2,10 @@
 param(
     [Parameter(Mandatory)][string]$ReferenceEngine,
     [Parameter(Mandatory)][string]$Report,
-    [string]$Candidate="$PSScriptRoot/../x64/Release/ChihayaScaling.exe"
+    [string]$Candidate=""
 )
 $ErrorActionPreference="Stop"
+if (!$Candidate) { $Candidate=& "$PSScriptRoot/Product.ps1" }
 Add-Type -AssemblyName System.Windows.Forms
 $spec=Get-Content "$PSScriptRoot/Parity.json" -Raw | ConvertFrom-Json
 if ((Get-FileHash $ReferenceEngine).Hash -ne $spec.referenceSha256) {throw 'Reference hash mismatch'}

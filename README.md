@@ -63,12 +63,16 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 界面尚缺托盘、主题及更新服务等。诊断字段与 CSV 列是原版子集。没有完成逐像素、长时间游戏负载、跨驱动和 HDR 显示效果的对照验证。
 
+## 构建名称
+
+用 Visual Studio 打开 `ChihayaScaling.slnx`，选择 `Release | x64`。`based` 生成 `FluxScale-Chihaya.exe`，`base` 生成 `ChihayaScaling-Lite.exe`，`dev` 和 `main` 生成 `ChihayaScaling.exe`。切换分支后重新加载工程。分离 HEAD 的 CI 构建可显式传入 `/p:ProductBranch=dev` 等分支名。`ChihayaScaling.product` 记录本次产物名，供本地测试脚本定位程序。
+
 ## 测试
 
 在项目根目录的 PowerShell 中运行。GUI 子系统程序用进程退出码报告测试结果，0 表示通过。
 
 ```powershell
-$exe = ".\x64\Release\ChihayaScaling.exe"
+$exe = .\tests\Product.ps1
 foreach ($test in "--self-test", "--model-test", "--smoke") {
     $p = Start-Process $exe -ArgumentList $test -PassThru -Wait
     if ($p.ExitCode) { throw "$test failed $($p.ExitCode)" }

@@ -52,7 +52,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ULONGLONG deadline = 0;
 
     RegionEdit editHud;
-    ui::Window win({"ChihayaScaling", {1000, 680}, false});
+    ui::Window win({PRODUCT_NAME, {1000, 680}, false});
     ui::Window options(ui::WindowOptions{"Options", {730, 460}, false, ui::GraphicsBackend::Auto, {}, true});
     embedOptions(win, options, {{248, 148}, {730, 460}});
     try {
@@ -1110,8 +1110,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             c.draw_rounded_rect({{x, y}, {w, h}}, 9, {222, 227, 234});
         };
         c.fill_rect({{0, 0}, {1000, 680}}, background);
-        text(60,12,153,"ChihayaScaling",17,true);
-        text(218,16,200,"0.2.4",12,false,muted);
+        text(60,12,206,PRODUCT_NAME,17,true);
+        text(272,16,200,"0.2.4",12,false,muted);
         text(22, 62, 210, tr("sourceWindow"), 16, true);
         panel(22, 104, 210, 504);
         text(40, 120, 180, tr("profiles"), 20, true);
@@ -1171,7 +1171,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(270,285,640,tr("restart"),13,false,muted);
             panel(248,344,716,138);
             text(270,362,650,tr("about"),20,true);
-            text(270,400,650,"ChihayaScaling  /  NinaUI  /  C++20");
+            text(270,400,650,PRODUCT_NAME "  /  NinaUI  /  C++20");
             text(270,433,650,"FluxScale 0.2.4  /  FlyHigh 175d15f",14,false,muted);
         }
         text(22, 616, 680, info, 15, true);

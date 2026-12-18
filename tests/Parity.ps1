@@ -17,7 +17,7 @@ param(
 $ErrorActionPreference="Stop"
 $manifest="$PSScriptRoot/Parity.json"
 $spec=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
-$exe=(Resolve-Path "$PSScriptRoot/../x64/$Configuration/ChihayaScaling.exe").Path
+$exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $candidateHash=(Get-FileHash -LiteralPath $exe).Hash
 $ReferenceEngine=(Resolve-Path -LiteralPath $ReferenceEngine).Path
 if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne $spec.referenceSha256) {

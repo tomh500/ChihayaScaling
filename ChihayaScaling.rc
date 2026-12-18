@@ -6,3 +6,25 @@ IDI_SMALL ICON "small.ico"
 IDR_SHADER RCDATA "Scaling.hlsl"
 IDR_GENERATION RCDATA "Generation.hlsl"
 IDR_SCENE RCDATA "Scene.hlsl"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,0,0,0
+PRODUCTVERSION 0,0,0,0
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", PRODUCT_NAME
+            VALUE "FileVersion", "0.0.0.0"
+            VALUE "InternalName", PRODUCT_NAME
+            VALUE "OriginalFilename", PRODUCT_FILE
+            VALUE "ProductName", PRODUCT_NAME
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

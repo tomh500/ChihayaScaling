@@ -162,7 +162,7 @@ int engineMain() {
     ui::Application app;
     // The protocol can run through many separate preview sessions.
     // This hidden window keeps the NinaUI event loop active between commands.
-    ui::Window anchor("ChihayaScaling", {1, 1});
+    ui::Window anchor(PRODUCT_NAME, {1, 1});
     Preview preview;
     Host host;
     std::atomic<bool> done = false;
