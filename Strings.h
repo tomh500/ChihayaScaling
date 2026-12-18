@@ -5,10 +5,13 @@ namespace chihaya {
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
     {"crop","Border crop","边框裁剪"},
-    {"cropAuto","Auto crop","自动裁剪"},
-    {"cropDetected","Client area selected","已选中窗口客户区"},
-    {"cropAlready","DXGI captures the client area","DXGI 已捕获客户区"},
-    {"cropUncertain","No reliable border detected","未检测到可确认的窗口边框"},
+    {"cropAuto","Automatically crop window borders","自动裁剪窗口边框"},
+    {"cropOnStart","Auto crop on start","启动时自动裁剪"},
+    {"startBehavior","Start behavior","启动行为"},
+    {"focusStart","Use the foreground window after 5 s","5 秒倒计时后捕获前台窗口"},
+    {"focusIn","Switch to the target window. Capturing in {0} s.","请切换到目标窗口，{0} 秒后捕获前台窗口"},
+    {"focusMissing","No eligible window in focus. Capture canceled.","未找到可捕获的前台窗口，已取消启动"},
+    {"focusButton","Start (5 s)","开始 (5 秒)"},
     {"cropHud","Crop and HUD","裁剪与 HUD"},
     {"cropStart","Start crop","开始裁剪"},
     {"cropClear","Restore","恢复"},

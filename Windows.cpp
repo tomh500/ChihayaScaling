@@ -60,11 +60,10 @@ void showAppIcon(ui::Window& win, bool visible, int x, int y, int size) {
     SetWindowPos(control, nullptr, px(x), px(y), px(size), px(size), SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 // DWM excludes the invisible resize border, matching WGC's physical pixel origin.
-std::optional<CropRect> detectClient(const Json& target, int w, int h) {
-    auto hwnd = reinterpret_cast<HWND>(std::stoull(target.at("hwnd").get<std::string>()));
+std::optional<CropRect> detectClient(HWND hwnd, int w, int h) {
     RECT frame{}, client{};
     POINT origin{};
-    if (!alive(hwnd, target.at("pid")) || IsIconic(hwnd) ||
+    if (IsIconic(hwnd) ||
         FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) ||
         frame.right - frame.left != w || frame.bottom - frame.top != h ||
         !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin))
@@ -140,6 +139,15 @@ Json windows() {
     auto list = Json::array();
     EnumWindows(collect, reinterpret_cast<LPARAM>(&list));
     return list;
+}
+// The foreground window can change after the countdown. Apply the same eligibility
+// rules as the picker, excluding the shell and our own windows.
+std::string foregroundTarget() {
+    HWND hwnd = GetForegroundWindow();
+    if (!hwnd || hwnd == GetShellWindow() || hwnd == GetDesktopWindow()) return {};
+    auto list = Json::array();
+    collect(hwnd, reinterpret_cast<LPARAM>(&list));
+    return list.empty() ? std::string{} : list[0]["hwnd"].get<std::string>();
 }
 bool alive(HWND window, DWORD pid) {
     DWORD current = 0;

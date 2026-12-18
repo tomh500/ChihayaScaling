@@ -44,9 +44,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     }
     if (locale) chinese = locale == 2;
+    if (!appSettings.contains("AutoCrop") || !appSettings["AutoCrop"].is_boolean()) appSettings["AutoCrop"] = true;
+    if (!appSettings.contains("FocusStart") || !appSettings["FocusStart"].is_boolean()) appSettings["FocusStart"] = false;
     std::vector<fs::path> files;
     std::string info;
-    bool running = false, picking = false;
+    bool running = false, picking = false, pendingFocus = false;
     int section = 0;
     Hotkeys hotkeys;
     ULONGLONG deadline = 0;
@@ -93,6 +95,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button preferencesPage(win, tr("settings"));
     ui::ComboBox language(win, choices({"system", "English", "简体中文"}));
     language.position(244, 231).size(308, 34).value(locale);
+    ui::CheckBox autoCrop(win, tr("cropAuto")), focusStart(win, tr("focusStart"));
+    autoCrop.position(244, 471).size(310, 36).checked(appSettings["AutoCrop"]);
+    focusStart.position(606, 471).size(322, 36).checked(appSettings["FocusStart"]);
+    if (focusStart.checked()) start.text(tr("focusButton"));
     preferencesPage.position(16, 563).size(170, 40);
     refresh.position(628, 14).size(82, 34);
     add.position(16, 366).size(170, 35);
@@ -316,6 +322,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto page = [&](int show) {
         section = show;
         language.visible(show == 6);
+        autoCrop.visible(show == 6);
+        focusStart.visible(show == 6);
         showAppIcon(win, show == 6, 606, 222, 64);
         style(preferencesPage, show == 6, sidebar);
         for (auto& presetButton : buttons) presetButton.visible(show == 0);
@@ -365,7 +373,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         // Assign each dependent control once. Toggling it on and back off
         // during one notification can repaint it and discard keyboard focus.
         for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
-        countdown.enabled(edit);
+        autoCrop.enabled(edit);
+        focusStart.enabled(edit);
+        countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
         for (auto& shortcut : shortcuts) shortcut.enabled(edit);
         gpu.enabled(edit);
@@ -419,7 +429,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         rename.enabled(edit && custom);
         remove.enabled(edit && custom);
         useTarget.enabled(edit && chosen);
-        start.enabled(running || chosen);
+        start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
     };
     auto bind = [&] {
@@ -572,18 +582,35 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         info = std::move(message);
         win.redraw({{216, 558}, {730, 30}});
     };
+    auto savePreference = [&](const char* key, Json value) {
+        try {
+            if (dir.empty() || smoke) throw std::runtime_error("saveFailed");
+            auto next = appSettings;
+            next[key] = std::move(value);
+            saveDocument(preferences, next);
+            appSettings = std::move(next);
+            return true;
+        } catch (const std::exception&) {
+            showInfo(tr("saveFailed"));
+            return false;
+        }
+    };
+    autoCrop.on_click([&] {
+        if (!savePreference("AutoCrop", autoCrop.checked())) autoCrop.checked(appSettings["AutoCrop"]);
+    });
+    focusStart.on_click([&] {
+        if (!savePreference("FocusStart", focusStart.checked())) focusStart.checked(appSettings["FocusStart"]);
+        start.text(tr(focusStart.checked() ? "focusButton" : "start"));
+        update();
+    });
     language.on_change([&] {
         const int index = language.value();
         if (index < 0 || index >= 3 || index == locale) return;
-        try {
-            if (dir.empty() || smoke) throw std::runtime_error("saveFailed");
-            appSettings["Language"] = locales[index];
-            saveDocument(preferences, appSettings);
+        if (savePreference("Language", locales[index])) {
             locale = index;
             showInfo(tr("restart"));
-        } catch (const std::exception&) {
+        } else {
             language.value(locale);
-            showInfo(tr("saveFailed"));
         }
     });
     auto listTargets = [&] {
@@ -926,7 +953,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     });
     auto launch = [&] {
+        if (pendingFocus) {
+            pendingFocus = false;
+            auto hwnd = foregroundTarget();
+            if (hwnd.empty()) throw std::runtime_error("focusMissing");
+            reload();
+            auto found = std::find_if(targets.begin(), targets.end(),
+                                      [&](const Json& item) { return item.at("hwnd") == hwnd; });
+            if (found == targets.end()) throw std::runtime_error("focusMissing");
+            target->value(int(found - targets.begin()) + 1);
+        }
         auto r = request(cfg);
+        r["auto_crop"] = autoCrop.checked() && !r["dxgi"].get<bool>() && r["crop"].is_null();
         auto& item = targets.at(target->value() - 1);
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
@@ -940,7 +978,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (deadline) {
             auto now = GetTickCount64();
             if (now < deadline) {
-                auto message = tr("startingIn");
+                auto message = tr(pendingFocus ? "focusIn" : "startingIn");
                 message.replace(message.find("{0}"), 3, std::to_string((deadline - now + 999) / 1000));
                 showInfo(message);
                 return;
@@ -958,7 +996,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (state == "error" || state == "idle") {
             running = false;
             win.redraw({{218, 566}, {16, 16}});
-            start.text(tr("start"));
+            start.text(tr(focusStart.checked() ? "focusButton" : "start"));
             pause.text(tr("pause"));
             update();
             showInfo(tr(s.value("message", "idle")));
@@ -983,19 +1021,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else
             showInfo(tr(host.pause ? "manualPause" : state));
     };
-    auto toggle = [&] {
+    auto toggle = [&](bool boundGame = false) {
         try {
             if (running) {
                 deadline = 0;
+                pendingFocus = false;
                 // Keep pumping NinaUI events while DXGI releases its swap chain.
                 host.worker.request_stop();
             } else {
-                if (target->value() <= 0) {
+                pendingFocus = !boundGame && focusStart.checked();
+                if (!pendingFocus && target->value() <= 0) {
                     showInfo(tr("window"));
                     return;
                 }
                 read();
-                int seconds = cfg["Countdown"];
+                int seconds = pendingFocus ? 5 : cfg["Countdown"].get<int>();
                 if (seconds)
                     deadline = GetTickCount64() + seconds * 1000;
                 else
@@ -1019,7 +1059,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             tick();
         }
     };
-    start.on_click(toggle);
+    start.on_click([&] { toggle(); });
     pause.on_click(pauseResume);
 
     win.on_paint([&](ui::Canvas& c) {
@@ -1054,6 +1094,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (section != 4 && section != 6)
             panel(222, 418, 718, 126);
         if (section == 6) {
+            panel(222, 418, 718, 126);
+            text(244, 434, 670, tr("startBehavior"), 18, true);
             text(244, 178, 306, tr("appearance"), 18, true);
             text(244, 207, 306, tr("language"));
             text(244, 281, 306, tr("restart"), 13, false, muted);
@@ -1067,7 +1109,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(606, 370, 140, tr("uiInfo"), 14, false, muted);
             text(751, 370, 170, "NinaUI");
         } else if (section == 4) {
-            text(392, 115, 308, cropSummary(cfg["Crop"]), 12, false, muted);
+            bool automatic = autoCrop.checked() && api.value() == 0 && cfg["Crop"].is_null();
+            text(392, 115, 308, automatic ? tr("cropOnStart") : cropSummary(cfg["Crop"]), 12, false, muted);
             text(240, 177, 600, tr("regionTitle") + "    " + std::to_string(editHud.areas.size()) + " / 16", 16, true);
             drawRegions(c, win, editHud);
             text(240, 502, 680, tr("regionHint"), 14, false, muted);
@@ -1200,7 +1243,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     target->value(match);
                     profileName.text(utf8(files[i].stem().wstring().substr(5)));
                     apply(profile);
-                    toggle();
+                    toggle(true);
                     return;
                 }
             }

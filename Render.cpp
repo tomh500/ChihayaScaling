@@ -235,6 +235,10 @@ void openWgc(Capture& cap, HWND hwnd, ID3D11Device* d, const Config& c) {
     cap.rawW = size.Width;
     cap.rawH = size.Height;
     cap.crop = resolveCrop(c.crop, cap.rawW, cap.rawH);
+    // Only WGC includes the window frame. A saved manual crop already uses
+    // the full capture as its coordinate system and takes precedence.
+    if (c.autoCrop && c.crop.is_null())
+        cap.crop = detectClient(hwnd, cap.rawW, cap.rawH).value_or(cap.crop);
     cap.src = image(d, cap.crop.w, cap.crop.h, c.hdr);
     if (c.hdr) cap.hdr = image(d, cap.crop.w, cap.crop.h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
     com_ptr<IDXGIDevice> dev;

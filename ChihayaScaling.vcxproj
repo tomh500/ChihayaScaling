@@ -187,6 +187,8 @@
     <ClCompile Include="Preview.cpp" />
     <ClCompile Include="Profiles.cpp" />
     <ClCompile Include="Settings.cpp" />
+    <ClCompile Include="Camera.cpp" />
+    <ClInclude Include="Camera.h" />
     <ClCompile Include="Render.cpp" />
     <ClCompile Include="Render12.cpp" />
     <ClInclude Include="Render12.h" />

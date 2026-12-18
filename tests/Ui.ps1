@@ -1,5 +1,5 @@
 #requires -Version 7.4
-param([ValidateSet("Debug","Release")] [string]$Configuration="Release",
+param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12")
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
@@ -18,6 +18,22 @@ public static class ChihayaControls {
     [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,int flags);
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("user32")] static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra);
+    public static void FocusTestWindow(IntPtr h) {
+        if (!GetCursorPos(out var saved)) throw new Exception("Cursor unavailable");
+        try {
+            var point=new Point{x=40,y=40};
+            if (!ClientToScreen(h,ref point) || WindowFromPoint(point)!=h || !SetCursorPos(point.x,point.y))
+                throw new Exception("Test window is obscured");
+            if (!GetCursorPos(out var actual) || WindowFromPoint(actual)!=h)
+                throw new Exception("Cursor outside test window");
+            mouse_event(2,0,0,0,UIntPtr.Zero);
+            mouse_event(4,0,0,0,UIntPtr.Zero);
+        } finally {SetCursorPos(saved.x,saved.y);}
+    }
     [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr h,int m,int w,int l);
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr h,int m,int w,string text);
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr h,int id,int mods,int vk);
@@ -53,6 +69,7 @@ public static class ChihayaControls {
         return h;
     }
     public static bool Enabled(int x,int y) => IsWindowEnabled(at(x,y));
+    public static bool Checked(int x,int y) => SendMessageW(at(x,y),0xf0,0,0)!=IntPtr.Zero;
     public static void Click(int x,int y) => SendMessageW(active(x,y),0xf5,0,0);
     public static void Text(int x,int y,string text) => SendMessageW(active(x,y),12,0,text);
     public static int Index(int x,int y) => (int)SendMessageW(at(x,y),0x147,0,0);
@@ -152,6 +169,86 @@ function Stop-TestUi {
     }
     if ($process.ExitCode) {$evidence.closeError="UI exited with $($process.ExitCode)"}
     $process.Dispose()
+}
+function Test-StartBehavior {
+    $form.FormBorderStyle="Sizable"
+    $form.ClientSize=[Drawing.Size]::new(480,270)
+    $form.Show()
+    [Windows.Forms.Application]::DoEvents()
+    $process=Start-TestUi
+    try {
+        $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "startup"
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        [ChihayaControls]::Select(450,470,0)
+        [ChihayaControls]::Click(80,580)
+        if (![ChihayaControls]::Checked(255,485) -or [ChihayaControls]::Checked(618,485)) {throw "Unexpected defaults"}
+        [ChihayaControls]::Click(618,485)
+        if (![ChihayaControls]::Enabled(860,30) -or [ChihayaControls]::Index(340,30) -ne 0) {throw "Requires a selection"}
+        [ChihayaControls]::Click(860,30)
+        $null=Wait-UiEvent {param($s) $s.active} "countdown"
+        [ChihayaControls]::Click(860,30)
+        $null=Wait-UiEvent {param($s) !$s.active -and $s.state -eq 'idle'} "cancel"
+    } finally { Stop-TestUi }
+    $process=Start-TestUi
+    $other=[Windows.Forms.Form]::new()
+    try {
+        $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "restart"
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        if (![ChihayaControls]::Enabled(860,30) -or [ChihayaControls]::Index(340,30) -ne 0) {throw "FocusStart not restored"}
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        [ChihayaControls]::Click(860,30)
+        $null=Wait-UiEvent {param($s) $s.active} "second countdown"
+        $other.Text=$form.Text
+        $other.ClientSize=[Drawing.Size]::new(400,240)
+        $other.Show()
+        $null=[ChihayaControls]::SetForegroundWindow($other.Handle)
+        [Windows.Forms.Application]::DoEvents()
+        if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {
+            $other.TopMost=$true
+            [Windows.Forms.Application]::DoEvents()
+            [ChihayaControls]::FocusTestWindow($other.Handle)
+        }
+        for ($i=0;$i -lt 30;$i++) {
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 40
+            if ([ChihayaControls]::GetForegroundWindow() -eq $other.Handle) {break}
+        }
+        if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {throw "Cannot focus second window"}
+        $other.TopMost=$false
+        $launch=Wait-UiEvent {param($s) $s.request} "focus launch"
+        $elapsed=$watch.ElapsedMilliseconds
+        if ($elapsed -lt 4950 -or $elapsed -gt 6000 -or $launch.request.hwnd -ne "$($other.Handle)" -or
+            !$launch.request.auto_crop) {throw "Wrong target, crop or deadline at $elapsed ms"}
+        $live=Wait-UiEvent {param($s) $s.state -eq "running"} "client capture"
+        if ($live.width -ne 400 -or $live.height -ne 240) {throw "Expected 400x240, got $($live.width)x$($live.height)"}
+        [ChihayaControls]::Click(860,30)
+        $null=Wait-UiEvent {param($s) !$s.active} "stop"
+        [ChihayaControls]::Click(80,580)
+        [ChihayaControls]::Click(255,485)
+        [ChihayaControls]::Click(618,485)
+        [ChihayaControls]::Click(860,30)
+        $manual=Wait-UiEvent {param($s) $s.request} "immediate launch"
+        $raw=Wait-UiEvent {param($s) $s.state -eq "running"} "uncropped capture"
+        if ($manual.request.auto_crop -or $raw.height -le $live.height -or $manual.request.hwnd -ne "$($other.Handle)") {
+            throw "Raw frame not restored"
+        }
+        [ChihayaControls]::Click(860,30)
+        $null=Wait-UiEvent {param($s) !$s.active} "stop raw"
+        $saved=Get-Content -Raw "$root/settings.yml"
+        if ($saved -notmatch 'AutoCrop: false' -or $saved -notmatch 'FocusStart: false') {throw "Preferences not saved"}
+        [pscustomobject]@{countdownMs=$elapsed;target=$launch.request.hwnd;client=@($live.width,$live.height)
+            raw=@($raw.width,$raw.height);cancel=$true;restart=$true;preferences=$saved}
+    } finally { Stop-TestUi; $other.Dispose() }
+}
+if ($StartBehavior) {
+    try { Test-StartBehavior } finally {
+        $form.Dispose()
+        if ($root.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and
+            $root.Name.StartsWith("ChihayaUi-")) { $root.Delete($true) }
+    }
+    return
 }
 try {
     $form.Show()

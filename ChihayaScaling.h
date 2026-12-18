@@ -3,11 +3,13 @@
 #include <mutex>
 #include <thread>
 #include <memory>
+#include <optional>
 
 namespace chihaya {
 std::string utf8(std::wstring_view);
 std::wstring wide(std::string_view);
 Json windows();
+std::optional<CropRect> detectClient(HWND hwnd, int w, int h);
 Json sharedProfile(Json);
 Json gameProfile(const fs::path&);
 bool matchesProgram(const Json&, const fs::path&);

@@ -319,6 +319,7 @@ void saveProfile(const fs::path& path, const Json& profile) {
 }
 
 Config::Config(const Json& j) {
+    autoCrop = j.value("auto_crop", false);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
         crop = j.at("crop");
     requestedRenderer = renderer = j.value("renderer", "dx12");
