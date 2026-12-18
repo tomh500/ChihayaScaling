@@ -65,7 +65,7 @@ struct Render12::Data {
     UINT stride = 0, rtvStride = 0;
     com_ptr<ID3D12RootSignature> graph, blit;
     com_ptr<ID3DBlob> vs;
-    Pipeline scale, rcas, pack, unpack, overlay, generate, kernels[5], detector[4];
+    Pipeline scale, rcas, pack, unpack, overlay, generate, kernels[std::size(graphKernels)], detector[4], hud[2];
     Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
     Resource weights, arena, history, stats, zeros, readback, coefficients;
     com_ptr<ID3D12QueryHeap> timestamps;
@@ -381,8 +381,11 @@ void Render12::model(Network& net) {
         a.graph = a.signature(true);
         a.middle = a.texture(4, a.w, a.h);
         a.generate = a.graphics("generate", bgra, true);
-        const char* names[] = {"evaluate", "convolution", "matchCells", "detectHud", "lockHud"};
-        for (int i = 0; i < (c.staticHud ? 5 : 3); ++i) a.kernels[i] = a.compute(names[i]);
+        for (size_t i = 0; i < std::size(graphKernels); ++i) a.kernels[i] = a.compute(graphKernels[i]);
+        if (c.staticHud) {
+            a.hud[0] = a.compute("detectHud");
+            a.hud[1] = a.compute("lockHud");
+        }
         if (c.scene) {
             const char* steps[] = {"compare", "cells", "movement", "summarize"};
             for (int i = 0; i < 4; ++i) a.detector[i] = a.compute(steps[i], IDR_SCENE);
@@ -523,8 +526,8 @@ void Render12::generate(Network& net, int phase, int factor, double& pair, doubl
         }
         cmd->SetComputeRoot32BitConstants(0, 20, &net.render, 0);
         cmd->SetComputeRootDescriptorTable(9, a.view(26));
-        for (int i : {3, 4}) {
-            cmd->SetPipelineState(a.kernels[i].get());
+        for (auto& pipeline : a.hud) {
+            cmd->SetPipelineState(pipeline.get());
             cmd->Dispatch((a.w + 7) / 8, (a.h + 7) / 8, 1);
             a.barrier(a.history);
         }

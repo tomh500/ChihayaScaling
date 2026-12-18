@@ -119,7 +119,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         else if (shader == 1)
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, std::move(params), args});
         else
-            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, out.c, std::move(params), args});
+            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, shader == 3 ? 1 : out.c, std::move(params), args});
     };
     Tensor prior{};
     for (auto& op : ops) {
@@ -141,7 +141,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             p.sx = float(w);
             p.sy = float(h);
             auto t = allocate(pw / 4, ph / 4, 3);
-            emit(p, t);
+            emit(p, t, 3);
             env[key] = t;
             continue;
         }
@@ -374,9 +374,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     auto arena = buffer(d, used * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
-    const char* names[] = {"evaluate", "convolution", "matchCells"};
-    for (int i = 0; i < 3; ++i) {
-        auto code = shader(names[i]);
+    for (size_t i = 0; i < std::size(graphKernels); ++i) {
+        auto code = shader(graphKernels[i]);
         check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
     }
     if (cfg.scene) {

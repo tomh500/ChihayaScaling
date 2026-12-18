@@ -14,6 +14,7 @@ struct Args {
 };
 static_assert(sizeof(Args) == 80);
 
+inline constexpr const char* graphKernels[] = {"evaluate", "convolution", "matchCells", "inputPlanes"};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
@@ -35,7 +36,7 @@ struct Network {
     std::vector<Dispatch> plan;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
-    com_ptr<ID3D11ComputeShader> kernels[3];
+    com_ptr<ID3D11ComputeShader> kernels[std::size(graphKernels)];
     com_ptr<ID3D11PixelShader> generate;
     com_ptr<ID3D11SamplerState> sampler;
     com_ptr<ID3D11ShaderResourceView> weights, maps, mask;
