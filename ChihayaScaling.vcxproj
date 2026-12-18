@@ -197,6 +197,8 @@
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />
     <None Include="GenerationPlus.hlsl" />
+    <None Include="nina.cpp" />
+    <None Include="tests\Lanczos.cpp" />
     <ClCompile Include="Overlay.cpp" />
     <ClInclude Include="Overlay.h" />
     <ClCompile Include="Transfer.cpp" />

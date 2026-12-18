@@ -48,6 +48,8 @@
     <None Include="Scene.hlsl"><Filter>源文件</Filter></None>
     <None Include="Generation.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationPlus.hlsl"><Filter>源文件</Filter></None>
+    <None Include="nina.cpp"><Filter>源文件</Filter></None>
+    <None Include="tests\Lanczos.cpp"><Filter>源文件</Filter></None>
     <ClCompile Include="Overlay.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Overlay.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Transfer.cpp"><Filter>源文件</Filter></ClCompile>

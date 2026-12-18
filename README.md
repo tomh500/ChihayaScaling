@@ -112,6 +112,17 @@ $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 
 
 `-ModelWorkers` 默认为 1，可设为 2 或 3，让不同模型的 `-Motion` 和 `-Scenes` 各自捕获独立测试窗口。其他组仍串行运行。并发会影响 GPU 计时和调度，性能比较请使用串行测试。
 
+将上例的 `-Report .\_work\parity.json` 换成 `-AllRenderers -Performance -ComparePlus -Report .\_work\round`，即可先串行测量 GPU 耗时，再分别对普通版和实验版执行三种后端的行为对照。`-BasedCandidate` 可额外指定一份对照程序参与性能测试。性能按 FluxScale 的 GPU 耗时中位数除以对应程序的中位数计算，不能据此推算端到端延迟。`-RequireBase` 仅检查普通版三种后端各自的行为通过数，实验版保留所有失败和未测项供诊断。
+
+## 离线数学核对
+
+`nina.cpp` 是 Nina Toolkit v0.6 的单文件数学工具箱，使用支持 128 位整数的 GCC。`tests/Lanczos.cpp` 用它表达 Lanczos 2 参考核，检查单精度公式的权重误差和归一化误差。两者仅在 VS 中展示，不参与 MSVC 客户端构建。
+
+```powershell
+g++ -std=c++14 -O2 -static tests/Lanczos.cpp -o _work/lanczos.exe
+.\_work\lanczos.exe
+```
+
 ## 来源与许可
 
 本项目按上游 FluxScale 的 GPL v3 移植。见 [LICENSE](LICENSE) 和 [NOTICE.txt](NOTICE.txt)。FlyHigh 模型权重另有许可，上游标明非商业用途适用 CC BY-NC 4.0，商业使用需另行获得授权。模型、构建输出和 `_work/` 不纳入 Git。
