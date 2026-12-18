@@ -147,17 +147,13 @@ Scaling pipeline(ID3D11Device* d, const Config& c, int w, int h, int ow, int oh)
     desc.MaxLOD = D3D11_FLOAT32_MAX;
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
     check(d->CreateSamplerState(&desc, s.sampler.put()));
-    const char* entry = c.sharp ? "enhance" : "copyFrame";
-    if (c.filter == 3) entry = "lanczos";
     if (c.filter == 4) {
-        entry = "easu";
         float k = fitScale(float(ow), float(oh), float(w), float(h), c.ratio);
         int tw = std::max(1, int(std::round(w * k))), th = std::max(1, int(std::round(h * k)));
         s.temp = image(d, tw, th, true);
         s.rcas = makePass(d, "rcas", tw, th, c.strength);
     }
     if (c.filter == 5) {
-        entry = "nis";
         float table[128][8]{};
         for (int i = 0; i < 128; ++i)
             for (int j = 0; j < 6; ++j) table[i][j] = phases[i][j] / 10000.f;
@@ -165,8 +161,7 @@ Scaling pipeline(ID3D11Device* d, const Config& c, int w, int h, int ow, int oh)
         D3D11_SUBRESOURCE_DATA init{table};
         check(d->CreateBuffer(&bd, &init, s.coefficients.put()));
     }
-    if (c.filter == 6) entry = "bicubic";
-    s.scale = makePass(d, entry, w, h, c.strength);
+    s.scale = makePass(d, c.scaleShader(), w, h, c.strength);
     return s;
 }
 
@@ -970,6 +965,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                            {"output_height", dst.h},
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
+            report["scale_shader"] = c.scaleShader();
             report["pacer"] = c.fg && c.pacer ? Json{{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
                                                     {"pair_ms", meter.pair}, {"mid_ms", meter.mid}} : Json(nullptr);
             report["generation"] = c.fg ? Json{{"model", net.model}, {"width", net.width}, {"height", net.height},

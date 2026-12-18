@@ -98,6 +98,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox language(win, choices({"system", "English", "简体中文"}));
     language.position(244, 231).size(308, 34).value(locale);
     ui::CheckBox autoCrop(win, tr("cropAuto")), focusStart(win, tr("focusStart"));
+    // TODO(Plus)：独立版固定使用加速路径后，删除此开关和本地偏好，保留游戏配置兼容性。
     ui::CheckBox plus(win, tr("plusAcceleration"));
     plus.position(244, 320).size(310, 36).checked(appSettings["PlusOptimizations"]);
     autoCrop.position(244, 471).size(310, 36).checked(appSettings["AutoCrop"]);

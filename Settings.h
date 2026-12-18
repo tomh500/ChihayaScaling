@@ -43,6 +43,7 @@ struct Config {
     double target;
     float strength, ratio;
     explicit Config(const Json&);
+    const char* scaleShader() const;
 };
 
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);

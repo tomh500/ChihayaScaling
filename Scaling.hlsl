@@ -52,6 +52,7 @@ float4 bicubic(Vertex v) : SV_Target {
         }
     return float4(clamp(sum,lo,hi),1);
 }
+// TODO(Plus)：独立版删除此原版入口和 scaleShader 中对应的选择逻辑。
 float4 lanczos(Vertex v) : SV_Target {
     float2 p = v.uv*size-0.5;
     float3 total = 0;
@@ -65,6 +66,35 @@ float4 lanczos(Vertex v) : SV_Target {
             norm += k.x*k.y;
         }
     return float4(saturate(total/norm),1);
+}
+
+// 4×4 Lanczos-2 核是两个归一化向量的外积。
+// 相邻采样点的 sin(pi*x) 变号，sin(pi*x/2) 的相位相差四分之一周期。
+float4 lanczosWeights(float f) {
+    // 以最近的像素中心为原点，避免端点附近发生相消。
+    float t = min(f, 1-f);
+    float s, c;
+    sincos(t*1.57079632679, s, c);
+    float4 x = float4(1+t, t, 1-t, 2-t);
+    // 归一化时约去公因子 2*sin(pi*t)/pi^2。
+    float4 w = float4(-c, s, c, -s) / max(x*x, 1e-12);
+    w = t < 1e-6 ? float4(0,1,0,0) : w / dot(w, float4(1,1,1,1));
+    return f > 0.5 ? w.wzyx : w;
+}
+float4 lanczosPlus(Vertex v) : SV_Target {
+    float2 p = v.uv*size-0.5;
+    float4 wx = lanczosWeights(frac(p.x)), wy = lanczosWeights(frac(p.y));
+    int2 origin = int2(floor(p))-1, last = int2(size)-1;
+    float3 total = 0;
+    [unroll] for (int y=0; y<4; ++y) {
+        float3 row = 0;
+        [unroll] for (int x=0; x<4; ++x) {
+            int2 q = clamp(origin + int2(x,y), 0, last);
+            row += source.Load(int3(q,0)).rgb * wx[x];
+        }
+        total += row*wy[y];
+    }
+    return float4(saturate(total),1);
 }
 
 // AMD FSR 1, EASU followed by RCAS in a separate draw.

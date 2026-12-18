@@ -342,8 +342,7 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
     }
     a.blit = a.signature(false);
     a.vs = compile(IDR_SHADER, "screen", "vs_5_0");
-    const char* filters[] = {cfg.sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame", "lanczos", "easu", "nis", "bicubic"};
-    a.scale = a.graphics(filters[cfg.filter]);
+    a.scale = a.graphics(cfg.scaleShader());
     if (cfg.filter == 4) {
         float k = fitScale(float(a.ow), float(a.oh), float(w), float(h), cfg.ratio);
         a.temp = a.texture(5, std::max(1, int(std::round(w * k))), std::max(1, int(std::round(h * k))));

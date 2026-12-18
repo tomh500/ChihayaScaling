@@ -47,6 +47,10 @@ int testCore() {
     // Regression cases from FluxScale config, model and adaptive.
     Config c(Json{{"factor", 12}, {"latency", 0}, {"queue", 9}});
     if (c.plusOptimizations || !Config(Json{{"plus_optimizations", true}}).plusOptimizations) return 96;
+    for (int filter = 0; filter <= 6; ++filter) {
+        Config normal(Json{{"filter", filter}}), plus(Json{{"filter", filter}, {"plus_optimizations", true}});
+        if ((std::string_view(normal.scaleShader()) != plus.scaleShader()) != (filter == 3)) return 98;
+    }
     if (Config(Json{{"renderer", "dx11"}}).transfer != 1 ||
         Config(Json{{"renderer", "dx11"}, {"transfer", 2}}).transfer != 2)
         return 97;

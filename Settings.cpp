@@ -386,6 +386,14 @@ Config::Config(const Json& j) {
     ratio = j.value("ratio", 0.f);
 }
 
+const char* Config::scaleShader() const {
+    // 两种渲染接口只在启动时选一次着色器。
+    // TODO(Plus)：独立版通过画质验收后，保留加速入口并删除原版 Lanczos 分支。
+    const char* filters[] = {sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame",
+                             plusOptimizations ? "lanczosPlus" : "lanczos", "easu", "nis", "bicubic"};
+    return filters[filter];
+}
+
 float fitScale(float w, float h, float a, float b, float ratio) {
     float fit = std::min(w / a, h / b);
     if (ratio == -1 && fit >= 1) return std::floor(fit);
