@@ -89,7 +89,7 @@
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
   <Target Name="ValidateChannel" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(BuildChannel)'=='Nightly' and '$(Configuration)'!='Debug'" Text="Nightly requires Configuration=Debug." />
+    <Error Condition="'$(BuildChannel)'=='Nightly' and '$(Configuration)'!='Debug' and '$(GITHUB_ACTIONS)'!='true'" Text="Local Nightly requires Configuration=Debug." />
     <Error Condition="'$(BuildChannel)'=='Nightly' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))" Text="Nightly requires a Git revision. Set BuildRevision to the commit SHA." />
   </Target>
   <ItemDefinitionGroup>

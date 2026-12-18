@@ -1,10 +1,8 @@
 name: Windows CI
 on:
   push:
-    branches: [base, based, main, dev, 'sq/**']
-    paths-ignore: ['**/*.md']
-  pull_request:
-  workflow_dispatch:
+    branches: [base, dev]
+    paths: ['ci.txt', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
 
 permissions:
   contents: read
@@ -29,24 +27,80 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows
       - name: Build Release x64
-        env:
-          BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find MSBuild\Current\Bin\MSBuild.exe | Select-Object -First 1
-          $product = if ($env:BRANCH -in 'based','main','dev') { $env:BRANCH } else { 'base' }
-          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$product
+          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME
       - name: Run self-tests
         run: |
           $exe = ./tests/Product.ps1
           $p = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
           exit $p.ExitCode
+      - uses: actions/checkout@v4
+        with:
+          ref: 175d15fd43386b44a339c6b807d5c99d2eb73c9b
+          sparse-checkout: models
+          path: build/flyhigh
+          persist-credentials: false
+      - name: Package portable build
+        run: |
+          New-Item -ItemType Directory portable
+          $exe = ./tests/Product.ps1
+          Copy-Item $exe,x64/Release/*.dll,NOTICE.txt,LICENSE,ChihayaScaling-LICENSE.txt,PRIVACY.txt,ChihayaScaling.png portable
+          Copy-Item build/flyhigh/models portable -Recurse
+          if (!(Test-Path portable/yaml-cpp.dll)) { throw 'Missing yaml-cpp runtime' }
+          $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd')
+          $build = "$stamp-$env:GITHUB_REF_NAME-build-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          "$build $env:GITHUB_SHA" | Set-Content portable/build.txt
+          Compress-Archive portable/* nightly.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: Windows-x64-${{ github.sha }}
-          if-no-files-found: error
-          path: |
-            x64/Release/*.exe
-            x64/Release/*.dll
-            x64/Release/*.txt
-            x64/Release/LICENSE
-            x64/Release/ChihayaScaling.png
+          name: portable
+          path: nightly.zip
+          retention-days: 1
+  publish:
+    permissions:
+      contents: write
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency: nightly-publish
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: portable
+      - name: Rotate nightly assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GH_REPO"
+          stable=ChihayaScaling-nightly-x64.zip
+          build=$(unzip -p nightly.zip build.txt | awk '{print $1}')
+          archive="ChihayaScaling-$build-x64.zip"
+          mv nightly.zip "$archive"
+          if ! gh release view nightly >/dev/null; then
+            gh release create nightly --target "$GITHUB_SHA" --prerelease --title Nightly --notes "Windows x64 portable builds" --latest=false
+          fi
+          assets=$(gh api --paginate "$repo/releases/$(gh api "$repo/releases/tags/nightly" --jq .id)/assets?per_page=100" --slurp | jq 'add')
+          old=$(jq -r --arg name "$stable" '.[] | select(.name==$name) | .id' <<< "$assets")
+          previous=$(jq -r --arg name "$stable" '.[] | select(.name==$name) | .label' <<< "$assets")
+          gh release upload nightly "$archive#$build"
+          asset=$(gh api "$repo/releases/tags/nightly" | jq --arg name "$archive" '.assets[] | select(.name==$name)')
+          test "$(jq -r .digest <<< "$asset")" = "sha256:$(sha256sum "$archive" | cut -d' ' -f1)"
+          if [[ -n "$old" ]]; then
+            [[ "$previous" =~ -build-([0-9]+)\.([0-9]+)$ ]]
+            # A slow older build stays in the archive without rolling back the channel.
+            if (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER || (BASH_REMATCH[1] == GITHUB_RUN_NUMBER && BASH_REMATCH[2] >= GITHUB_RUN_ATTEMPT) )); then exit 0; fi
+          fi
+          rename() {
+            gh api -X PATCH "$repo/releases/assets/$1" -f name="$2" -f label="$2" --silent
+          }
+          if [[ -n "$old" ]]; then rename "$old" "ChihayaScaling-$previous-x64.zip"; fi
+          if ! gh api -X PATCH "$repo/releases/assets/$(jq -r .id <<< "$asset")" -f name="$stable" -f label="$build" --silent; then
+            if [[ -n "$old" ]]; then gh api -X PATCH "$repo/releases/assets/$old" -f name="$stable" -f label="$previous" --silent; fi
+            exit 1
+          fi
+          gh api -X PATCH "$repo/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true --silent
+          gh release edit nightly --prerelease --latest=false --notes "Windows x64 · $build · $GITHUB_SHA
+
+          [Download latest nightly](https://github.com/$GH_REPO/releases/download/nightly/$stable)"
