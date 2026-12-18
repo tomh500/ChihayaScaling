@@ -163,6 +163,8 @@ try {
     [ChihayaControls]::Select(650,472,2)
     $null=Wait-UiEvent {param($s) $s.saved.Ratio -eq 2} "unbound autosave"
     [ChihayaControls]::Select(650,472,3)
+    [ChihayaControls]::Click(80,580)
+    [ChihayaControls]::Select(310,242,1)
     Stop-TestUi
     $process=Start-TestUi
     $initial=Wait-UiEvent {param($s) $s.state -eq "idle"} "restart"
@@ -170,9 +172,12 @@ try {
     [ChihayaControls]::Attach($process.MainWindowHandle)
     $evidence.defaultYaml=(Test-Path "$root/Profiles/default.yml") -and !$initial.saved.Executable -and
         $initial.saved.Ratio -eq 3 -and [ChihayaControls]::Index(650,472) -eq 3
-    $disabled=![ChihayaControls]::Enabled(860,580)
+    [ChihayaControls]::Click(80,580)
+    $evidence.language=(Get-Content -Raw "$root/settings.yml") -match 'en-US' -and [ChihayaControls]::Index(310,242) -eq 1
+    [ChihayaControls]::Click(80,580)
+    $disabled=![ChihayaControls]::Enabled(860,30)
     [ChihayaControls]::Select(340,30,1)
-    $selected=[ChihayaControls]::Enabled(860,580)
+    $selected=[ChihayaControls]::Enabled(860,30)
     [ChihayaControls]::Click(460,125) # Balanced
     [ChihayaControls]::Select(450,470,0) # preview
     [ChihayaControls]::Click(800,77)
@@ -194,9 +199,9 @@ try {
         [ChihayaControls]::Click(624,278)
         [ChihayaControls]::Click(624,325)
     }
-    [ChihayaControls]::Click(84,140)
+    [ChihayaControls]::Click(84,380)
     $saved=(Wait-UiEvent {param($s) $s.saved.Executable} "saved game YAML").saved
-    [ChihayaControls]::Click(860,580)
+    [ChihayaControls]::Click(860,30)
     $launch=Wait-UiEvent {param($s) $s.request} "start"
     $r=$launch.request
     $evidence.launch=$launch
@@ -209,9 +214,9 @@ try {
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
     $result['hud-region-to-engine']=$live.regions -eq 1 -and $r.regions.Count -eq 1 -and
         ($r.regions[0] -join ',') -eq '2500,2000,5000,5000'
-    [ChihayaControls]::Click(748,580)
+    [ChihayaControls]::Click(748,30)
     $paused=Wait-UiEvent {param($s) $s.state -eq "paused" -and $s.manual} "pause"
-    [ChihayaControls]::Click(748,580)
+    [ChihayaControls]::Click(748,30)
     $resumed=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.frames -gt $paused.frames} "resume"
     $result['pause-resume']=$resumed.frames -gt $paused.frames
     $evidence.pauseFrames=@($paused.frames,$resumed.frames)
@@ -228,10 +233,10 @@ try {
         $null=Wait-UiEvent {param($s) !$s.hidden} "show OSD"
         $result['osd-toggle']=$registered -and $r.osd -eq 1 -and !$live.hidden
     }
-    [ChihayaControls]::Click(860,580)
+    [ChihayaControls]::Click(860,30)
     $null=Wait-UiEvent {param($s) $s.state -eq "idle" -and !$s.active} "stop"
-    $result['start-stop']=$live.active -and $live.generated -gt 0 -and [ChihayaControls]::Enabled(860,580)
-    [ChihayaControls]::Click(62,175)
+    $result['start-stop']=$live.active -and $live.generated -gt 0 -and [ChihayaControls]::Enabled(860,30)
+    [ChihayaControls]::Click(62,340)
     [ChihayaControls]::Click(84,469)
     $bound=(Wait-UiEvent {param($s) $s.saved.AutoStart} "saved binding").saved
     Stop-TestUi
