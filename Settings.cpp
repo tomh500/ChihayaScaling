@@ -23,7 +23,7 @@ const Json defaults = Json::parse(R"({
     "SuperResolutionEnabled":true, "FrameModel":0, "MotionSize":0, "BlendMode":0,
     "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
     "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
-    "Countdown":0, "Regions":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
+    "Countdown":0, "Regions":null, "Crop":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
     "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"dx12"
 })");
 
@@ -39,6 +39,23 @@ void require(bool ok) {
 }
 } // namespace
 
+CropRect resolveCrop(const Json& crop, int w, int h) {
+    if (!validRect(crop) || w <= 0 || h <= 0) return {0, 0, w, h};
+    auto axis = [](int a, int b, int size) {
+        int first = MulDiv(a, size, 10000), end = MulDiv(b, size, 10000);
+        int minimum = std::min(64, size);
+        // Preserve the centre when a profile is reused at a lower resolution.
+        if (end - first < minimum) {
+            first = std::clamp((first + end) / 2 - minimum / 2, 0, size - minimum);
+            end = first + minimum;
+        }
+        return std::pair{first, end - first};
+    };
+    auto [x, width] = axis(crop[0], crop[2], w);
+    auto [y, height] = axis(crop[1], crop[3], h);
+    return {x, y, width, height};
+}
+
 Json settings(const Json& profile) {
     require(profile.is_object());
     auto s = defaults;
@@ -47,7 +64,7 @@ Json settings(const Json& profile) {
         auto& v = s.at(key);
         if (def.is_boolean()) require(v.is_boolean());
         if (def.is_number_integer()) require(between(v, INT_MIN, INT_MAX));
-        if ((def.is_null() || def.is_string()) && key != "Rows" && key != "Regions")
+        if ((def.is_null() || def.is_string()) && key != "Rows" && key != "Regions" && key != "Crop")
             require(v.is_string() || v.is_null());
     }
     struct Range {
@@ -75,6 +92,8 @@ Json settings(const Json& profile) {
     auto& regions = s["Regions"];
     require(regions.is_null() || (regions.is_array() && regions.size() <= 16));
     for (auto& r : regions) require(validRect(r));
+    require(s["Crop"].is_null() || validRect(s["Crop"]));
+    if (s["Crop"] == Json{0, 0, 10000, 10000}) s["Crop"] = nullptr;
     if (s["Filter"] == -1) s["Filter"] = s["Nearest"] == true ? 2 : s["Sharp"] == true ? 0 : 1;
     s["Nearest"] = s["Filter"] == 2;
     s["Sharp"] = s["Filter"] == 0;
@@ -124,6 +143,7 @@ Json request(const Json& profile) {
     return {{"command", "start"},
             {"renderer", s["Renderer"]},
             {"dxgi", dxgi},
+            {"crop", s["Crop"]},
             {"hdr", !dxgi && s["Hdr"] == true},
             {"screen", s["Screen"]},
             {"osd", s["Osd"]},
@@ -299,6 +319,8 @@ void saveProfile(const fs::path& path, const Json& profile) {
 }
 
 Config::Config(const Json& j) {
+    if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
+        crop = j.at("crop");
     requestedRenderer = renderer = j.value("renderer", "dx12");
     require(renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11");
     if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");

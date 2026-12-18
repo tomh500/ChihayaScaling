@@ -13,6 +13,7 @@ struct Layer {
     unsigned revision = 0;
 };
 struct Overlay {
+    CropRect crop{};
     Layer stats, pointer;
     uint64_t draws = 0;
     HCURSOR lastCursor{};

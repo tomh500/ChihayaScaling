@@ -203,6 +203,8 @@ void draw(ID3D11DeviceContext* ctx, const Scaling& s, const Image& src, const Im
 }
 
 struct Capture {
+    int rawW{}, rawH{};
+    CropRect crop{};
     capture::Direct3D11CaptureFramePool pool{nullptr};
     capture::GraphicsCaptureSession session{nullptr};
     com_ptr<IDXGIOutputDuplication> desktop;
@@ -230,8 +232,11 @@ void openWgc(Capture& cap, HWND hwnd, ID3D11Device* d, const Config& c) {
           "engine.captureInit");
     auto size = item.Size();
     if (size.Width <= 0 || size.Height <= 0) throw std::runtime_error("engine.restore");
-    cap.src = image(d, size.Width, size.Height, c.hdr);
-    if (c.hdr) cap.hdr = image(d, size.Width, size.Height, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    cap.rawW = size.Width;
+    cap.rawH = size.Height;
+    cap.crop = resolveCrop(c.crop, cap.rawW, cap.rawH);
+    cap.src = image(d, cap.crop.w, cap.crop.h, c.hdr);
+    if (c.hdr) cap.hdr = image(d, cap.crop.w, cap.crop.h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
     com_ptr<IDXGIDevice> dev;
     check(d->QueryInterface(__uuidof(IDXGIDevice), dev.put_void()));
     com_ptr<IInspectable> inspectable;
@@ -254,14 +259,17 @@ void openWgc(Capture& cap, HWND hwnd, ID3D11Device* d, const Config& c) {
     cap.session.StartCapture();
 }
 
-void openDesktop(Capture& cap, HWND hwnd, ID3D11Device* d, IDXGIOutput1* output) {
+void openDesktop(Capture& cap, HWND hwnd, ID3D11Device* d, IDXGIOutput1* output, const Config& c) {
     DXGI_OUTPUT_DESC desc{};
     check(output->GetDesc(&desc));
     if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) throw std::runtime_error("engine.dxBounds");
     cap.bounds = desc.DesktopCoordinates;
     RECT r{};
     if (!GetClientRect(hwnd, &r) || !r.right || !r.bottom) throw std::runtime_error("engine.restore");
-    cap.src = image(d, r.right, r.bottom);
+    cap.rawW = r.right;
+    cap.rawH = r.bottom;
+    cap.crop = resolveCrop(c.crop, cap.rawW, cap.rawH);
+    cap.src = image(d, cap.crop.w, cap.crop.h);
     check(output->DuplicateOutput(d, cap.desktop.put()), "engine.dxOutput");
 }
 
@@ -309,18 +317,27 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
             ++skipped;
         }
         auto size = f.ContentSize();
-        if (size.Width != a.w || size.Height != a.h) throw std::runtime_error("engine.resize");
+        if (size.Width != cap.rawW || size.Height != cap.rawH) throw std::runtime_error("engine.resize");
         auto access = f.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         check(access->GetInterface(__uuidof(ID3D11Texture2D), frame.put_void()), "engine.capture");
         cap.pts = f.SystemRelativeTime().count() / 10000.;
-        ctx->CopyResource(cap.hdr.texture ? cap.hdr.texture.get() : a.texture.get(), frame.get());
+        auto dest = cap.hdr.texture ? cap.hdr.texture.get() : a.texture.get();
+        if (a.w == cap.rawW && a.h == cap.rawH) {
+            ctx->CopyResource(dest, frame.get());
+        } else {
+            UINT x = cap.crop.x, y = cap.crop.y;
+            D3D11_BOX box{x, y, 0, x + a.w, y + a.h, 1};
+            ctx->CopySubresourceRegion(dest, 0, 0, 0, 0, frame.get(), 0, &box);
+        }
         f.Close();
         return true;
     }
     RECT r{};
     POINT origin{};
     if (!GetClientRect(hwnd, &r) || !ClientToScreen(hwnd, &origin)) throw std::runtime_error("engine.closed");
-    if (r.right != a.w || r.bottom != a.h) throw std::runtime_error("engine.resize");
+    if (r.right != cap.rawW || r.bottom != cap.rawH) throw std::runtime_error("engine.resize");
+    origin.x += cap.crop.x;
+    origin.y += cap.crop.y;
     auto b = cap.bounds;
     if (origin.x < b.left || origin.y < b.top || origin.x + a.w > b.right || origin.y + a.h > b.bottom)
         throw std::runtime_error("engine.dxBounds");
@@ -343,7 +360,78 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
     return true;
 }
 
+CropRect clientBox(HWND hwnd, int w, int h) {
+    RECT frame{}, client{};
+    POINT origin{};
+    if (!GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin) ||
+        (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) &&
+         !GetWindowRect(hwnd, &frame)))
+        return {0, 0, w, h};
+    int x = std::max(0L, origin.x - frame.left), y = std::max(0L, origin.y - frame.top);
+    if (x >= w || y >= h || client.right <= 0 || client.bottom <= 0) return {0, 0, w, h};
+    return {x, y, std::min<int>(client.right, w - x), std::min<int>(client.bottom, h - y)};
+}
 } // namespace
+
+// Even for DXGI, use WGC here so the editor never includes overlapping windows.
+Json captureSnapshot(HWND hwnd, bool dxgi) {
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+    struct Cleanup {
+        ~Cleanup() { winrt::uninit_apartment(); }
+    } cleanup;
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    Capture cap;
+    openWgc(cap, hwnd, d.get(), Config(Json::object()));
+    int skipped = 0;
+    auto timer = frameTimer();
+    auto deadline = Clock::now() + std::chrono::seconds(2);
+    while (!next(cap, hwnd, ctx.get(), skipped, timer.get()))
+        if (Clock::now() >= deadline) throw std::runtime_error("engine.noFrames");
+    auto [x, y, w, h] = dxgi ? clientBox(hwnd, cap.rawW, cap.rawH) : cap.crop;
+    D3D11_TEXTURE2D_DESC desc{};
+    cap.src.texture->GetDesc(&desc);
+    desc.Width = w;
+    desc.Height = h;
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    D3D11_BOX region{UINT(x), UINT(y), 0, UINT(x + w), UINT(y + h), 1};
+    ctx->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, cap.src.texture.get(), 0, &region);
+    std::vector<DWORD> pixels(size_t(w) * h);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+    for (int row = 0; row < h; ++row) {
+        auto src = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(data.pData) + row * data.RowPitch);
+        for (int col = 0; col < w; ++col) pixels[(h - 1 - row) * w + col] = src[col] | 0xff000000;
+    }
+    ctx->Unmap(staging.get(), 0);
+    constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    DWORD bytes = DWORD(pixels.size() * sizeof(DWORD));
+    BITMAPFILEHEADER file{0x4d42, offset + bytes, 0, 0, offset};
+    BITMAPINFOHEADER header{sizeof header, w, h, 1, 32, BI_RGB, bytes};
+    static std::atomic<unsigned> sequence{};
+    auto path = fs::temp_directory_path() /
+                std::format(L"fluxscale-crop-{}-{}.bmp", GetCurrentProcessId(), sequence++);
+    Json reply{{"path", utf8(path.native())}, {"width", w}, {"height", h}};
+    HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+    if (out == INVALID_HANDLE_VALUE) throw std::runtime_error("engine.capture");
+    auto write = [&](const void* p, DWORD length) {
+        DWORD done{};
+        return WriteFile(out, p, length, &done, nullptr) && done == length;
+    };
+    bool ok = write(&file, sizeof file) && write(&header, sizeof header) && write(pixels.data(), bytes);
+    CloseHandle(out);
+    if (!ok) {
+        DeleteFileW(path.c_str());
+        throw std::runtime_error("engine.capture");
+    }
+    return reply;
+}
 
 void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config& c) {
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -424,7 +512,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         }
     } unbind{captureCtx.get(), ctx.get()};
     if (c.dxgi)
-        openDesktop(cap, hwnd, source.get(), output.get());
+        openDesktop(cap, hwnd, source.get(), output.get(), c);
     else
         openWgc(cap, hwnd, source.get(), c);
     Transfer link;
@@ -512,6 +600,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     }
     ClipGuard clip;
     Overlay overlay;
+    overlay.crop = cap.crop;
     if (!output12 && (c.osd || c.independent)) {
         overlay.shader = makePass(d.get(), "overlay", dst.w, dst.h, 0).ps;
         D3D11_BLEND_DESC blend{};

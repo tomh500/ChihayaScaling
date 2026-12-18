@@ -43,6 +43,7 @@ struct Host {
 void publish(Host&, Json);
 Json status(Host&);
 Json command(Host&, const Json&);
+Json captureSnapshot(HWND, bool dxgi);
 int engineMain();
 void render(std::stop_token, Host&, HWND, DWORD, const Config&);
 int testRenderer();
