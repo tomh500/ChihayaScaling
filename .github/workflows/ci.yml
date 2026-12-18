@@ -1,0 +1,52 @@
+name: Windows CI
+on:
+  push:
+    branches: [base, based, main, dev, 'sq/**']
+    paths-ignore: ['**/*.md']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tomh500/NinaUI
+          ref: 000a61c72f664070fce165965b8802f3a80ef751
+          path: build/NinaUI
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          vcpkg integrate install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows
+      - name: Build Release x64
+        env:
+          BRANCH: ${{ github.base_ref || github.ref_name }}
+        run: |
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find MSBuild\Current\Bin\MSBuild.exe | Select-Object -First 1
+          $product = if ($env:BRANCH -in 'based','main','dev') { $env:BRANCH } else { 'base' }
+          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$product
+      - name: Run self-tests
+        run: |
+          $exe = ./tests/Product.ps1
+          $p = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-x64-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            x64/Release/*.exe
+            x64/Release/*.dll
+            x64/Release/*.txt
+            x64/Release/LICENSE
+            x64/Release/ChihayaScaling.png
