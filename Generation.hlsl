@@ -32,6 +32,38 @@ float luma(int2 p) {
     return 0.114*mem[a]+0.587*mem[a+n]+0.299*mem[a+2*n];
 }
 
+// Each tap supplies all three input planes. Keep the original 8x8 filter,
+// including its truncated support at the edges of the padded image.
+float3 downsample(Texture2D<float4> frame,int2 p) {
+    float3 sum=0;
+    float total=0;
+    [loop] for (int dy=-2;dy<6;++dy) {
+        int y=4*p.y+dy;
+        if (y<0 || y>=ih) continue;
+        float wy=1-abs((dy-1.5)/4);
+        [unroll] for (int dx=-2;dx<6;++dx) {
+            int x=4*p.x+dx;
+            if (x<0 || x>=iw) continue;
+            float weight=wy*(1-abs((dx-1.5)/4));
+            float2 uv=min(float2(x,y)+0.5,float2(sx,sy)-0.5)/float2(sx,sy);
+            sum+=weight*frame.SampleLevel(bilinear,uv,0).bgr;
+            total+=weight;
+        }
+    }
+    return sum/total;
+}
+[numthreads(8,8,1)]
+void inputPlanes(uint3 id : SV_DispatchThreadID) {
+    if (id.x>=uint(width) || id.y>=uint(height)) return;
+    float3 color;
+    [branch] if (param==0) color=downsample(first,id.xy);
+    else color=downsample(second,id.xy);
+    int i=dst+id.y*width+id.x, n=width*height;
+    mem[i]=color.x;
+    mem[i+n]=color.y;
+    mem[i+2*n]=color.z;
+}
+
 // Four adjacent pixels share weights. Four output planes share each input row.
 float pixelAt(int row, int x) {
     return x>=0 && x<iw ? mem[row+x] : 0;
@@ -166,20 +198,6 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
     int n=width*height, i=y*width+x, j=c*n+i;
     float v=0;
     switch(op) {
-    case 1: { // antialiased quarter-resolution BGR input, replicate padding
-        float total=0;
-        [loop] for (int dy=-2;dy<6;++dy) [loop] for (int dx=-2;dx<6;++dx) {
-            int2 q=4*p+int2(dx,dy);
-            float2 a=1-abs((float2(dx,dy)-1.5)/4);
-            if (any(q<0) || q.x>=iw || q.y>=ih) continue;
-            float2 uv=min(float2(q)+0.5,float2(sx,sy)-0.5)/float2(sx,sy);
-            float3 bgr=param==0 ? first.SampleLevel(bilinear,uv,0).bgr : second.SampleLevel(bilinear,uv,0).bgr;
-            v+=a.x*a.y*bgr[c];
-            total+=a.x*a.y;
-        }
-        v/=total;
-        break;
-    }
     case 2: v=readAt(input0,(p+0.5)*0.5-0.5,c); break;
     case 3: v=readAt(input0,p*2+0.5,c); break;
     case 4: v=mem[input0+j]+mem[input1+j]; break;
