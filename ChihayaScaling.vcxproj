@@ -196,6 +196,7 @@
     <ClInclude Include="Generation.h" />
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />
+    <None Include="GenerationPlus.hlsl" />
     <ClCompile Include="Overlay.cpp" />
     <ClInclude Include="Overlay.h" />
     <ClCompile Include="Transfer.cpp" />

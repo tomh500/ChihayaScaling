@@ -1,8 +1,7 @@
-// FlyHigh compute graph interpreter for D3D11. See NOTICE.txt.
+// 解析 FlyHigh 模型，生成两种后端共用的计算图并在 D3D11 上调度。来源见 NOTICE.txt。
 #include "pch.h"
 #include "ChihayaScaling.h"
 #include "Generation.h"
-#include "Resource.h"
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <fstream>
@@ -37,7 +36,7 @@ com_ptr<ID3DBlob> shader(const char* name, bool pixel = false, int resource = ID
     auto res = FindResourceW(nullptr, MAKEINTRESOURCEW(resource), RT_RCDATA);
     com_ptr<ID3DBlob> code, errors;
     const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
-    check(D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), "Generation.hlsl",
+    check(D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), name,
                      pixel ? options : nullptr, nullptr, name, pixel ? "ps_5_0" : "cs_5_0",
                      D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
     return code;
@@ -49,8 +48,8 @@ Json readJson(const fs::path& file) {
     return Json::parse(input);
 }
 
-// Frame B becomes A in the next pair. Match only frame-local operations, and
-// only when the matching B dispatch comes later so its old result is intact.
+// 上一对的 B 帧就是下一对的 A 帧。仅匹配依赖单帧的算子，并要求 B 的对应算子
+// 排在 A 后面，以免上一帧的结果在复用前被覆盖。
 std::map<int, int> encoderTwins(const Network& net) {
     std::map<int, int> twins;
     for (int i = 0; i < net.phaseStart; ++i) {
@@ -59,7 +58,7 @@ std::map<int, int> encoderTwins(const Network& net) {
         if (step.shader == 3 && p.param == 0) {
             p.param = 1;
         } else {
-            if (step.shader != 1 && step.shader != 4 && p.op != 3 && p.op != 4 && p.op != 6) continue;
+            if (step.shader != convolutionKernel && p.op != 3 && p.op != 4 && p.op != 6) continue;
             if (!twins.contains(p.a)) continue;
             p.a = twins.at(p.a);
             if (p.op == 4) {
@@ -78,7 +77,18 @@ std::map<int, int> encoderTwins(const Network& net) {
     }
     return twins;
 }
-} // namespace
+
+void enablePlus(Network& net) {
+    net.kernelCount = std::size(graphKernels);
+    for (auto& step : net.plan) {
+        const auto& p = step.constants;
+        if (step.shader != convolutionKernel || p.stride != 1 || p.w % 2 || p.h % 2) continue;
+        // 两种卷积每组均覆盖 32 列、4 个通道。Plus 每线程处理 2×2 像素，每组覆盖 4 行。
+        step.shader = plusKernel;
+        step.y = (p.h + 3) / 4;
+    }
+}
+} // 匿名命名空间
 
 Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) try {
     wchar_t exe[32768];
@@ -99,8 +109,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
 
     Network net;
     weights.resize((n + 3) & ~3);
-    // Group a tap's weights for four output channels into one aligned load.
-    // The encoder and repeated refinement passes share the same packed kernels.
+    // 同一采样点的四个输出通道权重只需一次对齐读取。编码器和各轮细化共享打包结果。
     std::map<std::tuple<int, int, int>, int> packed;
     auto packKernel = [&](int start, int inputs, int outputs) {
         auto key = std::tuple(start, inputs, outputs);
@@ -131,8 +140,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     net.passes = passes;
     net.linear = cfg.linear;
 
-    // Expand K refinements once. Slice and copy only create views. All other
-    // destinations are disjoint so the GPU may read the old flow while updating it.
+    // 一次性展开 K 轮细化。切片和复制仅创建视图，其余算子分配独立的逻辑地址，
+    // 使 GPU 能在更新光流时继续读取旧值。
     std::vector<Json> ops;
     for (auto& op : graph.at("ops")) {
         if (op.at("op") == "repeat") {
@@ -161,17 +170,12 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         args.dst = out.base;
         args.w = out.w;
         args.h = out.h;
-        if (shader == 1) args.count = out.c;
-        // TODO(Plus): dev can drop the mode check when Plus becomes the default.
-        // Keep the original kernel for stride two and partial 2x2 tiles. Both
-        // kernels share FP32 packed weights, the graph and the frame cache.
-        if (shader == 1 && cfg.plusOptimizations && args.stride == 1 && out.w % 2 == 0 && out.h % 2 == 0)
-            net.plan.push_back({4, (out.w + 31) / 32, (out.h + 3) / 4, (out.c + 3) / 4, {}, args});
-        else if (shader == 2)
+        if (shader == 2)
             net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, {}, args});
-        else if (shader == 1)
+        else if (shader == convolutionKernel) {
+            args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-        else
+        } else
             net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, shader == 3 ? 1 : out.c, {}, args});
     };
     Tensor prior{};
@@ -233,8 +237,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             for (auto& s : op.at("in")) {
                 auto v = env.at(s.get<std::string>());
                 int base = dst.base + channel * x * y;
-                // An entire tensor can be produced directly inside the concat.
-                // Slices and inputs already placed elsewhere still need a copy.
+                // 完整张量可以直接写入拼接区。切片和已绑定其他地址的输入仍需复制。
                 auto block = blocks.find(v.base);
                 if (block != blocks.end() && block->second.size == x * y * v.c && block->second.alias < 0) {
                     block->second.alias = base;
@@ -270,7 +273,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             p.param = a.zeroCount;
             valid(p.stride == 1 || p.stride == 2);
             auto conv = allocate(x / p.stride, y / p.stride, out);
-            emit(p, conv, 1);
+            emit(p, conv, convolutionKernel);
             if (name != "convex_upsample") {
                 env[key] = conv;
                 continue;
@@ -318,7 +321,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
                 auto flow = env.at("flow");
                 valid(flow.c == 4 && flow.w == x && flow.h == y);
                 if (!net.trajectory) {
-                    // Preserve the preceding pair before the encoder overwrites flow.
+                    // 编码器覆盖光流前保留上一对帧的结果。
                     prior = allocate(x, y, 4);
                     Args save;
                     save.op = 5;
@@ -383,8 +386,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.op = int(cfg.staticHud) + 2 * int(cfg.pin) + 4 * int(cfg.decisive);
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") render.op |= 8;
     if (cfg.coherent) {
-        // FH_V1 votes over a 32-pixel radius in output space. Reuse the
-        // resulting map for all linear phases of the same source pair.
+        // FH_V1 在输出画面上以 32 像素为半径投票，同一对帧的各个线性相位共用结果。
         Args vote;
         vote.iw = vis.w;
         vote.ih = vis.h;
@@ -420,8 +422,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.param = env.contains("R_t") ? env.at("R_t").base : -1;
     render.sx = float(w);
     render.sy = float(h);
-    // Every alias points to a later concat. Resolve in reverse allocation
-    // order so nested concatenations and any views share the final address.
+    // 别名总是指向随后分配的拼接区。逆序解析，让嵌套拼接和切片共用最终地址。
     used = 0;
     auto address = [&](int base) {
         auto it = std::prev(blocks.upper_bound(base));
@@ -436,9 +437,11 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             used += block.size;
         }
     }
-    // Keep only the A outputs still read outside its encoder, including views
-    // into a tensor and tensors produced directly inside concatenations.
+    // 只保留编码器外部仍会读取的 A 帧结果，包括切片和直接写入拼接区的张量。
     auto twins = cfg.fast ? encoderTwins(net) : std::map<int, int>{};
+    // TODO(Plus) dev 独立使用 Plus 时可删除此开关，始终调用 enablePlus。
+    // 步长为 2 或宽高为奇数时仍需原卷积。计算图、FP32 权重和帧间缓存由两条路径共用。
+    if (cfg.plusOptimizations) enablePlus(net);
     std::set<int> needed;
     if (!twins.empty()) {
         auto read = [&](int base) { needed.insert(std::prev(blocks.upper_bound(base))->first); };
@@ -512,8 +515,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     auto arena = buffer(d, used * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
-    for (size_t i = 0; i < graphKernelCount(cfg.plusOptimizations); ++i) {
-        auto code = shader(graphKernels[i]);
+    for (size_t i = 0; i < net.kernelCount; ++i) {
+        auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
         check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
     }
     if (cfg.scene) {
@@ -540,7 +543,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     throw std::runtime_error("engine.model");
 }
 
-// 35 cells exercise both partial query groups and a partial key tile.
+// 35 个单元同时覆盖查询组和键分块未填满的情况。
 bool testMatch(ID3D11Device* d, ID3D11DeviceContext* ctx) {
     constexpr int w = 7, h = 5, n = w * h;
     Args p;
@@ -611,7 +614,7 @@ void resetHud(ID3D11DeviceContext* ctx, Network& net) {
     UINT zero[4]{};
     if (net.history) ctx->ClearUnorderedAccessViewUint(net.history.get(), zero);
 }
-// CS inputs t0 and t1 are the same pair that will be used for interpolation.
+// t0 和 t1 已绑定本次用于插帧的两张源图。
 void detectHud(ID3D11DeviceContext* ctx, const Network& net, int w, int h) {
     auto params = net.output.get();
     ctx->CSSetConstantBuffers(0, 1, &params);
@@ -638,7 +641,7 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     if (net.history && phase == 1) detectHud(ctx, net, w, h);
     auto arena = net.arena.get();
     ctx->CSSetUnorderedAccessViews(0, 1, &arena, nullptr);
-    // Only the time-dependent portion needs to run again for 3x/4x.
+    // 三倍和四倍插帧只需重算依赖时间的部分。
     size_t begin = phase == 1 ? 0 : net.linear ? net.plan.size() : net.phaseStart;
     auto phaseTime = net.time.get();
     if (begin < net.plan.size()) ctx->CSSetConstantBuffers(1, 1, &phaseTime);
@@ -676,7 +679,7 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     ctx->CSSetShaderResources(0, 3, none);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }
-} // namespace chihaya
+} // 命名空间 chihaya
 
 namespace chihaya {
 bool sceneCut(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
@@ -737,4 +740,4 @@ bool classifyScene(Network& net, const UINT* s) {
     net.mean = mean >= 0.03 ? mean : 0;
     return ((cut || flash) && !fade) || (lost > 0.65 && astray > 0.4 && mean > 0.08);
 }
-} // namespace chihaya
+} // 命名空间 chihaya

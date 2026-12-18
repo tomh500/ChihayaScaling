@@ -1,4 +1,4 @@
-// FlyHigh pair classifier: measure the change, then search only for plausible cuts.
+// FlyHigh 帧对分类器先统计变化，仅在可能切镜时搜索位移。
 Texture2D<float4> a : register(t0);
 Texture2D<float4> b : register(t1);
 SamplerState bilinear : register(s0);

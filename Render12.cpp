@@ -51,7 +51,7 @@ struct Slot {
     Resource timing;
     bool pending = false;
 };
-} // namespace
+} // 匿名命名空间
 
 struct Render12::Data {
     Config c;
@@ -157,7 +157,7 @@ struct Render12::Data {
     D3D12_GPU_DESCRIPTOR_HANDLE view(int i) {
         return {views->GetGPUDescriptorHandleForHeapStart().ptr + stride * i};
     }
-    // Structured views carry element bounds, including for optional HUD reads.
+    // 结构化视图提供元素边界，供着色器读取可选的 HUD 数据时检查。
     void structured(int i, const Resource& res, bool writable, UINT elementBytes = 4) {
         UINT count = UINT(res->GetDesc().Width / elementBytes);
         D3D12_CPU_DESCRIPTOR_HANDLE handle{views->GetCPUDescriptorHandleForHeapStart().ptr + stride * i};
@@ -204,7 +204,7 @@ struct Render12::Data {
         return t;
     }
     com_ptr<ID3D12RootSignature> signature(bool motion) {
-        // b0 = graph step or scale options, b1 = phase or NIS coefficients.
+        // b0 存放计算图步骤或缩放选项，b1 存放插帧相位或 NIS 系数。
         D3D12_ROOT_PARAMETER params[10]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         params[0].Constants = {0, 0, motion ? 20u : 4u};
@@ -318,8 +318,7 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
     check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.targets.put())));
     a.rtvStride = d->GetDescriptorHandleIncrementSize(heap.Type);
 
-    // Capture is the only D3D11 producer for native rendering. Separate producer
-    // and consumer timelines prevent either queue from advancing the other's fence.
+    // 原生渲染只用 D3D11 捕获输入。捕获和渲染各用独立时间线，避免一条队列提前推进另一条的围栏值。
     com_ptr<ID3D11Device5> dev;
     check(source->QueryInterface(IID_PPV_ARGS(dev.put())));
     com_ptr<ID3D11DeviceContext> ctx;
@@ -380,7 +379,8 @@ void Render12::model(Network& net) {
         a.graph = a.signature(true);
         a.middle = a.texture(4, a.w, a.h);
         a.generate = a.graphics("generate", bgra, true);
-        for (size_t i = 0; i < graphKernelCount(c.plusOptimizations); ++i) a.kernels[i] = a.compute(graphKernels[i]);
+        for (size_t i = 0; i < net.kernelCount; ++i)
+            a.kernels[i] = a.compute(graphKernels[i].name, graphKernels[i].resource);
         if (c.staticHud) {
             a.hud[0] = a.compute("detectHud");
             a.hud[1] = a.compute("lockHud");
@@ -610,4 +610,4 @@ void Render12::output(bool generated, Overlay& overlay, HWND hwnd, bool hide) {
     a.submit();
     a.used[a.current] = a.serial;
 }
-} // namespace chihaya
+} // 命名空间 chihaya

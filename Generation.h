@@ -1,10 +1,12 @@
 #pragma once
+#include "Resource.h"
 #include <d3d11.h>
 #include <winrt/base.h>
 
 namespace chihaya {
 using winrt::com_ptr;
 
+// 与 Generation.hlsl 和 GenerationPlus.hlsl 的 Step 常量缓冲区保持一致。
 struct Args {
     int op = 0, dst = 0, w = 0, h = 0;
     int a = 0, b = 0, iw = 0, ih = 0;
@@ -15,11 +17,13 @@ struct Args {
 };
 static_assert(sizeof(Args) == 80);
 
-inline constexpr const char* graphKernels[] = {"evaluate", "convolution", "matchCells", "inputPlanes",
-                                               "convolutionPlus"};
-inline constexpr size_t graphKernelCount(bool plus) {
-    return std::size(graphKernels) - (plus ? 0 : 1);
-}
+struct GraphKernel {
+    const char* name;
+    int resource = IDR_GENERATION;
+};
+inline constexpr int convolutionKernel = 1, plusKernel = 4;
+inline constexpr GraphKernel graphKernels[] = {
+    {"evaluate"}, {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
@@ -39,6 +43,7 @@ struct Network {
     com_ptr<ID3D11UnorderedAccessView> results;
     double moving[3]{}, drift = 0, mean = 0;
     std::vector<Dispatch> plan, carried;
+    size_t kernelCount = plusKernel;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
     const Dispatch& step(size_t i) const { return previousPair && i < carried.size() ? carried[i] : plan[i]; }
@@ -57,4 +62,4 @@ bool classifyScene(Network&, const UINT*);
 Network loadNetwork(ID3D11Device*, int, int, const Config&);
 void interpolate(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*,
                  ID3D11VertexShader*, ID3D11RenderTargetView*, int, int, int, int, ID3D11Query* split = nullptr);
-} // namespace chihaya
+} // 命名空间 chihaya

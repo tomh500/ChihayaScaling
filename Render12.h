@@ -19,4 +19,4 @@ struct Render12 {
     void generate(Network&, int, int, double&, double&);
     void output(bool generated, Overlay&, HWND, bool);
 };
-} // namespace chihaya
+} // 命名空间 chihaya

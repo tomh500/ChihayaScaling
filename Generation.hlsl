@@ -1,5 +1,5 @@
-// Native D3D11 implementation of FlyHigh model graph operations.
-// Based on getflyhigh's model specification and engine. See NOTICE.txt.
+// D3D11 和 D3D12 共用的 FlyHigh 模型算子。
+// 依据 getflyhigh 的模型规范及引擎实现，来源见 NOTICE.txt。
 Texture2D<float4> first : register(t0);
 Texture2D<float4> second : register(t1);
 SamplerState bilinear : register(s0);
@@ -33,8 +33,7 @@ float luma(int2 p) {
     return 0.114*mem[a]+0.587*mem[a+n]+0.299*mem[a+2*n];
 }
 
-// Each tap supplies all three input planes. Keep the original 8x8 filter,
-// including its truncated support at the edges of the padded image.
+// 每次采样同时提供三个输入通道。保留原来的 8×8 滤波器，补齐后的图像边界仍截断采样范围。
 float3 downsample(Texture2D<float4> frame,int2 p) {
     float3 sum=0;
     float total=0;
@@ -65,7 +64,7 @@ void inputPlanes(uint3 id : SV_DispatchThreadID) {
     mem[i+2*n]=color.z;
 }
 
-// Four adjacent pixels share weights. Four output planes share each input row.
+// 四个相邻像素共享权重，四个输出通道共用每一行输入。
 float pixelAt(int row, int x) {
     return x>=0 && x<iw ? mem[row+x] : 0;
 }
@@ -77,8 +76,7 @@ void convolution(uint3 id : SV_DispatchThreadID) {
     float4 sum[4];
     [unroll] for (int outPlane=0;outPlane<4;++outPlane) sum[outPlane]=scalarWeight(bias+min(c+outPlane,count-1));
     int start=kernel+id.z*channels*9;
-    // Concatenations may include a zero-initialized hidden state. Skip its
-    // exact zero terms while keeping the original weight and input strides.
+    // 拼接输入可能包含全零的初始隐藏状态。跳过这些通道，仍按原来的跨度访问权重和输入。
     [loop] for (int ci=0;ci<channels-param;++ci) {
         int i=ci<offset ? ci : ci+param;
         [unroll] for (int j=0;j<3;++j) {
@@ -113,63 +111,9 @@ void convolution(uint3 id : SV_DispatchThreadID) {
     }
 }
 
-// A stride-one 2x2 output shares its 4x4 input footprint and nine weight
-// vectors across four pixels, preserving the tap order of each FP32 sum.
-float4 tileRow(int row, int x) {
-    return float4(x>0 ? mem[row-1] : 0, mem[row], mem[row+1], x+2<width ? mem[row+2] : 0);
-}
-[numthreads(16,2,1)]
-void convolutionPlus(uint3 id : SV_DispatchThreadID) {
-    int x=id.x*2, y=id.y*2, c=id.z*4;
-    if (x>=width || y>=height) return;
-    int firstTap=kernel+id.z*channels*9;
-    float4 base;
-    [unroll] for (int k=0;k<4;++k) base[k]=scalarWeight(bias+min(c+k,count-1));
-    float4 s0=base, s1=base, s2=base, s3=base;
-    int pos=y*width+x, plane=width*height;
-    [loop] for (int ci=0;ci<channels-param;++ci) {
-        int i=ci<offset ? ci : ci+param;
-        int start=firstTap+i*9, row=input0+pos+i*plane;
-        float4 a=y>0 ? tileRow(row-width,x) : 0;
-        float4 b=tileRow(row,x);
-        float4 d=tileRow(row+width,x);
-        float4 e=y+2<height ? tileRow(row+2*width,x) : 0;
-        [unroll] for (int j=0;j<3;++j) {
-            float4 u=j==0 ? a : j==1 ? b : d;
-            float4 v=j==0 ? b : j==1 ? d : e;
-            int tap=start+j*3;
-            float4 k0=weights[tap], k1=weights[tap+1], k2=weights[tap+2];
-            s0+=u.x*k0;
-            s0+=u.y*k1;
-            s0+=u.z*k2;
-            s1+=u.y*k0;
-            s1+=u.z*k1;
-            s1+=u.w*k2;
-            s2+=v.x*k0;
-            s2+=v.y*k1;
-            s2+=v.z*k2;
-            s3+=v.y*k0;
-            s3+=v.z*k1;
-            s3+=v.w*k2;
-        }
-    }
-    [unroll] for (int m=0;m<4;++m) {
-        int ch=c+m;
-        if (ch<count) {
-            float4 z=float4(s0[m],s1[m],s2[m],s3[m]);
-            if (slope>=0) z=z<0 ? z*scalarWeight(slope+ch) : z;
-            int addr=dst+ch*plane+pos;
-            mem[addr]=z.x;
-            mem[addr+1]=z.y;
-            mem[addr+width]=z.z;
-            mem[addr+width+1]=z.w;
-        }
-    }
-}
-
 #ifndef OUTPUT_PIXEL
-// FlyHigh 0ced994, gmatch.wgsl. Each group shares 32 keys between 16 queries.
-// A stride of 17 float4s avoids bank conflicts when lanes read different rows.
+// 参考 FlyHigh 0ced994 的 gmatch.wgsl，每组 16 个查询共享 32 个键。
+// 每行占 17 个 float4，避免线程同时读取不同行时发生存储体冲突。
 groupshared float4 queries[16*17], keys[32*17];
 groupshared float inverseNorm[32];
 groupshared float2 cellXY[32];
@@ -213,7 +157,7 @@ void matchCells(uint3 group : SV_GroupID,uint tid : SV_GroupIndex) {
             cellXY[tid]=float2((tile+tid)%uint(width),(tile+tid)/uint(width));
         }
         GroupMemoryBarrierWithGroupSync();
-        // Keep the dot products independent, then merge in key order.
+        // 先独立计算点积，再按键的顺序合并。
         float2 dots=0;
         [unroll] for (uint c=0;c<16;c++) {
             float4 v=queries[row*17+c];
@@ -231,7 +175,7 @@ void matchCells(uint3 group : SV_GroupID,uint tid : SV_GroupIndex) {
             }
         }
     }
-    // Reuse the key tile for the 16 partial softmax results per query.
+    // 复用键的共享存储区，暂存每个查询的 16 份局部 softmax 结果。
     GroupMemoryBarrierWithGroupSync();
     keys[tid]=float4(peak,sum,center);
     GroupMemoryBarrierWithGroupSync();
@@ -310,7 +254,7 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
     case 16: v=abs(luma(p+int2(1,0))-luma(p))+abs(luma(p+int2(0,1))-luma(p)); break;
     case 17: v=2/(1+exp(-mem[input0+j]))-1; break;
     case 18: {
-        // FH_Contrail follows A back through the previous pair on the 1/8 grid.
+        // FH_Contrail 在八分之一分辨率的网格上，将 A 帧追溯至上一对帧。
         float2 fa=float2(mem[input0+i],mem[input0+n+i]);
         float2 fb=float2(mem[input0+2*n+i],mem[input0+3*n+i]);
         float2 d=fb-fa, prior=d;
@@ -365,8 +309,8 @@ float mapAt(int base,float2 p,int c) {
     return lerp(lerp(maps[k+q.y*iw+q.x],maps[k+q.y*iw+r.x],f.x),
                 lerp(maps[k+r.y*iw+q.x],maps[k+r.y*iw+r.x],f.x),f.y);
 }
-// FluxScale StaticHud uses FlyHigh's four-frame full-resolution detector.
-// Store age, number of witnessed movements and tile lock separately from model memory.
+// FluxScale 的 StaticHud 使用 FlyHigh 的四帧全分辨率检测。
+// 持续帧数、观察到的移动次数和分块锁定状态单独存储，避免与模型内存混用。
 RWStructuredBuffer<uint> hudState : register(u1);
 StructuredBuffer<uint> ages : register(t5);
 int2 pixel(int2 p) { return clamp(p,0,int2(width,height)-1); }
@@ -385,8 +329,7 @@ bool hasDetail(int2 p) {
     return false;
 }
 bool movingAround(int2 p) {
-    // Use a single loop. FXC /O3 can fold an early return inside nested
-    // loop/unroll into a constant false, dropping every motion sample.
+    // 保留单层循环。FXC /O3 可能将嵌套循环展开后的提前返回折叠为恒假，漏掉全部运动采样。
     uint moved=0;
     [loop] for(uint k=0;k<40 && moved==0;++k) {
         uint i=k%8;
@@ -437,7 +380,7 @@ void lockHud(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint li:SV_Gro
     }
 }
 #endif
-// 'op' contains render options when the output constant buffer is bound.
+// 绑定输出常量缓冲区后，op 存放渲染选项。
 float protect(int2 p) {
     if(offset && protection[p]>0)return 1;
     if(op&1){
@@ -447,7 +390,7 @@ float protect(int2 p) {
     }
     return 0;
 }
-// A warped sample can straddle a protected edge even if its centre misses it.
+// 形变后的采样范围可能跨过保护区边缘，即使中心点仍在保护区外。
 bool touchesHud(float2 uv) {
     int2 p=int2(round(uv*float2(width,height)-0.5));
     [unroll] for(int i=0;i<9;i++)
@@ -455,8 +398,7 @@ bool touchesHud(float2 uv) {
     return false;
 }
 
-// Keys cubic (a = -0.75). Fold the positive central taps into one
-// bilinear fetch per axis, omitting the four corners as in render_tex.
+// Keys 三次插值（a = -0.75）。每个轴把中央正权重项合为一次双线性采样，按 render_tex 略去四角。
 float3 cubicTaps(float f) {
     float left=-0.75*f*(1-f)*(1-f), right=-0.75*f*f*(1-f);
     return float3(left,1-left-right,right);
@@ -476,7 +418,7 @@ float3 sampleFrame(Texture2D<float4> frame,float2 uv) {
               +frame.SampleLevel(bilinear,float2(center.x,origin.y+2)/size,0).rgb*y.z;
     return (row*y.y+col*x.y)/(y.y+x.y*(1-y.y));
 }
-// Evaluate the 5x5 FH_Pin statistics only when the warped sources disagree.
+// 仅在两张源图形变后存在差异时计算 FH_Pin 的 5×5 邻域统计量。
 float pinWeight(int2 p,float error) {
     if(error<=0.01 || dot(abs(first[p].rgb-second[p].rgb),1.0/3)>=0.1)return 0;
     float es=0,s1=0,s2=0;
@@ -503,7 +445,7 @@ float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
     float2 edge=min(4,(float2(iw,ih)-1)*0.5);
     float2 q=clamp(p,edge,float2(iw,ih)-1-edge);
     float k=linearPhase*(t-0.5);
-    // Locate this phase's sample in the shared half-time maps.
+    // 在共用的中间时刻光流图中定位当前相位的采样点。
     if(k!=0) {
         float2 origin=p;
         [unroll] for(int j=0;j<2;j++) {
