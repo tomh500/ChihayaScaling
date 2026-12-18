@@ -4,6 +4,23 @@
 namespace chihaya {
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
+    {"crop","Border crop","边框裁剪"},
+    {"cropStart","Start crop","开始裁剪"},
+    {"cropClear","Restore","恢复"},
+    {"cropNone","No border crop","未裁剪边框"},
+    {"cropActive","Cropped · L {:.1f}% · T {:.1f}% · R {:.1f}% · B {:.1f}%","已裁剪 · 左 {:.1f}% · 上 {:.1f}% · 右 {:.1f}% · 下 {:.1f}%"},
+    {"cropHint","Drag the edges, corners or inside of the frame, or fine-tune each side in pixels below.","拖动边框、四角或选区内部裁剪最终显示的窗口，也可在下方按像素微调各边裁剪量。"},
+    {"cropDimensions","Original {} × {}  →  Cropped {} × {}  (L {} · T {} · R {} · B {} px)","原窗口 {} × {}  →  裁剪后 {} × {}  （左 {} · 上 {} · 右 {} · 下 {} px）"},
+    {"cropLeft","Left trim (px)","左侧裁剪 (px)"},
+    {"cropTop","Top trim (px)","顶部裁剪 (px)"},
+    {"cropRight","Right trim (px)","右侧裁剪 (px)"},
+    {"cropBottom","Bottom trim (px)","底部裁剪 (px)"},
+    {"recapture","Recapture","重新捕获"},
+    {"cropReset","Restore full frame","恢复完整画面"},
+    {"cropApply","Apply crop","应用裁剪"},
+    {"cropWait","Capturing window…","正在捕获窗口画面…"},
+    {"cropError","Could not capture the window","捕获窗口画面失败"},
+    {"cancel","Cancel","取消"},
     {"appPage","App settings","软件设置"},
     {"advancedFrames","Advanced frame generation","高级插帧设置"},
     {"render","Rendering and capture","渲染与捕获"},
