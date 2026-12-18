@@ -1,0 +1,22 @@
+#pragma once
+#include <d3d11.h>
+#include <dxgi1_4.h>
+#include <winrt/base.h>
+
+namespace chihaya {
+struct Network;
+struct Overlay;
+struct Render12 {
+    struct Data;
+    std::unique_ptr<Data> data;
+    Render12(IDXGIFactory2*, IDXGIAdapter*, ID3D11Device*, HWND, DXGI_SWAP_CHAIN_DESC1&, int, int, const Config&);
+    ~Render12();
+    winrt::com_ptr<IDXGISwapChain1> chain;
+    void model(Network&);
+    void input(ID3D11Texture2D*);
+    bool cut(Network&, double);
+    void reset();
+    void generate(Network&, int, int, double&, double&);
+    void output(bool generated, Overlay&, HWND, bool);
+};
+} // namespace chihaya

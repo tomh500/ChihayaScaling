@@ -31,6 +31,13 @@ bool create(Dib& dib, int w, int h) {
     return true;
 }
 void upload(ID3D11Device* d, Layer& layer, DWORD* pixels, int w, int h) {
+    if (!d) {
+        layer.w = w;
+        layer.h = h;
+        layer.pixels.assign(pixels, pixels + w * h);
+        ++layer.revision;
+        return;
+    }
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = w;
     desc.Height = h;
@@ -82,7 +89,7 @@ void updateStats(ID3D11Device* d, Overlay& o, const Config& c, const Json& s, co
         std::format("1% {}  GPU {:.1f}+{:.1f} ms",
                     s.value("low_fps", 0.) > 0 ? std::format("{:.0f}", s.at("low_fps").get<double>()) : "-",
                     s.value("pair_ms", 0.), s.value("mid_ms", 0.)),
-        std::format("D3D11   {:.2f} ms    ×{:.1f}", s.value("surface_ms", 0.), s.value("factor", 1.)),
+        std::format("{}   {:.2f} ms    ×{:.1f}", s.at("renderer").get<std::string>(), s.value("surface_ms", 0.), s.value("factor", 1.)),
         s.value("adapter_busy", -1) < 0 ? "GPU   —" : std::format("GPU    {}%", s.value("adapter_busy", 0)),
         s.value("dedicated_mib", -1) < 0 ? "VRAM   —" : std::format("VRAM    {} MiB", s.value("dedicated_mib", 0)),
         std::format("Δ   {:.1f} ms", s.value("delay_ms", 0.)),
@@ -124,6 +131,13 @@ void drawOverlay(ID3D11Device* d, ID3D11DeviceContext* ctx, Overlay& o, const Co
         ctx->PSSetShaderResources(0, 1, &srv);
         ctx->Draw(3, 0);
     };
+    layoutOverlay(d, o, c, hwnd, w, h, sw, sh, hide, draw);
+    ctx->OMSetBlendState(nullptr, nullptr, ~0u);
+    ctx->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int w, int h, int sw, int sh,
+                   bool hide, const DrawLayer& draw) {
     CURSORINFO ci{sizeof ci};
     RECT r{};
     auto overTarget = [&] {
@@ -138,14 +152,12 @@ void drawOverlay(ID3D11Device* d, ID3D11DeviceContext* ctx, Overlay& o, const Co
         float x = w * 0.5f + (ci.ptScreenPos.x - r.left + 0.5f - sw * 0.5f) * k - o.hotspot.x * scale;
         float y = h * 0.5f + (ci.ptScreenPos.y - r.top + 0.5f - sh * 0.5f) * k - o.hotspot.y * scale;
         draw(o.pointer, x, y, 128 * scale, 128 * scale);
-        if (o.pointer.view) ++o.draws;
+        if (o.pointer.view || !o.pointer.pixels.empty()) ++o.draws;
     }
     if (!hide && c.osd) {
         float x = float(std::min(o.stats.w, w)), y = float(std::min(o.stats.h, h));
         draw(o.stats, c.corner % 2 ? w - x : 0, c.corner >= 2 ? h - y : 0, x, y);
     }
-    ctx->OMSetBlendState(nullptr, nullptr, ~0u);
-    ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
 void ClipGuard::apply(HWND hwnd) {

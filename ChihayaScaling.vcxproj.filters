@@ -38,6 +38,8 @@
     <ClCompile Include="Profiles.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Settings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Render.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="Render12.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="Render12.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Generation.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Generation.h"><Filter>头文件</Filter></ClInclude>
     <None Include="Scene.hlsl"><Filter>源文件</Filter></None>

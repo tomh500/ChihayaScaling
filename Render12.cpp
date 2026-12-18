@@ -1,0 +1,610 @@
+#include "pch.h"
+#include "ChihayaScaling.h"
+#include "Render12.h"
+#include "Generation.h"
+#include "Overlay.h"
+#include "Phases.h"
+#include "Resource.h"
+#include <d3d11_4.h>
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <d3dcompiler.h>
+
+namespace chihaya {
+namespace {
+using Resource = com_ptr<ID3D12Resource>;
+using Pipeline = com_ptr<ID3D12PipelineState>;
+constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
+constexpr auto common = D3D12_RESOURCE_STATE_COMMON;
+constexpr auto target = D3D12_RESOURCE_STATE_RENDER_TARGET;
+constexpr auto pixels = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+constexpr auto dest = D3D12_RESOURCE_STATE_COPY_DEST;
+constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+void check(HRESULT hr) {
+    if (FAILED(hr)) {
+        OutputDebugStringA(std::format("DX12 HRESULT 0x{:08X}\n", unsigned(hr)).c_str());
+        throw std::runtime_error("engine.dx12");
+    }
+}
+com_ptr<ID3DBlob> compile(int id, const char* name, const char* profile) {
+    auto res = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
+    com_ptr<ID3DBlob> blob, errors;
+    const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
+    auto hr = D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), name,
+                         id == IDR_GENERATION && profile[0] == 'p' ? options : nullptr, nullptr, name, profile,
+                         D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.put(), errors.put());
+    if (errors) OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+    check(hr);
+    return blob;
+}
+struct Texture {
+    Resource res;
+    int w = 0, h = 0, index = 0;
+};
+struct Slot {
+    com_ptr<ID3D12CommandAllocator> allocator;
+    UINT64 done = 0;
+    std::vector<Resource> uploads;
+    Texture layers[2];
+    unsigned revisions[2]{};
+    Resource timing;
+    bool pending = false;
+};
+} // namespace
+
+struct Render12::Data {
+    Config c;
+    int w, h, ow, oh;
+    com_ptr<ID3D12Device> d;
+    com_ptr<ID3D12InfoQueue> debug;
+    com_ptr<ID3D12CommandQueue> queue;
+    com_ptr<ID3D12GraphicsCommandList> cmd;
+    com_ptr<IDXGISwapChain3> swap;
+    com_ptr<ID3D12DescriptorHeap> views, targets;
+    UINT stride = 0, rtvStride = 0;
+    com_ptr<ID3D12RootSignature> graph, blit;
+    com_ptr<ID3DBlob> vs;
+    Pipeline scale, rcas, pack, unpack, overlay, generate, kernels[5], detector[4];
+    Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
+    Resource weights, arena, history, stats, zeros, readback, coefficients;
+    com_ptr<ID3D12QueryHeap> timestamps;
+    UINT64 frequency = 0;
+    bool clear = true;
+    com_ptr<ID3D11DeviceContext4> ctx;
+    com_ptr<ID3D11Texture2D> bridge[2];
+    com_ptr<ID3D11Fence> ready11, done11;
+    com_ptr<ID3D12Fence> ready, done;
+    UINT64 serial = 0, copies = 0, used[2]{};
+    int current = 0, index = 0;
+    Slot slots[6];
+    winrt::handle event;
+    Data(const Config& cfg, int width, int height, int outW, int outH)
+        : c(cfg), w(width), h(height), ow(outW), oh(outH) {}
+    ~Data() {
+        if (serial && done && done->GetCompletedValue() < serial &&
+            SUCCEEDED(done->SetEventOnCompletion(serial, event.get()))) WaitForSingleObject(event.get(), 5000);
+        if (debug) {
+            auto count = debug->GetNumStoredMessages();
+            for (UINT64 i = 0; i < std::min(count, UINT64(25)); ++i) {
+                SIZE_T bytes = 0;
+                debug->GetMessage(i, nullptr, &bytes);
+                std::vector<BYTE> temp(bytes);
+                auto message = reinterpret_cast<D3D12_MESSAGE*>(temp.data());
+                if (SUCCEEDED(debug->GetMessage(i, message, &bytes))) fprintf(stderr, "%s\n", message->pDescription);
+            }
+        }
+    }
+    void wait(UINT64 value) {
+        if (done->GetCompletedValue() < value) {
+            check(done->SetEventOnCompletion(value, event.get()));
+            if (WaitForSingleObject(event.get(), 5000) != WAIT_OBJECT_0) throw std::runtime_error("engine.timeout");
+        }
+        if (done->GetCompletedValue() == UINT64_MAX) throw std::runtime_error("engine.lost");
+    }
+    void begin() {
+        index = (index + 1) % 6;
+        auto& slot = slots[index];
+        wait(slot.done);
+        slot.uploads.clear();
+        check(slot.allocator->Reset());
+        check(cmd->Reset(slot.allocator.get(), nullptr));
+        auto heap = views.get();
+        cmd->SetDescriptorHeaps(1, &heap);
+        cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    }
+    void submit() {
+        check(cmd->Close());
+        ID3D12CommandList* list = cmd.get();
+        queue->ExecuteCommandLists(1, &list);
+        check(queue->Signal(done.get(), serial + 1));
+        slots[index].done = ++serial;
+    }
+    void transition(const Resource& resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Transition = {resource.get(), D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
+        cmd->ResourceBarrier(1, &b);
+    }
+    void barrier(const Resource& resource) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        b.UAV.pResource = resource.get();
+        cmd->ResourceBarrier(1, &b);
+    }
+    Resource buffer(UINT64 size, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES state, bool writable = false) {
+        D3D12_HEAP_PROPERTIES heap{type};
+        D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_BUFFER, 0, size, 1, 1, 1, DXGI_FORMAT_UNKNOWN,
+                                  {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+        if (writable) desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        Resource res;
+        check(d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(res.put())));
+        return res;
+    }
+    Resource upload(const void* src, size_t bytes, size_t rows = 1, size_t pitch = 0) {
+        if (!pitch) pitch = bytes;
+        auto res = buffer(rows * pitch, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* ptr;
+        D3D12_RANGE empty{};
+        check(res->Map(0, &empty, &ptr));
+        for (size_t y = 0; y < rows; ++y)
+            memcpy(static_cast<char*>(ptr) + y * pitch, static_cast<const char*>(src) + y * bytes, bytes);
+        res->Unmap(0, nullptr);
+        return res;
+    }
+    D3D12_GPU_DESCRIPTOR_HANDLE srv(const Texture& t) {
+        return {views->GetGPUDescriptorHandleForHeapStart().ptr + stride * t.index};
+    }
+    D3D12_GPU_DESCRIPTOR_HANDLE view(int i) {
+        return {views->GetGPUDescriptorHandleForHeapStart().ptr + stride * i};
+    }
+    // Structured views carry element bounds, including for optional HUD reads.
+    void structured(int i, const Resource& res, bool writable) {
+        UINT count = UINT(res->GetDesc().Width / 4);
+        D3D12_CPU_DESCRIPTOR_HANDLE handle{views->GetCPUDescriptorHandleForHeapStart().ptr + stride * i};
+        if (writable) {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
+            desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            desc.Buffer.NumElements = count;
+            desc.Buffer.StructureByteStride = 4;
+            d->CreateUnorderedAccessView(res.get(), nullptr, &desc, handle);
+        } else {
+            D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+            desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            desc.Buffer.NumElements = count;
+            desc.Buffer.StructureByteStride = 4;
+            d->CreateShaderResourceView(res.get(), &desc, handle);
+        }
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv(const Texture& t) {
+        return {targets->GetCPUDescriptorHandleForHeapStart().ptr + rtvStride * t.index};
+    }
+    Texture texture(int id, int width, int height, DXGI_FORMAT format = bgra, bool shared = false,
+                    const void* data = nullptr) {
+        Texture t{{}, width, height, id};
+        D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(width), UINT(height), 1, 1, format,
+                                  {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN};
+        if (!data) desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (shared) desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
+        check(d->CreateCommittedResource(&heap, shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE, &desc,
+                                         data ? dest : common, nullptr, IID_PPV_ARGS(t.res.put())));
+        d->CreateShaderResourceView(t.res.get(), nullptr, {views->GetCPUDescriptorHandleForHeapStart().ptr + stride * id});
+        if (!data) d->CreateRenderTargetView(t.res.get(), nullptr, rtv(t));
+        if (data) {
+            UINT bytes = width * (format == bgra ? 4 : 1), pitch = (bytes + 255) & ~255u;
+            auto src = upload(data, bytes, height, pitch);
+            D3D12_TEXTURE_COPY_LOCATION a{src.get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            a.PlacedFootprint.Footprint = {format, UINT(width), UINT(height), 1, pitch};
+            D3D12_TEXTURE_COPY_LOCATION b{t.res.get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            cmd->CopyTextureRegion(&b, 0, 0, 0, &a, nullptr);
+            transition(t.res, dest, pixels);
+            slots[index].uploads.push_back(std::move(src));
+        }
+        return t;
+    }
+    com_ptr<ID3D12RootSignature> signature(bool motion) {
+        // b0 = graph step or scale options, b1 = phase or NIS coefficients.
+        D3D12_ROOT_PARAMETER params[10]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[0].Constants = {0, 0, motion ? 20u : 4u};
+        params[1].ParameterType = motion ? D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS : D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[1].Constants = {1, 0, 4};
+        D3D12_DESCRIPTOR_RANGE ranges[8]{};
+        UINT regs[] = {0, 1, 4, 2, 3, 5, 0, 1};
+        for (int i = 0; i < 8; ++i) {
+            auto& p = params[i + 2];
+            ranges[i] = {i < 6 ? D3D12_DESCRIPTOR_RANGE_TYPE_SRV : D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, regs[i], 0, 0};
+            p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            p.DescriptorTable = {1, ranges + i};
+        }
+        D3D12_STATIC_SAMPLER_DESC s{};
+        s.Filter = !motion && c.nearest ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+        s.MaxLOD = D3D12_FLOAT32_MAX;
+        D3D12_ROOT_SIGNATURE_DESC desc{motion ? 10u : 3u, params, 1, &s};
+        com_ptr<ID3DBlob> blob, errors;
+        check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
+        com_ptr<ID3D12RootSignature> result;
+        check(d->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(result.put())));
+        return result;
+    }
+    Pipeline graphics(const char* name, DXGI_FORMAT format = bgra, bool motion = false, bool blend = false) {
+        auto ps = compile(motion ? IDR_GENERATION : IDR_SHADER, name, "ps_5_0");
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
+        p.pRootSignature = motion ? graph.get() : blit.get();
+        p.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+        p.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+        p.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        p.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        p.RasterizerState.DepthClipEnable = TRUE;
+        p.BlendState.RenderTarget[0] = {blend, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
+            D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD, D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL};
+        p.SampleMask = ~0u;
+        p.SampleDesc.Count = p.NumRenderTargets = 1;
+        p.RTVFormats[0] = format;
+        p.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        Pipeline result;
+        check(d->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(result.put())));
+        return result;
+    }
+    Pipeline compute(const char* name, int id = IDR_GENERATION) {
+        auto cs = compile(id, name, "cs_5_0");
+        D3D12_COMPUTE_PIPELINE_STATE_DESC p{};
+        p.pRootSignature = graph.get();
+        p.CS = {cs->GetBufferPointer(), cs->GetBufferSize()};
+        Pipeline result;
+        check(d->CreateComputePipelineState(&p, IID_PPV_ARGS(result.put())));
+        return result;
+    }
+    Texture& frame(int i) { return pack ? encoded[i] : input[i]; }
+    void viewport(const Texture& dst, float x, float y, float width, float height) {
+        D3D12_VIEWPORT vp{x, y, width, height, 0, 1};
+        D3D12_RECT clip{0, 0, dst.w, dst.h};
+        cmd->RSSetViewports(1, &vp);
+        cmd->RSSetScissorRects(1, &clip);
+        auto view = rtv(dst);
+        cmd->OMSetRenderTargets(1, &view, FALSE, nullptr);
+    }
+    void draw(const Pipeline& pipeline, const Texture& src, const Texture& dst, float ratio = 0) {
+        transition(dst.res, common, target);
+        const float black[] = {0, 0, 0, 1};
+        cmd->ClearRenderTargetView(rtv(dst), black, 0, nullptr);
+        float k = fitScale(float(dst.w), float(dst.h), float(src.w), float(src.h), ratio);
+        float rw = std::min(float(dst.w), src.w * k), rh = std::min(float(dst.h), src.h * k);
+        viewport(dst, (dst.w - rw) / 2, (dst.h - rh) / 2, rw, rh);
+        cmd->SetGraphicsRootSignature(blit.get());
+        cmd->SetPipelineState(pipeline.get());
+        float options[] = {float(src.w), float(src.h), c.strength, 0};
+        cmd->SetGraphicsRoot32BitConstants(0, 4, options, 0);
+        if (coefficients) cmd->SetGraphicsRootConstantBufferView(1, coefficients->GetGPUVirtualAddress());
+        cmd->SetGraphicsRootDescriptorTable(2, srv(src));
+        cmd->DrawInstanced(3, 1, 0, 0);
+        transition(dst.res, target, common);
+    }
+};
+
+Render12::~Render12() = default;
+Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* source, HWND window,
+                   DXGI_SWAP_CHAIN_DESC1& desc, int w, int h, const Config& cfg)
+    : data(std::make_unique<Data>(cfg, w, h, desc.Width, desc.Height)) {
+    auto& a = *data;
+    if (!GetModuleHandleW(L"d3d12.dll") && !LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
+        throw std::runtime_error("engine.dx12");
+    if (GetEnvironmentVariableW(L"CHIHAYA_DX12_DEBUG", nullptr, 0)) {
+        static std::once_flag enabled;
+        std::call_once(enabled, [] {
+            com_ptr<ID3D12Debug> debug;
+            check(D3D12GetDebugInterface(IID_PPV_ARGS(debug.put())));
+            debug->EnableDebugLayer();
+        });
+    }
+    check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(a.d.put())));
+    auto d = a.d.get();
+    a.debug = a.d.try_as<ID3D12InfoQueue>();
+    D3D12_COMMAND_QUEUE_DESC q{direct};
+    check(d->CreateCommandQueue(&q, IID_PPV_ARGS(a.queue.put())));
+    a.event.attach(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!a.event) throw std::runtime_error("engine.dx12");
+    for (auto& slot : a.slots)
+        check(d->CreateCommandAllocator(direct, IID_PPV_ARGS(slot.allocator.put())));
+    check(d->CreateCommandList(0, direct, a.slots[0].allocator.get(), nullptr, IID_PPV_ARGS(a.cmd.put())));
+    check(a.cmd->Close());
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.views.put())));
+    a.stride = d->GetDescriptorHandleIncrementSize(heap.Type);
+    heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 24};
+    check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.targets.put())));
+    a.rtvStride = d->GetDescriptorHandleIncrementSize(heap.Type);
+
+    // Capture is the only D3D11 producer for native rendering. Separate producer
+    // and consumer timelines prevent either queue from advancing the other's fence.
+    com_ptr<ID3D11Device5> dev;
+    check(source->QueryInterface(IID_PPV_ARGS(dev.put())));
+    com_ptr<ID3D11DeviceContext> ctx;
+    source->GetImmediateContext(ctx.put());
+    check(ctx->QueryInterface(IID_PPV_ARGS(a.ctx.put())));
+    auto fence = [&](auto& native, auto& other) {
+        check(d->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(native.put())));
+        winrt::handle handle;
+        check(d->CreateSharedHandle(native.get(), nullptr, GENERIC_ALL, nullptr, handle.put()));
+        check(dev->OpenSharedFence(handle.get(), IID_PPV_ARGS(other.put())));
+    };
+    fence(a.ready, a.ready11);
+    fence(a.done, a.done11);
+    bool native = cfg.renderer == "dx12";
+    for (int i = 0; i < 2; ++i) {
+        a.input[i] = a.texture(i, w, h, native ? desc.Format : bgra, true);
+        winrt::handle handle;
+        check(d->CreateSharedHandle(a.input[i].res.get(), nullptr, GENERIC_ALL, nullptr, handle.put()));
+        check(dev->OpenSharedResource1(handle.get(), IID_PPV_ARGS(a.bridge[i].put())));
+    }
+    a.blit = a.signature(false);
+    a.vs = compile(IDR_SHADER, "screen", "vs_5_0");
+    const char* filters[] = {cfg.sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame", "lanczos", "easu", "nis", "bicubic"};
+    a.scale = a.graphics(filters[cfg.filter]);
+    if (cfg.filter == 4) {
+        float k = fitScale(float(a.ow), float(a.oh), float(w), float(h), cfg.ratio);
+        a.temp = a.texture(5, std::max(1, int(std::round(w * k))), std::max(1, int(std::round(h * k))));
+        a.rcas = a.graphics("rcas");
+    }
+    if (cfg.filter == 5) {
+        float table[128][8]{};
+        for (int i = 0; i < 128; ++i)
+            for (int j = 0; j < 6; ++j) table[i][j] = phases[i][j] / 10000.f;
+        a.coefficients = a.upload(table, sizeof table);
+    }
+    if (cfg.hdr) {
+        if (native) {
+            a.pack = a.graphics("packHDR");
+            for (int i = 0; i < 2; ++i) a.encoded[i] = a.texture(2 + i, w, h);
+        }
+        a.hdr = a.texture(6, a.ow, a.oh);
+        a.unpack = a.graphics("unpackHDR", desc.Format);
+    }
+    if (cfg.independent || cfg.osd) a.overlay = a.graphics("overlay", desc.Format, false, true);
+    check(factory->CreateSwapChainForHwnd(a.queue.get(), window, &desc, nullptr, nullptr, chain.put()));
+    a.swap = chain.as<IDXGISwapChain3>();
+    for (int i = 0; i < 2; ++i) {
+        auto& b = a.back[i];
+        b = {{}, a.ow, a.oh, 8 + i};
+        check(a.swap->GetBuffer(i, IID_PPV_ARGS(b.res.put())));
+        d->CreateRenderTargetView(b.res.get(), nullptr, a.rtv(b));
+    }
+}
+
+void Render12::model(Network& net) {
+    auto& a = *data;
+    auto& c = a.c;
+    if (!a.graph) {
+        a.graph = a.signature(true);
+        a.middle = a.texture(4, a.w, a.h);
+        a.generate = a.graphics("generate", bgra, true);
+        const char* names[] = {"evaluate", "convolution", "matchCells", "detectHud", "lockHud"};
+        for (int i = 0; i < (c.staticHud ? 5 : 3); ++i) a.kernels[i] = a.compute(names[i]);
+        if (c.scene) {
+            const char* steps[] = {"compare", "cells", "movement", "summarize"};
+            for (int i = 0; i < 4; ++i) a.detector[i] = a.compute(steps[i], IDR_SCENE);
+            a.stats = a.buffer(4 * (10 + 96 * 54 * 2 + 216), D3D12_HEAP_TYPE_DEFAULT, dest, true);
+            a.readback = a.buffer(40, D3D12_HEAP_TYPE_READBACK, dest);
+        }
+        UINT cells = c.staticHud ? a.w * a.h + ((a.w + 7) / 8) * ((a.h + 7) / 8) : 1;
+        a.history = a.buffer(cells * 4, D3D12_HEAP_TYPE_DEFAULT, uav, true);
+        a.zeros = a.upload(std::vector<UINT>(std::max(10u, cells)).data(), std::max(10u, cells) * 4);
+        D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 18};
+        check(a.d->CreateQueryHeap(&desc, IID_PPV_ARGS(a.timestamps.put())));
+        check(a.queue->GetTimestampFrequency(&a.frequency));
+        for (auto& s : a.slots) s.timing = a.buffer(24, D3D12_HEAP_TYPE_READBACK, dest);
+    }
+    auto arena = a.buffer(net.arenaBytes, D3D12_HEAP_TYPE_DEFAULT, uav, true);
+    auto bytes = net.rawWeights.size() * sizeof(float);
+    auto weights = a.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, dest);
+    auto upload = a.upload(net.rawWeights.data(), bytes);
+    a.wait(a.serial);
+    a.begin();
+    if (!a.mask.res) {
+        if (c.regions.empty()) {
+            unsigned char zero = 0;
+            a.mask = a.texture(7, 1, 1, DXGI_FORMAT_R8_UNORM, false, &zero);
+        } else {
+            auto mask = protectionMask(c.regions, a.w, a.h);
+            a.mask = a.texture(7, a.w, a.h, DXGI_FORMAT_R8_UNORM, false, mask.data());
+        }
+    }
+    a.cmd->CopyBufferRegion(weights.get(), 0, upload.get(), 0, bytes);
+    a.transition(weights, dest, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    a.submit();
+    a.wait(a.serial);
+    a.weights = std::move(weights);
+    a.arena = std::move(arena);
+    a.structured(22, a.weights, false);
+    a.structured(23, a.arena, false);
+    a.structured(24, a.history, false);
+    a.structured(25, a.arena, true);
+    a.structured(26, a.history, true);
+    if (a.stats) a.structured(27, a.stats, true);
+    net.rawWeights = {};
+    for (auto& slot : a.slots) slot.pending = false;
+    a.clear = true;
+}
+
+void Render12::reset() { data->clear = true; }
+
+void Render12::input(ID3D11Texture2D* frame) {
+    auto& a = *data;
+    int i = a.current ^= 1;
+    if (a.used[i]) check(a.ctx->Wait(a.done11.get(), a.used[i]));
+    a.ctx->CopyResource(a.bridge[i].get(), frame);
+    check(a.ctx->Signal(a.ready11.get(), ++a.copies));
+    a.ctx->Flush();
+    check(a.queue->Wait(a.ready.get(), a.copies));
+    if (a.pack) {
+        a.begin();
+        a.draw(a.pack, a.input[i], a.encoded[i]);
+        a.submit();
+        a.used[i] = a.serial;
+    }
+}
+
+bool Render12::cut(Network& net, double budgetMs) {
+    auto& a = *data;
+    if (!a.stats || budgetMs <= 0) return false;
+    a.begin();
+    auto cmd = a.cmd.get();
+    cmd->CopyBufferRegion(a.stats.get(), 0, a.zeros.get(), 0, 40);
+    a.transition(a.stats, dest, uav);
+    cmd->SetComputeRootSignature(a.graph.get());
+    cmd->SetComputeRootDescriptorTable(2, a.srv(a.frame(1 - a.current)));
+    cmd->SetComputeRootDescriptorTable(3, a.srv(a.frame(a.current)));
+    cmd->SetComputeRootDescriptorTable(8, a.view(27));
+    constexpr UINT groups[][3] = {{6, 3, 1}, {12, 9, 1}, {12, 9, 2}, {4, 1, 1}};
+    for (int i = 0; i < 4; ++i) {
+        cmd->SetPipelineState(a.detector[i].get());
+        cmd->Dispatch(groups[i][0], groups[i][1], groups[i][2]);
+        a.barrier(a.stats);
+    }
+    a.transition(a.stats, uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    cmd->CopyBufferRegion(a.readback.get(), 0, a.stats.get(), 0, 40);
+    a.transition(a.stats, D3D12_RESOURCE_STATE_COPY_SOURCE, dest);
+    a.submit();
+    a.used[0] = a.used[1] = a.serial;
+    auto start = std::chrono::steady_clock::now();
+    while (a.done->GetCompletedValue() < a.serial) {
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budgetMs)
+            return false;
+        std::this_thread::yield();
+    }
+    void* ptr;
+    check(a.readback->Map(0, nullptr, &ptr));
+    bool result = classifyScene(net, static_cast<UINT*>(ptr));
+    a.readback->Unmap(0, nullptr);
+    return result;
+}
+
+void Render12::generate(Network& net, int phase, int factor, double& pair, double& mid) {
+    auto& a = *data;
+    a.begin();
+    auto cmd = a.cmd.get();
+    for (auto& slot : a.slots) {
+        if (!slot.pending || slot.done > a.done->GetCompletedValue()) continue;
+        slot.pending = false;
+        void* ptr;
+        check(slot.timing->Map(0, nullptr, &ptr));
+        auto ticks = static_cast<UINT64*>(ptr);
+        auto smooth = [&](double& old, UINT64 delta) {
+            double value = 1000. * delta / a.frequency;
+            old = old ? old * .8 + value * .2 : value;
+        };
+        if (ticks[0] < ticks[1] && ticks[1] < ticks[2]) {
+            smooth(pair, ticks[1] - ticks[0]);
+            smooth(mid, ticks[2] - ticks[1]);
+        }
+        slot.timing->Unmap(0, nullptr);
+    }
+    auto mark = [&](int offset) {
+        if (phase == 1) cmd->EndQuery(a.timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, a.index * 3 + offset);
+    };
+    mark(0);
+    float time[] = {net.linear ? .5f : float(phase) / factor, net.previousPair ? 1.f : 0.f, 0.f, 0.f};
+    auto first = a.srv(a.frame(1 - a.current)), second = a.srv(a.frame(a.current));
+    cmd->SetComputeRootSignature(a.graph.get());
+    cmd->SetComputeRoot32BitConstants(1, 4, time, 0);
+    cmd->SetComputeRootDescriptorTable(2, first);
+    cmd->SetComputeRootDescriptorTable(3, second);
+    cmd->SetComputeRootDescriptorTable(5, a.view(22));
+    cmd->SetComputeRootDescriptorTable(8, a.view(25));
+    if (a.c.staticHud && phase == 1) {
+        if (a.clear) {
+            a.transition(a.history, uav, dest);
+            cmd->CopyBufferRegion(a.history.get(), 0, a.zeros.get(), 0, a.history->GetDesc().Width);
+            a.transition(a.history, dest, uav);
+            a.clear = false;
+        }
+        cmd->SetComputeRoot32BitConstants(0, 20, &net.render, 0);
+        cmd->SetComputeRootDescriptorTable(9, a.view(26));
+        for (int i : {3, 4}) {
+            cmd->SetPipelineState(a.kernels[i].get());
+            cmd->Dispatch((a.w + 7) / 8, (a.h + 7) / 8, 1);
+            a.barrier(a.history);
+        }
+    }
+    size_t begin = phase == 1 ? 0 : net.linear ? net.plan.size() : net.phaseStart;
+    int previous = -1;
+    for (size_t i = begin; i < net.plan.size(); ++i) {
+        if (int(i) == net.phaseStart) mark(1);
+        auto& step = net.plan[i];
+        if (step.shader != previous) cmd->SetPipelineState(a.kernels[step.shader].get());
+        previous = step.shader;
+        cmd->SetComputeRoot32BitConstants(0, 20, &step.constants, 0);
+        cmd->Dispatch(step.x, step.y, step.z);
+        if (i + 1 < net.plan.size()) a.barrier(a.arena);
+    }
+    if (net.phaseStart == int(net.plan.size())) mark(1);
+    if (net.linear) {
+        time[0] = float(phase) / factor;
+        time[2] = 1;
+    }
+    a.transition(a.arena, uav, pixels);
+    a.transition(a.history, uav, pixels);
+    a.transition(a.middle.res, common, target);
+    a.viewport(a.middle, 0, 0, float(a.w), float(a.h));
+    cmd->SetGraphicsRootSignature(a.graph.get());
+    cmd->SetPipelineState(a.generate.get());
+    cmd->SetGraphicsRoot32BitConstants(0, 20, &net.render, 0);
+    cmd->SetGraphicsRoot32BitConstants(1, 4, time, 0);
+    cmd->SetGraphicsRootDescriptorTable(2, first);
+    cmd->SetGraphicsRootDescriptorTable(3, second);
+    cmd->SetGraphicsRootDescriptorTable(4, a.srv(a.mask));
+    cmd->SetGraphicsRootDescriptorTable(6, a.view(23));
+    cmd->SetGraphicsRootDescriptorTable(7, a.view(24));
+    cmd->DrawInstanced(3, 1, 0, 0);
+    a.transition(a.middle.res, target, common);
+    a.transition(a.history, pixels, uav);
+    a.transition(a.arena, pixels, uav);
+    if (phase == 1) {
+        mark(2);
+        auto& slot = a.slots[a.index];
+        cmd->ResolveQueryData(a.timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, a.index * 3, 3, slot.timing.get(), 0);
+        slot.pending = true;
+    }
+    a.submit();
+    a.used[0] = a.used[1] = a.serial;
+}
+
+void Render12::output(bool generated, Overlay& overlay, HWND hwnd, bool hide) {
+    auto& a = *data;
+    a.begin();
+    auto& src = generated ? a.middle : a.frame(a.current);
+    auto& screen = a.back[a.swap->GetCurrentBackBufferIndex()];
+    auto& dst = a.unpack ? a.hdr : screen;
+    if (a.rcas) {
+        a.draw(a.scale, src, a.temp);
+        a.draw(a.rcas, a.temp, dst, 1);
+    } else {
+        a.draw(a.scale, src, dst, a.c.ratio);
+    }
+    if (a.unpack) a.draw(a.unpack, a.hdr, screen);
+    if (a.overlay) {
+        a.transition(screen.res, common, target);
+        auto draw = [&](const Layer& layer, float x, float y, float w, float h) {
+            if (layer.pixels.empty()) return;
+            int id = &layer == &overlay.stats;
+            auto& slot = a.slots[a.index];
+            auto& image = slot.layers[id];
+            if (slot.revisions[id] != layer.revision) {
+                image = a.texture(10 + a.index * 2 + id, layer.w, layer.h, bgra, false, layer.pixels.data());
+                slot.revisions[id] = layer.revision;
+            }
+            a.viewport(screen, x, y, w, h);
+            a.cmd->SetPipelineState(a.overlay.get());
+            a.cmd->SetGraphicsRootDescriptorTable(2, a.srv(image));
+            a.cmd->DrawInstanced(3, 1, 0, 0);
+        };
+        layoutOverlay(nullptr, overlay, a.c, hwnd, a.ow, a.oh, a.w, a.h, hide, draw);
+        a.transition(screen.res, target, common);
+    }
+    a.submit();
+    a.used[a.current] = a.serial;
+}
+} // namespace chihaya

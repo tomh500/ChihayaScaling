@@ -24,7 +24,7 @@ const Json defaults = Json::parse(R"({
     "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
     "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
     "Countdown":0, "Regions":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
-    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true
+    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"dx12"
 })");
 
 bool between(const Json& n, int min, int max) { return n.is_number_integer() && n >= min && n <= max; }
@@ -64,6 +64,7 @@ Json settings(const Json& profile) {
         {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
         {"Corner", 0, 3},      {"Color", 0, 2}};
     for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
+    require(s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" || s["Renderer"] == "dx11");
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
@@ -121,6 +122,7 @@ Json request(const Json& profile) {
     Json gpu = s["GpuId"];
     if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
     return {{"command", "start"},
+            {"renderer", s["Renderer"]},
             {"dxgi", dxgi},
             {"hdr", !dxgi && s["Hdr"] == true},
             {"screen", s["Screen"]},
@@ -294,6 +296,8 @@ void saveProfile(const fs::path& path, const Json& profile) {
 }
 
 Config::Config(const Json& j) {
+    requestedRenderer = renderer = j.value("renderer", "dx12");
+    require(renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11");
     if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");
     model = j.value("model", "flyhighfg");
     responsive = j.value("responsive", false);
@@ -308,6 +312,7 @@ Config::Config(const Json& j) {
     color = std::clamp(j.value("color", 0), 0, 2);
     captureGpu = std::clamp(j.value("capture_gpu", 0), 0, 2);
     transfer = std::clamp(j.value("transfer", 0), 0, 2);
+    if (renderer == "dx11") transfer = 1;
     int limitIndex = j.value("transfer_size", 0);
     limit = limitIndex == 1 ? 1440 : limitIndex == 2 ? 1080 : 0;
     fallback = j.value("gpu_fallback", true);

@@ -203,6 +203,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox transfer(win, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(win, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(win, choices({"auto", "0", "1", "2", "3"}));
+    ui::ComboBox renderer(win, choices({"dx12", "dx11-enhanced", "dx11"}));
+    constexpr const char* engines[] = {"dx12", "dx11-enhanced", "dx11"};
     ui::CheckBox fallback(win, tr("gpuFallback"));
     ui::TextBox pointerScale(win), fontSize(win);
     gpu.position(240, 216).size(316, 32);
@@ -210,15 +212,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     fallback.position(240, 352).size(316, 32);
     transfer.position(604, 216).size(316, 32);
     limit.position(604, 300).size(316, 32);
-    passes.position(240, 477).size(190, 32);
-    pointerScale.position(462, 477).size(194, 32);
-    fontSize.position(702, 477).size(190, 32);
+    renderer.position(240, 477).size(274, 32);
+    passes.position(530, 477).size(126, 32);
+    pointerScale.position(670, 477).size(126, 32);
+    fontSize.position(810, 477).size(110, 32);
     ui::CheckBox smart(win, tr("smart")), scene(win, tr("sceneGuard")), autoStart(win, tr("autoStart"));
     scene.position(604, 337).size(316, 28);
     smart.position(604, 369).size(316, 28);
     autoStart.position(32, 163).size(162, 30);
     ui::Widget* graphics[] = {&gpu,      &captureGpu,   &transfer, &limit, &passes,
-                              &fallback, &pointerScale, &fontSize, &scene};
+                              &fallback, &pointerScale, &fontSize, &scene, &renderer};
     ui::ComboBox series(win, choices({"rowFps", "timeChart", "loadChart"}));
     ui::Button freeze(win, tr("pause")), exportFile(win, tr("export"));
     auto rowOptions =
@@ -332,7 +335,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto& shortcut : shortcuts) shortcut.enabled(edit);
         gpu.enabled(edit);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
-        transfer.enabled(canTransfer);
+        renderer.enabled(edit);
+        transfer.enabled(canTransfer && renderer.value() != 2);
         limit.enabled(canTransfer);
         fallback.enabled(edit);
         fontSize.enabled(edit);
@@ -413,6 +417,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         next.update({{"Gpu", device > 2 ? 0 : device},
                     {"GpuId", device >= 3 ? devices.at(device - 3).at("id") : Json(nullptr)},
                     {"CaptureCard", captureGpu.value()},
+                    {"Renderer", engines[renderer.value()]},
                     {"Transfer", transfer.value()},
                     {"TransferLimit", limit.value()},
                     {"FallbackEnabled", fallback.checked()},
@@ -496,7 +501,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (int i = 0; i < int(devices.size()); ++i)
             if (devices[i]["id"] == cfg["GpuId"]) gpu.value(i + 3);
         captureGpu.value(cfg["CaptureCard"]);
-        transfer.value(cfg["Transfer"]);
+        for (int i = 0; i < 3; ++i)
+            if (cfg["Renderer"] == engines[i]) renderer.value(i);
+        transfer.value(renderer.value() == 2 ? 1 : cfg["Transfer"].get<int>());
         limit.value(cfg["TransferLimit"]);
         fallback.checked(cfg["FallbackEnabled"]);
         passes.value(cfg["MotionPasses"]);
@@ -821,6 +828,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         win.redraw({{604, 318}, {305, 26}});
     });
     for (auto box : {&full, &filter, &mode, &cursor, &captureGpu}) box->on_change(update);
+    renderer.on_change([&] {
+        if (renderer.value() == 2) transfer.value(1);
+        update();
+    });
     api.on_change([&] {
         update();
         win.redraw({{42, 590}, {652, 26}});
@@ -892,6 +903,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             auto message = std::format("{} × {}  →  {} × {}     ·     {} → {} FPS", s["width"].get<int>(),
                                        s["height"].get<int>(), s["output_width"].get<int>(),
                                        s["output_height"].get<int>(), s["fps"].get<int>(), s["output_fps"].get<int>());
+            message += "    ·    " + s.value("renderer", "");
             if (s.value("recovered", false))
                 message += "    ·    " + tr("gpuRetried");
             else if (s.value("cross_gpu", false))
@@ -1007,9 +1019,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(240, 266, 314, tr("captureCard"), 16, true);
             text(604, 180, 314, tr("transferMode"), 16, true);
             text(604, 266, 314, tr("transferSize"), 15, true);
-            text(240, 438, 200, tr("motionPasses"), 14, true);
-            text(462, 438, 230, tr("cursorScale"), 14, true);
-            text(702, 438, 194, tr("font"), 14, true);
+            text(240, 438, 274, tr("renderer"), 14, true);
+            text(530, 438, 126, tr("motionPasses"), 14, true);
+            text(670, 438, 126, tr("cursorScale"), 14, true);
+            text(810, 438, 110, tr("font"), 14, true);
         } else if (section == 1) {
             text(240, 175, 318, tr("outputSettings"), 18, true);
             text(240, 215, 208, tr("target"));

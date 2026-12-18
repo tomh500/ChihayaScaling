@@ -5,11 +5,24 @@
 namespace chihaya {
 using winrt::com_ptr;
 
+struct Args {
+    int op = 0, dst = 0, w = 0, h = 0;
+    int a = 0, b = 0, iw = 0, ih = 0;
+    int channels = 0, stride = 1, kernel = 0, bias = 0;
+    int slope = -1, param = 0, offset = 0, count = 0;
+    float scale = 1, value = 0, sx = 0, sy = 0;
+};
+static_assert(sizeof(Args) == 80);
+
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
+    Args constants;
 };
 struct Network {
+    Args render;
+    std::vector<float> rawWeights;
+    UINT arenaBytes = 0;
     std::string model;
     int width = 0, height = 0, passes = 0;
     com_ptr<ID3D11ComputeShader> detectHud, lockHud;
@@ -33,6 +46,7 @@ void resetHud(ID3D11DeviceContext*, Network&);
 bool testMatch(ID3D11Device*, ID3D11DeviceContext*);
 void detectHud(ID3D11DeviceContext*, const Network&, int, int);
 bool sceneCut(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*, double);
+bool classifyScene(Network&, const UINT*);
 Network loadNetwork(ID3D11Device*, int, int, const Config&);
 void interpolate(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*,
                  ID3D11VertexShader*, ID3D11RenderTargetView*, int, int, int, int, ID3D11Query* split = nullptr);

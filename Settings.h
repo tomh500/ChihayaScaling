@@ -18,6 +18,7 @@ Json loadProfile(const fs::path& path);
 void saveProfile(const fs::path& path, const Json& profile);
 
 struct Config {
+    std::string renderer, requestedRenderer;
     Json regions;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr;
     int filter, factor, queue, latency;

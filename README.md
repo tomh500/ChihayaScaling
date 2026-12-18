@@ -9,6 +9,7 @@
 | `source` | 跟踪 [FlyHigh Engine](https://github.com/getflyhigh/flyhigh-engine) 的 `flyhigh/main`，直接核对 Rust 引擎、模型和着色器。 |
 | `upstream` | 跟踪 [FluxScale](https://github.com/kldhsh123/FluxScale) 的 `fluxscale/main`，保留原版工程。 |
 | `base` | C++ 和 NinaUI 移植基线，以完整复现 FluxScale 行为为目标。 |
+| `based` | 保留原版界面布局的独立复刻分支，按 FluxScale 窗口与控件对照。 |
 | `dev` | 从通过验收的 `base` 开始独立开发。引擎和模型升级直接对照 FlyHigh 最新版本。 |
 | `main` | 发布经过 `dev` 集成和回归的版本，沿用其选定的 FlyHigh 提交。 |
 
@@ -54,7 +55,9 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 | model、FlyHigh 计算图 | `Generation.cpp`、`Generation.hlsl`、`Scene.hlsl`。三套模型、固定 2/3/4 倍、自适应、场景切换检测、手动和静态 HUD 保护、细节保护和混合模式。 |
 | cursor、osd、usage、History | `Overlay.cpp`、`Monitor.cpp`。独立光标及范围限制、监控叠加、帧间隔、GPU 计数器、历史曲线和 CSV。 |
 
-当前渲染、计算采用 D3D11 和 HLSL，跨显卡性能模式另用 D3D12 拷贝队列。原版采用 wgpu 和 DX12。计算图使用 FP32 工作缓冲和原版 FP16 权重。FG2 和 FG2s 会保留前一帧对的运动轨迹，支持 Contrail 开关。鼠标视角补偿尚未移植，`mouse` 暂按 `on` 处理。原版的异步队列、内核优化、精确运动估计、Pacer 完整调度策略、重复纹理修复、静态 HUD 检测和智能降载仍有差异。当前 Pacer 根据源帧间隔、交换链刷新统计、GPU 开销和目标上限选取倍率。源帧间隔用最近 32 个间隔的截尾均值估计，遇到持续变速时重新估计。固定倍率只受超时、切镜和降载等保护限制。配置中的未移植字段可保留，尚不影响输出。
+默认 `dx12` 使用原生 D3D12 计算、插帧、缩放、叠加和呈现。`dx11-enhanced` 采用 D3D11 插帧和 D3D12 缩放呈现。`dx11` 只用 D3D11 渲染，禁用 D3D12 跨卡传输。Windows WGC 和 DXGI 捕获提供 D3D11 纹理，跨卡预缩放在捕获侧执行。`Render12.cpp` 用共享纹理和双向 GPU 栅栏衔接，输入图像无需逐帧读回 CPU。可在显卡页切换引擎。启用自动回退时，DX12 初始化失败可切至兼容模式。运行状态的 `requested_renderer`、`renderer`、`compute_api` 和 `present_api` 区分请求及实际路径。
+
+计算图使用 FP32 工作缓冲和原版 FP16 权重。FG2 和 FG2s 会保留前一帧对的运动轨迹，支持 Contrail 开关。鼠标视角补偿尚未移植，`mouse` 暂按 `on` 处理。原版的异步队列、内核优化、精确运动估计、Pacer 完整调度策略、重复纹理修复、静态 HUD 检测和智能降载仍有差异。当前 Pacer 根据源帧间隔、交换链刷新统计、GPU 开销和目标上限选取倍率。源帧间隔用最近 32 个间隔的截尾均值估计，遇到持续变速时重新估计。固定倍率只受超时、切镜和降载等保护限制。配置中的未移植字段可保留，尚不影响输出。
 
 主窗口和输出窗口都由 NinaUI 创建和管理，同一个进程只使用一个 NinaUI 会话。控件、事件、计时器、文件选择和 Canvas 绘制使用公开接口。全局热键、拖动中读取鼠标位置与按键状态、原生窗口图标、无激活置顶和捕获排除由 `Windows.cpp` 补充。引擎使用 DXGI 所需的窗口句柄，独立光标和监控纹理仍通过系统位图接口生成。
 

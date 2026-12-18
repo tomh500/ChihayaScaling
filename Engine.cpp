@@ -34,6 +34,12 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                 break;
             } catch (const std::runtime_error& e) {
                 std::string_view key = e.what();
+                if (cfg.fallback && cfg.renderer != "dx11" && key == "engine.dx12") {
+                    cfg.renderer = "dx11";
+                    cfg.transfer = 1;
+                    cfg.recovered = true;
+                    continue;
+                }
                 if (cfg.fallback && (key == "engine.transfer" || key == "engine.adapter" || key == "engine.gpuInit" ||
                                      key == "engine.lost" || key == "engine.surface" || key == "engine.gpuError" ||
                                      key == "engine.captureInit" || key == "engine.streamInit")) {

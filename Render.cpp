@@ -5,6 +5,7 @@
 #include "Phases.h"
 #include "Resource.h"
 #include "Generation.h"
+#include "Render12.h"
 #include "Overlay.h"
 #include "Transfer.h"
 #include "Monitor.h"
@@ -484,17 +485,25 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     if (c.vrr && !tearing) throw std::runtime_error("engine.noTearing");
     if ((c.vrr || c.nosync) && tearing) desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     com_ptr<IDXGISwapChain1> chain;
-    check(factory->CreateSwapChainForHwnd(d.get(), outputWindow, &desc, nullptr, nullptr, chain.put()),
-          "engine.surface");
+    auto& a = cross ? remote : cap.src;
+    bool native = c.renderer == "dx12";
+    std::unique_ptr<Render12> output12;
+    if (c.renderer != "dx11") {
+        output12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), outputWindow, desc, a.w, a.h, c);
+        chain = output12->chain;
+    } else {
+        check(factory->CreateSwapChainForHwnd(d.get(), outputWindow, &desc, nullptr, nullptr, chain.put()),
+              "engine.surface");
+        check(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), dst.texture.put_void()));
+        check(d->CreateRenderTargetView(dst.texture.get(), nullptr, dst.target.put()));
+    }
     factory->MakeWindowAssociation(outputWindow, DXGI_MWA_NO_ALT_ENTER);
     if (c.hdr) check(chain.as<IDXGISwapChain3>()->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
-    check(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), dst.texture.put_void()));
-    check(d->CreateRenderTargetView(dst.texture.get(), nullptr, dst.target.put()));
-    auto& a = cross ? remote : cap.src;
-    auto scaling = pipeline(d.get(), c, a.w, a.h, dst.w, dst.h);
+    Scaling scaling{};
+    if (!native) scaling = pipeline(d.get(), c, a.w, a.h, dst.w, dst.h);
     Scaling pack{}, unpack{};
     Image encoded;
-    if (c.hdr) {
+    if (c.hdr && !native) {
         pack.vs = unpack.vs = scaling.vs;
         pack.sampler = unpack.sampler = scaling.sampler;
         pack.scale = makePass(d.get(), "packHDR", a.w, a.h, 0);
@@ -503,7 +512,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     }
     ClipGuard clip;
     Overlay overlay;
-    if (c.osd || c.independent) {
+    if (!output12 && (c.osd || c.independent)) {
         overlay.shader = makePass(d.get(), "overlay", dst.w, dst.h, 0).ps;
         D3D11_BLEND_DESC blend{};
         auto& rt = blend.RenderTarget[0];
@@ -522,10 +531,21 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     bool late = false;
     Network net;
     Image previous, middle;
+    auto loadGraph = [&] {
+        auto next = loadNetwork(native ? nullptr : d.get(), a.w, a.h, motion);
+        if (native) output12->model(next);
+        net = std::move(next);
+    };
+    auto resetHistory = [&] {
+        if (native) output12->reset();
+        resetHud(ctx.get(), net);
+    };
     if (c.fg) {
-        net = loadNetwork(d.get(), a.w, a.h, motion);
-        previous = image(d.get(), a.w, a.h, c.hdr);
-        middle = image(d.get(), a.w, a.h, true);
+        loadGraph();
+        if (!native) {
+            previous = image(d.get(), a.w, a.h, c.hdr);
+            middle = image(d.get(), a.w, a.h, true);
+        }
     }
     Usage usage;
     monitorGpu(usage, gpu.AdapterLuid);
@@ -541,9 +561,14 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     int generated = 0, submitted = 0;
     int frames = 0, skipped = 0, count = 0, pacedFactor = 1;
     auto present = [&](const Image& frame) {
-        draw(ctx.get(), scaling, frame, c.hdr ? encoded : dst);
-        if (c.hdr) draw(ctx.get(), unpack, encoded, dst);
-        drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
+        if (output12) {
+            if (!native) output12->input(frame.texture.get());
+            output12->output(native && &frame == &middle, overlay, hwnd, host.hide);
+        } else {
+            draw(ctx.get(), scaling, frame, c.hdr ? encoded : dst);
+            if (c.hdr) draw(ctx.get(), unpack, encoded, dst);
+            drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
+        }
         double begin = milliseconds();
         check(chain->Present(c.nosync || c.vrr ? 0 : 1, desc.Flags ? DXGI_PRESENT_ALLOW_TEARING : 0), "engine.surface");
         double current = milliseconds();
@@ -586,7 +611,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             }
             paused = false;
             resumeAfter = milliseconds();
-            resetHud(ctx.get(), net);
+            resetHistory();
             havePair = false;
             previousSubmit = 0;
             intervals.clear();
@@ -632,7 +657,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             transferFrame(link, captureCtx.get(), ctx.get(), (resized.texture ? resized : raw).texture.get(),
                           (c.hdr ? remoteHdr : remote).texture.get());
         }
-        if (c.hdr) draw(ctx.get(), pack, cross ? remoteHdr : cap.hdr, a);
+        if (native && !c.captureOnly)
+            output12->input((c.hdr ? (cross ? remoteHdr : cap.hdr) : a).texture.get());
+        else if (!native && c.hdr)
+            draw(ctx.get(), pack, cross ? remoteHdr : cap.hdr, a);
         auto now = Clock::now();
         double dt = cap.pts - last;
         last = cap.pts;
@@ -641,7 +669,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         double arrival = milliseconds();
         double age = std::max(0., arrival - cap.pts);
         if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
-            if (havePair) resetHud(ctx.get(), net);
+            if (havePair) resetHistory();
             havePair = false;
             guard.resetTiming();
             budget.credit = 0;
@@ -681,10 +709,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 late = true;
             }
             if (gov.shed) factor = frames % 2 ? std::min(factor, 2) : 1;
-            if (factor > 1 && sceneCut(ctx.get(), net, previous.view.get(), a.view.get(),
-                                       std::clamp((period * 1.1 - age) * 0.15, 0., 1.5))) {
+            double sceneBudget = std::clamp((period * 1.1 - age) * 0.15, 0., 1.5);
+            if (factor > 1 && (native ? output12->cut(net, sceneBudget) :
+                               sceneCut(ctx.get(), net, previous.view.get(), a.view.get(), sceneBudget))) {
                 ++cuts;
-                resetHud(ctx.get(), net);
+                resetHistory();
                 factor = 1;
             }
             double interval = std::min(40., dropped ? std::min(dt, period) : dt);
@@ -697,8 +726,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                     if (generated == before) ++guard.bypassed;
                     break;
                 }
-                auto query = i == 1 ? sampleGpu(meter, d.get(), ctx.get()) : nullptr;
-                interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(), middle.target.get(),
+                auto query = !native && i == 1 ? sampleGpu(meter, d.get(), ctx.get()) : nullptr;
+                if (native)
+                    output12->generate(net, i, factor, meter.pair, meter.mid);
+                else
+                    interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(), middle.target.get(),
                             a.w, a.h, i, factor, query ? query->split.get() : nullptr);
                 if (query) {
                     ctx->End(query->end.get());
@@ -729,7 +761,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         if (c.fg) {
             net.previousPair = generated > before;
             lastArrival = arrival;
-            std::swap(previous, a);
+            if (!native) std::swap(previous, a);
             havePair = true;
         }
         ++frames;
@@ -752,7 +784,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 // Keep the existing graph until the new one is completely initialized.
                 int old = std::exchange(motion.internal, nextSize);
                 try {
-                    net = loadNetwork(d.get(), a.w, a.h, motion);
+                    loadGraph();
                     ++adjustments;
                 } catch (...) {
                     motion.internal = old;
@@ -792,6 +824,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 sorted.size() < 100 ? 0 : 1000. * slow / std::accumulate(sorted.begin(), sorted.begin() + slow, 0.);
             std::sort(captureAge.begin(), captureAge.end());
             Json report = {{"state", "running"},
+                           {"renderer", c.renderer},
+                           {"requested_renderer", c.requestedRenderer},
+                           {"compute_api", native ? "D3D12" : "D3D11"},
+                           {"present_api", output12 ? "D3D12" : "D3D11"},
                            {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
                            {"p95_ms", captureAge[(95 * count - 1) / 100]},
                            {"surface_ms", presentTime / std::max(1, submitted)},
@@ -846,7 +882,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                                                {"k", net.passes}, {"pin", c.pin}, {"contrail", net.trajectory},
                                                {"blend", c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},
                                                {"linear", net.linear}} : Json(nullptr);
-            if (c.osd) updateStats(d.get(), overlay, c, report, intervals);
+            if (c.osd) updateStats(output12 ? nullptr : d.get(), overlay, c, report, intervals);
             publish(host, std::move(report));
             captureAge.clear();
             presentTime = 0;

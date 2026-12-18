@@ -76,7 +76,8 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>bcrypt.lib;pdh.lib;d3d12.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;windowsapp.lib;comctl32.lib;msimg32.lib;gdiplus.lib;d2d1.lib;dwrite.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <DelayLoadDLLs>d3d12.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <AdditionalDependencies>delayimp.lib;bcrypt.lib;pdh.lib;d3d12.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;windowsapp.lib;comctl32.lib;msimg32.lib;gdiplus.lib;d2d1.lib;dwrite.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
@@ -172,6 +173,8 @@
     <ClCompile Include="Profiles.cpp" />
     <ClCompile Include="Settings.cpp" />
     <ClCompile Include="Render.cpp" />
+    <ClCompile Include="Render12.cpp" />
+    <ClInclude Include="Render12.h" />
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
     <None Include="Scene.hlsl" />

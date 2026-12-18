@@ -19,14 +19,6 @@ void check(HRESULT result) {
 struct Tensor {
     int base, w, h, c;
 };
-struct Args {
-    int op = 0, dst = 0, w = 0, h = 0;
-    int a = 0, b = 0, iw = 0, ih = 0;
-    int channels = 0, stride = 1, kernel = 0, bias = 0;
-    int slope = -1, param = 0, offset = 0, count = 0;
-    float scale = 1, value = 0, sx = 0, sy = 0;
-};
-static_assert(sizeof(Args) == 80);
 
 com_ptr<ID3D11Buffer> buffer(ID3D11Device* d, UINT bytes, UINT flags, const void* init = nullptr) {
     D3D11_BUFFER_DESC desc{bytes, init ? D3D11_USAGE_IMMUTABLE : D3D11_USAGE_DEFAULT, flags};
@@ -74,8 +66,10 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     for (int i = 0; i < n; ++i) weights[i] = DirectX::PackedVector::XMConvertHalfToFloat(half[i]);
 
     Network net;
-    auto weightsBuffer = buffer(d, n * 4, D3D11_BIND_SHADER_RESOURCE, weights.data());
-    check(d->CreateShaderResourceView(weightsBuffer.get(), nullptr, net.weights.put()));
+    if (d) {
+        auto weightsBuffer = buffer(d, n * 4, D3D11_BIND_SHADER_RESOURCE, weights.data());
+        check(d->CreateShaderResourceView(weightsBuffer.get(), nullptr, net.weights.put()));
+    }
     auto [w, h] = motionSize(width, height, cfg.fast, cfg.internal);
     if (!w) {
         w = width;
@@ -117,11 +111,12 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         args.dst = out.base;
         args.w = out.w;
         args.h = out.h;
-        auto params = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
+        com_ptr<ID3D11Buffer> params;
+        if (d) params = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
         if (shader == 2)
-            net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, std::move(params)});
+            net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, std::move(params), args});
         else
-            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, out.c, std::move(params)});
+            net.plan.push_back({shader, (out.w + 7) / 8, (out.h + 7) / 8, out.c, std::move(params), args});
     };
     Tensor prior{};
     for (auto& op : ops) {
@@ -328,7 +323,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         render.op |= 16;
         render.dst = vote.a;
     }
-    if (cfg.staticHud) {
+    if (d && cfg.staticHud) {
         UINT cells = width * height + ((width + 7) / 8) * ((height + 7) / 8);
         auto state = buffer(d, cells * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
         check(d->CreateUnorderedAccessView(state.get(), nullptr, net.history.put()));
@@ -349,6 +344,13 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.param = env.contains("R_t") ? env.at("R_t").base : -1;
     render.sx = float(w);
     render.sy = float(h);
+    if (!d) {
+        render.offset = !cfg.regions.empty();
+        net.render = render;
+        net.rawWeights = std::move(weights);
+        net.arenaBytes = used * 4;
+        return net;
+    }
     if (!cfg.regions.empty()) {
         auto mask = protectionMask(cfg.regions, width, height);
         D3D11_TEXTURE2D_DESC desc{};
@@ -570,6 +572,9 @@ bool sceneCut(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceView* 
     UINT s[10];
     memcpy(s, data.pData, sizeof s);
     ctx->Unmap(net.readback.get(), 0);
+    return classifyScene(net, s);
+}
+bool classifyScene(Network& net, const UINT* s) {
     double mean = s[0] / (48. * 27 * 765), textured = std::max(1u, s[7]);
     double lost = s[8] / textured, astray = s[9] / textured;
     double moving = std::max({0.01, net.moving[0], net.moving[1], net.moving[2]});
