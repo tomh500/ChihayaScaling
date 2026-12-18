@@ -15,7 +15,11 @@ struct Args {
 };
 static_assert(sizeof(Args) == 80);
 
-inline constexpr const char* graphKernels[] = {"evaluate", "convolution", "matchCells", "inputPlanes"};
+inline constexpr const char* graphKernels[] = {"evaluate", "convolution", "matchCells", "inputPlanes",
+                                               "convolutionPlus"};
+inline constexpr size_t graphKernelCount(bool plus) {
+    return std::size(graphKernels) - (plus ? 0 : 1);
+}
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;

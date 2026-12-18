@@ -113,6 +113,60 @@ void convolution(uint3 id : SV_DispatchThreadID) {
     }
 }
 
+// A stride-one 2x2 output shares its 4x4 input footprint and nine weight
+// vectors across four pixels, preserving the tap order of each FP32 sum.
+float4 tileRow(int row, int x) {
+    return float4(x>0 ? mem[row-1] : 0, mem[row], mem[row+1], x+2<width ? mem[row+2] : 0);
+}
+[numthreads(16,2,1)]
+void convolutionPlus(uint3 id : SV_DispatchThreadID) {
+    int x=id.x*2, y=id.y*2, c=id.z*4;
+    if (x>=width || y>=height) return;
+    int firstTap=kernel+id.z*channels*9;
+    float4 base;
+    [unroll] for (int k=0;k<4;++k) base[k]=scalarWeight(bias+min(c+k,count-1));
+    float4 s0=base, s1=base, s2=base, s3=base;
+    int pos=y*width+x, plane=width*height;
+    [loop] for (int ci=0;ci<channels-param;++ci) {
+        int i=ci<offset ? ci : ci+param;
+        int start=firstTap+i*9, row=input0+pos+i*plane;
+        float4 a=y>0 ? tileRow(row-width,x) : 0;
+        float4 b=tileRow(row,x);
+        float4 d=tileRow(row+width,x);
+        float4 e=y+2<height ? tileRow(row+2*width,x) : 0;
+        [unroll] for (int j=0;j<3;++j) {
+            float4 u=j==0 ? a : j==1 ? b : d;
+            float4 v=j==0 ? b : j==1 ? d : e;
+            int tap=start+j*3;
+            float4 k0=weights[tap], k1=weights[tap+1], k2=weights[tap+2];
+            s0+=u.x*k0;
+            s0+=u.y*k1;
+            s0+=u.z*k2;
+            s1+=u.y*k0;
+            s1+=u.z*k1;
+            s1+=u.w*k2;
+            s2+=v.x*k0;
+            s2+=v.y*k1;
+            s2+=v.z*k2;
+            s3+=v.y*k0;
+            s3+=v.z*k1;
+            s3+=v.w*k2;
+        }
+    }
+    [unroll] for (int m=0;m<4;++m) {
+        int ch=c+m;
+        if (ch<count) {
+            float4 z=float4(s0[m],s1[m],s2[m],s3[m]);
+            if (slope>=0) z=z<0 ? z*scalarWeight(slope+ch) : z;
+            int addr=dst+ch*plane+pos;
+            mem[addr]=z.x;
+            mem[addr+1]=z.y;
+            mem[addr+width]=z.z;
+            mem[addr+width+1]=z.w;
+        }
+    }
+}
+
 #ifndef OUTPUT_PIXEL
 // FlyHigh 0ced994, gmatch.wgsl. Each group shares 32 keys between 16 queries.
 // A stride of 17 float4s avoids bank conflicts when lanes read different rows.

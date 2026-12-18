@@ -381,7 +381,7 @@ void Render12::model(Network& net) {
         a.graph = a.signature(true);
         a.middle = a.texture(4, a.w, a.h);
         a.generate = a.graphics("generate", bgra, true);
-        for (size_t i = 0; i < std::size(graphKernels); ++i) a.kernels[i] = a.compute(graphKernels[i]);
+        for (size_t i = 0; i < graphKernelCount(c.plusOptimizations); ++i) a.kernels[i] = a.compute(graphKernels[i]);
         if (c.staticHud) {
             a.hud[0] = a.compute("detectHud");
             a.hud[1] = a.compute("lockHud");

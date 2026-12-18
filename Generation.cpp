@@ -59,7 +59,7 @@ std::map<int, int> encoderTwins(const Network& net) {
         if (step.shader == 3 && p.param == 0) {
             p.param = 1;
         } else {
-            if (step.shader != 1 && p.op != 3 && p.op != 4 && p.op != 6) continue;
+            if (step.shader != 1 && step.shader != 4 && p.op != 3 && p.op != 4 && p.op != 6) continue;
             if (!twins.contains(p.a)) continue;
             p.a = twins.at(p.a);
             if (p.op == 4) {
@@ -162,7 +162,12 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         args.w = out.w;
         args.h = out.h;
         if (shader == 1) args.count = out.c;
-        if (shader == 2)
+        // TODO(Plus): dev can drop the mode check when Plus becomes the default.
+        // Keep the original kernel for stride two and partial 2x2 tiles. Both
+        // kernels share FP32 packed weights, the graph and the frame cache.
+        if (shader == 1 && cfg.plusOptimizations && args.stride == 1 && out.w % 2 == 0 && out.h % 2 == 0)
+            net.plan.push_back({4, (out.w + 31) / 32, (out.h + 3) / 4, (out.c + 3) / 4, {}, args});
+        else if (shader == 2)
             net.plan.push_back({shader, (out.w * out.h + 15) / 16, 2, 1, {}, args});
         else if (shader == 1)
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
@@ -507,7 +512,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     auto arena = buffer(d, used * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
-    for (size_t i = 0; i < std::size(graphKernels); ++i) {
+    for (size_t i = 0; i < graphKernelCount(cfg.plusOptimizations); ++i) {
         auto code = shader(graphKernels[i]);
         check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
     }
