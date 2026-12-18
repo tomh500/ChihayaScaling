@@ -536,7 +536,8 @@ void Render12::generate(Network& net, int phase, int factor, double& pair, doubl
     int previous = -1;
     for (size_t i = begin; i < net.plan.size(); ++i) {
         if (int(i) == net.phaseStart) mark(1);
-        auto& step = net.plan[i];
+        auto& step = net.step(i);
+        if (!step.x) continue;
         if (step.shader != previous) cmd->SetPipelineState(a.kernels[step.shader].get());
         previous = step.shader;
         cmd->SetComputeRoot32BitConstants(0, 20, &step.constants, 0);

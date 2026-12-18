@@ -7,6 +7,7 @@
 #include <DirectXPackedVector.h>
 #include <fstream>
 #include <map>
+#include <set>
 
 namespace chihaya {
 namespace {
@@ -46,6 +47,36 @@ Json readJson(const fs::path& file) {
     valid(fs::file_size(file) < 1024 * 1024);
     std::ifstream input(file);
     return Json::parse(input);
+}
+
+// Frame B becomes A in the next pair. Match only frame-local operations, and
+// only when the matching B dispatch comes later so its old result is intact.
+std::map<int, int> encoderTwins(const Network& net) {
+    std::map<int, int> twins;
+    for (int i = 0; i < net.phaseStart; ++i) {
+        auto& step = net.plan[i];
+        auto p = step.constants;
+        if (step.shader == 3 && p.param == 0) {
+            p.param = 1;
+        } else {
+            if (step.shader != 1 && p.op != 3 && p.op != 4 && p.op != 6) continue;
+            if (!twins.contains(p.a)) continue;
+            p.a = twins.at(p.a);
+            if (p.op == 4) {
+                if (!twins.contains(p.b)) continue;
+                p.b = twins.at(p.b);
+            }
+        }
+        for (int j = i + 1; j < net.phaseStart; ++j) {
+            auto& other = net.plan[j];
+            p.dst = other.constants.dst;
+            if (step.shader == other.shader && step.z == other.z && p == other.constants) {
+                twins.emplace(step.constants.dst, p.dst);
+                break;
+            }
+        }
+    }
+    return twins;
 }
 } // namespace
 
@@ -400,12 +431,48 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             used += block.size;
         }
     }
-    for (auto& step : net.plan) {
+    // Keep only the A outputs still read outside its encoder, including views
+    // into a tensor and tensors produced directly inside concatenations.
+    auto twins = cfg.fast ? encoderTwins(net) : std::map<int, int>{};
+    std::set<int> needed;
+    if (!twins.empty()) {
+        auto read = [&](int base) { needed.insert(std::prev(blocks.upper_bound(base))->first); };
+        for (auto& step : net.plan) {
+            auto& p = step.constants;
+            if (twins.contains(p.dst)) continue;
+            read(p.a);
+            read(p.b);
+        }
+        read(render.a);
+        read(render.b);
+        if (render.param >= 0) read(render.param);
+        net.carried.resize(net.phaseStart);
+    }
+    for (size_t i = 0; i < net.plan.size(); ++i) {
+        auto& step = net.plan[i];
         auto& args = step.constants;
-        args.dst = address(args.dst);
+        int base = args.dst;
+        args.dst = address(base);
         args.a = address(args.a);
         args.b = address(args.b);
         if (d) step.args = buffer(d, sizeof args, D3D11_BIND_CONSTANT_BUFFER, &args);
+        if (i >= net.carried.size()) continue;
+        auto it = twins.find(base);
+        if (it == twins.end()) {
+            net.carried[i] = step;
+            continue;
+        }
+        auto& block = blocks.at(base);
+        if (block.alias < 0 && !needed.contains(base)) continue;
+        Args copy;
+        copy.op = 5;
+        copy.a = address(it->second);
+        copy.dst = args.dst;
+        copy.w = args.w;
+        copy.h = args.h;
+        auto& carry = net.carried[i];
+        carry = {0, (copy.w + 7) / 8, (copy.h + 7) / 8, block.size / (copy.w * copy.h), {}, copy};
+        if (d) carry.args = buffer(d, sizeof copy, D3D11_BIND_CONSTANT_BUFFER, &copy);
     }
     render.a = address(render.a);
     render.b = address(render.b);
@@ -570,7 +637,8 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     size_t begin = phase == 1 ? 0 : net.linear ? net.plan.size() : net.phaseStart;
     for (size_t i = begin; i < net.plan.size(); ++i) {
         if (split && int(i) == net.phaseStart) ctx->End(split);
-        auto& step = net.plan[i];
+        auto& step = net.step(i);
+        if (!step.x) continue;
         ctx->CSSetShader(net.kernels[step.shader].get(), nullptr, 0);
         ID3D11Buffer* params[] = {step.args.get(), net.time.get()};
         ctx->CSSetConstantBuffers(0, 2, params);
