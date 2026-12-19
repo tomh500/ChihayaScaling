@@ -304,15 +304,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox fxMode(form,choices({"fixed2","fixed3","fixed4"}));
     ui::CheckBox fxWide(form,tr("fxWide")), fxPixel(form,tr("fxPixel"));
 
-    auto temporalChoices = [](std::initializer_list<const char*> keys, [[maybe_unused]] const char* name) {
-        auto items = choices(keys);
+    bool hasLsfg = false, checkingLsfg = false;
+    auto frameChoices = [&] {
+        auto items = choices({"FlyHigh", "Frayxel"});
 #ifdef CHI_FSR3
-        items.items.push_back(tr(name));
+        items.items.push_back("AMD FSR");
 #endif
+        if (hasLsfg) {
+            items.items.push_back("LSFG");
+        }
         return items;
     };
-    auto frameChoices = [&] { return temporalChoices({"FlyHigh", "Frayxel"}, "fsr3Fg"); };
-    bool hasLsfg = false, checkingLsfg = false;
     auto filterChoices = [&] {
         auto list = choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"});
         if (hasLsfg) {
@@ -332,6 +334,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #else
     constexpr int fsrModelIndex = -2, fsrFilterIndex = -2;
 #endif
+    const int lsEngineIndex = int(frameChoices().items.size());
     ui::ComboBox frameEngine(form, frameChoices());
     bool hasLsfg4 = false;
     ui::CheckBox lsEnabled(form, tr("lsSetting"));
@@ -339,42 +342,47 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::future<std::tuple<int, fs::path, bool>> lsCheck;
     std::stop_source cancelCheck;
     bool silentCheck = false;
-    auto modelChoices = [&] {
-        auto list = choices({"classicModel", "fullModel", "lightModel"});
-        if (hasLsfg) {
-            list.items.insert(list.items.end(), {"LSFG 3.1", "LSFG 2"});
-        }
-        if (hasLsfg4) {
-            list.items.push_back("LSFG 4.0");
-        }
-        return list;
-    };
-    ui::ComboBox model(form, modelChoices());
-    // Saved ID 5 belongs to the retired LSFG 1. The combo skips it.
+    ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
+    ui::ComboBox lsModel(form, choices({"LSFG 3.1", "LSFG 2"}));
+    lsModel.hide();
+    // 系列只影响界面。旧档仍用 FrameEngine=0 和模型编号区分 LSFG 与 FlyHigh。
+    // 保留独立引擎背后的模型，避免探测尚未结束时覆盖存档，编号 5 永不复用。
+    int savedModel = 1;
     auto modelId = [&] {
-        int index = model.value();
-        if (index < 0) {
-            return cfg["FrameModel"].get<int>();
+        if (frameEngine.value() == 0) {
+            return model.value();
         }
-        if (index == 5) {
-            return lsfg4Id;
-        }
-        return index;
-    };
-    auto modelIndex = [&](int id) {
-        if (id == lsfg4Id) {
-            if (hasLsfg4) {
-                return 5;
+        if (frameEngine.value() == lsEngineIndex && lsModel.value() >= 0) {
+            if (lsModel.value() == 2) {
+                return lsfg4Id;
             }
-            return -1;
+            return firstLsfg + lsModel.value();
         }
-        if (id == retiredLsfg || (!hasLsfg && id >= firstLsfg)) {
-            return -1;
+        return savedModel;
+    };
+    auto selectLsModel = [&](int id) {
+        int index = 0;
+        if (id == lsfg2Index) {
+            index = 1;
+        } else if (id == lsfg4Id && hasLsfg4) {
+            index = 2;
+        } else if (id >= retiredLsfg) {
+            index = -1;
         }
-        return id;
+        lsModel.value(index);
+    };
+    auto selectLsEngine = [&] {
+        if (hasLsfg) {
+            frameEngine.value(lsEngineIndex);
+        } else {
+            frameEngine.value(-1);
+        }
     };
     auto useLsfg = [&] {
-        return fg.checked() && frameEngine.value() == 0 && model.value() >= firstLsfg;
+        return fg.checked() && frameEngine.value() == lsEngineIndex;
+    };
+    auto missingLsModel = [&] {
+        return fg.checked() && (frameEngine.value() < 0 || (useLsfg() && lsModel.value() < 0));
     };
     ui::ComboBox mode(form, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
     ui::ComboBox lsMode(form, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
@@ -503,7 +511,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return renderer.value() == 3;
     };
     auto expandGeneration = [&] {
-        if (usingFx()) {
+        if (frameEngine.value() == fsrModelIndex || frameEngine.value() < 0) {
+            return false;
+        }
+        if (frameEngine.value() == 1) {
             return fxVersion.value() != 2 && fxBackend.value() == 1;
         }
         return mode.value() == 1 || mode.value() == 4;
@@ -682,7 +693,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::vector<ui::Widget*> visible;
     std::vector<ui::Widget*> inputs;
     bool expanded = false;
-    int lsLayout = 0;
+    int lsLayout = 0, engineLayout = -1;
     int iconY = -1;
     bool badge = false;
     auto aboutX = [&] {
@@ -793,8 +804,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         };
         expanded = expandGeneration();
         lsLayout = 0;
-        if (useLsfg()) {
-            lsLayout = model.value();
+        engineLayout = frameEngine.value();
+        if (engineLayout == lsEngineIndex) {
+            lsLayout = modelId();
         }
         toolbar();
         if (section == 0) {
@@ -806,9 +818,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left,124,lower-140,"generation");
             panel(right,124,lower-140,"scaling");
             place(fg,364,134,48);
-            place(frameEngine,208,134,144);
+            constexpr int fieldLeft = left + column - 16 - 216;
+            place(frameEngine,fieldLeft,134,352-fieldLeft);
             place(sr,784,134,48);
-            if (usingFx()) {
+            if (engineLayout == fsrModelIndex) {
+                // 固定参数直接展示，保留其他系列的隐藏选择，切回后仍可继续调整。
+                label(40,181,146,tr("modelLabel"));
+                label(fieldLeft,181,216,"FSR 3.1.6");
+                label(40,223,146,tr("modeLabel"));
+                label(fieldLeft,223,216,tr("fixed2"));
+            } else if (engineLayout < 0) {
+                label(40,181,372,tr("engine.lsfgMissing"),13);
+            } else if (engineLayout == 1) {
                 field(left,176,"modelLabel",fxVersion);
                 if (fxVersion.value() == 2) {
                     label(40, 225, 370, tr("fxAiHint"), 14);
@@ -822,15 +843,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 }
                 label(40,lower-59,372,tr("fxHint"),13);
             } else {
-                field(left,176,"modelLabel",model);
-                if (lsLayout == lsfg2Index) {
-                    field(left,218,"modeLabel",lsFixed);
-                } else if (lsLayout) {
-                    field(left,218,"modeLabel",lsMode);
+                if (engineLayout == lsEngineIndex) {
+                    field(left,176,"modelLabel",lsModel);
+                    if (lsLayout == lsfg2Index) {
+                        field(left,218,"modeLabel",lsFixed);
+                    } else {
+                        field(left,218,"modeLabel",lsMode);
+                    }
                 } else {
+                    field(left,176,"modelLabel",model);
                     field(left,218,"modeLabel",mode);
+                    field(left,260,"motionLabel",motion);
                 }
-                field(left,260,"motionLabel",motion);
                 if (expanded) {
                     field(left,302,"target",targetFps);
                     toggleRow(left,344,follow);
@@ -1067,10 +1091,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool fx=usingFx();
         bool ls = useLsfg() || useLsScale();
         bool local = edit && !ls;
-        bool fly = local && fg.checked() && !fx && !amdFg();
+        bool fly = local && fg.checked() && frameEngine.value() == 0;
         int selectedModel = 0;
-        if (useLsfg()) {
-            selectedModel = model.value();
+        if (frameEngine.value() == lsEngineIndex) {
+            selectedModel = modelId();
+        }
+        if (useLsfg() && lsModel.value() >= 0) {
             if (selectedModel == lsfg2Index && (mode.value() == 1 || mode.value() == 4)) {
                 mode.value(0);
             } else if (mode.value() == 4) {
@@ -1079,6 +1105,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             lsMode.value(mode.value());
             lsFixed.value(std::max(0, mode.value() - 1));
         }
+        lsModel.enabled(edit && useLsfg());
         lsMode.enabled(edit && useLsfg());
         lsFixed.enabled(edit && useLsfg() && selectedModel == lsfg2Index);
         lsEnabled.enabled(edit && !checkingLsfg);
@@ -1161,7 +1188,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             canAdjust = lsFilter(f)->sharpness > 0;
         }
         strength.enabled(edit && sr.checked() && canAdjust);
-        model.enabled(edit && fg.checked() && !fx && !amdFg());
+        model.enabled(edit && fg.checked() && frameEngine.value() == 0);
         mode.enabled(fly);
         smart.enabled(advancedFg);
         motion.enabled(fly && !smart.checked());
@@ -1204,8 +1231,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
         auto shown = [&](ui::Widget* box) { return std::find(visible.begin(), visible.end(), box) != visible.end(); };
-        if (section == 0 && (lsLayout != selectedModel || expanded != expandGeneration() || shown(&gdi) != vulkan || shown(&fxVersion) != fx ||
-                             shown(&fxBackend) != (fx && fxVersion.value() != 2))) {
+        if (section == 0 && (engineLayout != frameEngine.value() || lsLayout != selectedModel ||
+                             expanded != expandGeneration() || shown(&gdi) != vulkan ||
+                             shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
+                             shown(&renderer) == fx)) {
             layout();
         } else {
             toolbar();
@@ -1242,7 +1271,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         next["Fsr3Generate"] = frameEngine.value() == fsrModelIndex;
         next["Fsr3Upscale"] = filter.value() == fsrFilterIndex;
 #endif
-        if (frameEngine.value() != fsrModelIndex) {
+        if (frameEngine.value() == lsEngineIndex) {
+            next["FrameEngine"] = 0;
+        } else if (frameEngine.value() >= 0 && frameEngine.value() != fsrModelIndex) {
             next["FrameEngine"] = frameEngine.value();
         }
         if (filter.value() >= 0 && filter.value() != fsrFilterIndex) {
@@ -1352,8 +1383,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.past.clear();
         editHud.future.clear();
         fg.checked(cfg["Generate"]);
+        savedModel = cfg["FrameModel"].get<int>();
+        selectLsModel(savedModel);
+        if (savedModel >= firstLsfg) {
+            model.value(1);
+        } else {
+            model.value(savedModel);
+        }
         if (fsrModelIndex >= 0 && cfg["Fsr3Generate"] == true) {
             frameEngine.value(fsrModelIndex);
+        } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
+            selectLsEngine();
         } else {
             frameEngine.value(cfg["FrameEngine"]);
         }
@@ -1366,7 +1406,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fxBackend.value(fxApi);
         fxWide.checked(cfg["FxWide"]);
         fxPixel.checked(cfg["FxPixel"]);
-        model.value(modelIndex(cfg["FrameModel"]));
         motion.value(cfg["MotionSize"]);
         mode.value(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
@@ -1594,7 +1633,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(theme,choices({"system","light","dark"}));
         replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
-        replaceLabels(model,modelChoices());
+        replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
         replaceLabels(frameEngine,frameChoices());
         replaceLabels(lsMode,choices({"fixed2","lsAdaptive","fixed3","fixed4"}));
         replaceLabels(lsFixed,choices({"fixed2","fixed3","fixed4"}));
@@ -1888,7 +1927,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             } else {
                 apply(settings());
             }
-            if (!checkingLsfg && ((fg.checked() && frameEngine.value() == 0 && model.value() < 0) || (sr.checked() && filter.value() < 0))) {
+            if (!checkingLsfg && (missingLsModel() || (sr.checked() && filter.value() < 0))) {
                 showInfo(tr("engine.lsfgMissing"));
             }
             if (!i && !dir.empty() && !smoke) {
@@ -2221,8 +2260,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         changed();
     });
     auto setLsfg = [&](fs::path library, bool supports4 = false) {
-        // NinaUI sets the item count at construction. Keep the widget address stable for layout().
-        int selectedModel = modelId();
+        int engine = frameEngine.value();
+        savedModel = modelId();
         int selectedFilter = filter.value();
         bool selectedAmd = selectedFilter == fsrFilterIndex;
         if (selectedFilter < 0) {
@@ -2231,11 +2270,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         hasLsfg = !library.empty();
         hasLsfg4 = hasLsfg && supports4;
         host.lsfgLibrary = std::move(library);
-        model = ui::ComboBox(form, modelChoices());
-        model.hide();
-        model.value(modelIndex(selectedModel)).on_change(changed);
-        if (model.value() < 0) {
-            cfg["FrameModel"] = selectedModel;
+        frameEngine.items(frameChoices().items);
+        auto lsModels = choices({"LSFG 3.1", "LSFG 2"});
+        if (hasLsfg4) {
+            lsModels.items.push_back("LSFG 4.0");
+        }
+        lsModel.items(lsModels.items);
+        selectLsModel(savedModel);
+        if (engine == lsEngineIndex || engine < 0) {
+            selectLsEngine();
+        } else {
+            frameEngine.value(engine);
         }
         auto options = filterChoices();
 #ifdef CHI_FSR3
@@ -2399,14 +2444,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         shade->show();
         lsPrompt->show();
     };
-    for (auto box : {&frameEngine, &fxVersion, &fxBackend, &fxMode}) {
+    for (auto box : {&fxVersion, &fxBackend, &fxMode}) {
         box->on_change(changed);
     }
     for (auto box : {&fxWide, &fxPixel}) {
         box->on_click(changed);
     }
-    for (auto box : {&full,&filter,&mode,&model,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend})
+    for (auto box : {&frameEngine, &model, &lsModel}) {
+        box->on_change([&] {
+            savedModel = modelId();
+            changed();
+        });
+    }
+    for (auto box : {&full,&filter,&mode,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend}) {
         box->on_change(changed);
+    }
     for (auto box : {&follow, &fg, &smart, &sr, &fast, &scene, &pin, &hdr, &staticHud}) {
         box->on_click(changed);
     }
@@ -2557,10 +2609,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 if (useLsScale()) {
                     name = filter.text();
                 } else {
-                    name = model.text();
+                    name = lsModel.text();
                 }
                 if (useLsScale() && useLsfg()) {
-                    name += " + " + model.text();
+                    name += " + " + lsModel.text();
                 }
                 showInfo(std::format("{}    ·    {} × {}  →  {} × {}", name, s["width"].get<int>(),
                                      s["height"].get<int>(), s["output_width"].get<int>(),
@@ -2607,8 +2659,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 // Keep pumping NinaUI events while DXGI releases its swap chain.
                 host.worker.request_stop();
             } else {
-                bool unavailable = fg.checked() && frameEngine.value() == 0 && model.value() < 0;
-                if (unavailable && cfg["FrameModel"] == retiredLsfg) {
+                bool unavailable = missingLsModel();
+                if (unavailable && modelId() == retiredLsfg) {
                     throw std::runtime_error("lsRetired");
                 }
                 if (unavailable || (sr.checked() && filter.value() < 0)) {

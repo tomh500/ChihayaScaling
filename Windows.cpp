@@ -252,7 +252,10 @@ float Transition::sample(float value,float milliseconds) {
         start = target = value;
     }
     float t = std::min(1.f,std::chrono::duration<float,std::milli>(now-since).count()/milliseconds);
-    float current = t==1 ? target : target+(start-target)*(1-t)*(1-t)*(1-t);
+    float current = target;
+    if (t != 1) {
+        current = target+(start-target)*(1-t)*(1-t)*(1-t);
+    }
     if (target != value) {
         since = now;
         start = current;
@@ -261,60 +264,116 @@ float Transition::sample(float value,float milliseconds) {
     return current;
 }
 
-// TODO: replace the GDI+ adapters when the cross-platform controls expose
-// Canvas painting for combo boxes, check boxes and slider thumbs.
+// NinaUI ControlPaint 尚未提供展开状态与原生字体度量。
+// TODO: 跨平台控件支持这些信息后，用自封装画布替换 GDI+ 并核对箭头和日文注音。
 static bool graphicsReady() {
     struct Session {
         ULONG_PTR token{};
+        bool buffered = SUCCEEDED(BufferedPaintInit());
         Session() {
             Gdiplus::GdiplusStartupInput input;
             Gdiplus::GdiplusStartup(&token,&input,nullptr);
         }
-        ~Session() { if (token) Gdiplus::GdiplusShutdown(token); }
+        ~Session() {
+            if (token) {
+                Gdiplus::GdiplusShutdown(token);
+            }
+            if (buffered) {
+                BufferedPaintUnInit();
+            }
+        }
     };
     static Session session;
     return session.token != 0;
 }
 static std::map<HWND,Transition> transitions;
+static std::set<HWND> trackingInputs;
 static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kind,DWORD_PTR data) {
     bool dark = (data & 1) != 0;
     if (msg==WM_NCDESTROY) {
+        trackingInputs.erase(h);
         transitions.erase(h);
         RemoveWindowSubclass(h,inputProc,kind);
+        return DefSubclassProc(h,msg,w,l);
     }
-    if (msg==WM_MOUSEMOVE) {
+    // 进入时登记一次离开通知。后续移动仍交给原生控件，动画由帧时钟续画。
+    if (msg == WM_MOUSEMOVE && !trackingInputs.contains(h)) {
         TRACKMOUSEEVENT event{sizeof(event),TME_LEAVE,h};
-        TrackMouseEvent(&event);
-    }
-    if (msg==WM_MOUSELEAVE || msg==WM_MOUSEMOVE || msg==WM_SETFOCUS || msg==WM_KILLFOCUS ||
-        msg==WM_ENABLE || msg==CB_SETCURSEL || msg==TBM_SETPOS)
+        if (TrackMouseEvent(&event)) {
+            trackingInputs.insert(h);
+        }
         InvalidateRect(h,nullptr,FALSE);
-    if (msg != WM_PAINT || !graphicsReady()) return DefSubclassProc(h,msg,w,l);
+    } else if (msg == WM_MOUSELEAVE) {
+        trackingInputs.erase(h);
+        InvalidateRect(h,nullptr,FALSE);
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE ||
+               msg == CB_SETCURSEL || msg == CB_SHOWDROPDOWN || msg == TBM_SETPOS) {
+        InvalidateRect(h,nullptr,FALSE);
+    }
+    if (msg == WM_ERASEBKGND && graphicsReady()) {
+        return 1;
+    }
+    if (msg != WM_PAINT || !graphicsReady()) {
+        return DefSubclassProc(h,msg,w,l);
+    }
     PAINTSTRUCT ps{};
-    auto dc = BeginPaint(h,&ps);
+    auto screen = BeginPaint(h,&ps);
     RECT r{};
     GetClientRect(h,&r);
+    // 背景、圆角、文字与箭头一起提交，系统无法分配缓冲时仍可直接绘制。
+    HDC dc{};
+    auto buffer = BeginBufferedPaint(screen,&r,BPBF_COMPATIBLEBITMAP,nullptr,&dc);
+    if (!buffer) {
+        dc = screen;
+    }
     POINT pt{};
     GetCursorPos(&pt);
     ScreenToClient(h,&pt);
     bool enabled = IsWindowEnabled(h);
     bool active = enabled && (PtInRect(&r,pt) || GetFocus()==h);
-    float hover = transitions[h].sample(active ? 1.f : 0.f);
-    if (hover != float(active)) queueFrame(h);
+    // 下拉框用边框表示焦点，鼠标离开后底色仍要淡出。
+    if (kind == 1) {
+        active = enabled && trackingInputs.contains(h) && PtInRect(&r,pt);
+    }
+    float hover = transitions[h].sample(float(active));
+    if (hover != float(active)) {
+        queueFrame(h);
+    }
     float scale = GetDpiForWindow(h)/96.f;
+    Gdiplus::Color surface(255,255,255);
+    if (dark) {
+        surface = Gdiplus::Color(45,45,48);
+    }
     if (kind==1) {
         // Windows resets the combo region on resize. Paint all four corners
         // and the border in this same DC, independent of the parent's clip.
         auto old = SelectObject(dc,HFONT(SendMessageW(h,WM_GETFONT,0,0)));
-        auto bg = dark ? RGB(57,57,60) : RGB(255,255,255);
-        auto fg = !enabled ? (dark ? RGB(172,174,180) : RGB(113,119,128)) :
-                  dark ? RGB(245,245,245) : RGB(32,36,42);
+        auto bg = RGB(255,255,255);
+        auto fg = RGB(32,36,42);
+        auto disabled = RGB(113,119,128);
+        Gdiplus::Color header(248,249,251), edge(196,202,211), focus(0,103,177);
+        if (dark) {
+            bg = RGB(57,57,60);
+            fg = RGB(245,245,245);
+            disabled = RGB(172,174,180);
+            header = Gdiplus::Color(32,32,32);
+            edge = Gdiplus::Color(117,120,125);
+            focus = Gdiplus::Color(99,189,255);
+        }
+        if (!enabled) {
+            fg = disabled;
+        }
+        if (data & 2) {
+            surface = header;
+        }
+        if (GetFocus() == h) {
+            edge = focus;
+        }
         {
             Gdiplus::Graphics g(dc);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-            g.Clear((data & 2) ? (dark ? Gdiplus::Color(32,32,32) : Gdiplus::Color(248,249,251)) :
-                                (dark ? Gdiplus::Color(45,45,48) : Gdiplus::Color(255,255,255)));
+            g.Clear(surface);
             float d=12*scale, x=r.right-d-.5f, y=r.bottom-d-.5f;
             Gdiplus::GraphicsPath path;
             path.AddArc(.5f,.5f,d,d,180.f,90.f);
@@ -325,10 +384,14 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
             Gdiplus::Color fill;
             fill.SetFromCOLORREF(bg);
             Gdiplus::SolidBrush brush(fill);
-            auto edge = GetFocus()==h ? (dark ? Gdiplus::Color(99,189,255) : Gdiplus::Color(0,103,177)) :
-                        (dark ? Gdiplus::Color(117,120,125) : Gdiplus::Color(196,202,211));
             Gdiplus::Pen pen(edge,1.f);
             g.FillPath(&brush,&path);
+            // 与普通按钮相同，悬停时逐渐叠加 9% 强调色。
+            if (hover > 0.f) {
+                Gdiplus::SolidBrush tint(Gdiplus::Color(
+                    static_cast<BYTE>(23.f * hover + .5f), focus.GetR(), focus.GetG(), focus.GetB()));
+                g.FillPath(&tint,&path);
+            }
             g.DrawPath(&pen,&path);
         }
         SetTextColor(dc,fg);
@@ -336,7 +399,6 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
         wchar_t text[1024]{};
         GetWindowTextW(h,text,1024);
         RECT label{LONG(10*scale),0,r.right-LONG(30*scale),r.bottom};
-        // The collapsed native combo has no NinaUI Canvas callback.
         if (annotateJapanese && activeLocale == Locale::ja) {
             std::wstring_view line(text);
             auto first = size_t(std::find_if(line.begin(),line.end(),katakana)-line.begin());
@@ -369,7 +431,10 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
         color.SetFromCOLORREF(fg);
         Gdiplus::Pen pen(color,1.2f*scale);
         float x = r.right-15*scale, y = r.bottom/2.f + hover*scale;
-        float d = SendMessageW(h,CB_GETDROPPEDSTATE,0,0) ? -scale : scale;
+        float d = scale;
+        if (SendMessageW(h,CB_GETDROPPEDSTATE,0,0)) {
+            d = -scale;
+        }
         g.DrawLine(&pen,x-4*scale,y-2*d,x,y+2*d);
         g.DrawLine(&pen,x,y+2*d,x+4*scale,y-2*d);
     } else {
@@ -377,17 +442,26 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
         SendMessageW(h,TBM_GETTHUMBRECT,0,LPARAM(&thumb));
         Gdiplus::Graphics g(dc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-        g.Clear(dark ? Gdiplus::Color(45,45,48) : Gdiplus::Color(255,255,255));
+        g.Clear(surface);
         float x=(thumb.left+thumb.right)/2.f, y=r.bottom/2.f;
-        auto accent = !enabled ? Gdiplus::Color(143,145,148) :
-                      dark ? Gdiplus::Color(99,189,255) : Gdiplus::Color(0,103,183);
+        Gdiplus::Color accent(0,103,183), ringColor(255,255,255);
+        if (dark) {
+            accent = Gdiplus::Color(99,189,255);
+            ringColor = Gdiplus::Color(65,65,68);
+        }
+        if (!enabled) {
+            accent = Gdiplus::Color(143,145,148);
+        }
         Gdiplus::Pen rail(Gdiplus::Color(157,161,168),3*scale),progress(accent,3*scale);
-        Gdiplus::SolidBrush knob(accent),ring(dark ? Gdiplus::Color(65,65,68) : Gdiplus::Color(255,255,255));
+        Gdiplus::SolidBrush knob(accent),ring(ringColor);
         g.DrawLine(&rail,9*scale,y,r.right-9*scale,y);
         g.DrawLine(&progress,9*scale,y,x,y);
         float radius=(5+hover*2)*scale;
         g.FillEllipse(&ring,x-9*scale,y-9*scale,18*scale,18*scale);
         g.FillEllipse(&knob,x-radius,y-radius,2*radius,2*radius);
+    }
+    if (buffer) {
+        EndBufferedPaint(buffer,TRUE);
     }
     EndPaint(h,&ps);
     return 0;
@@ -420,9 +494,19 @@ bool styleInput(ui::Widget& widget,bool dark) {
     if (font && SendMessageW(hwnd,WM_GETFONT,0,0) != LRESULT(font))
         SendMessageW(hwnd,WM_SETFONT,WPARAM(font),TRUE);
     if (combo) {
-        SetWindowSubclass(hwnd,inputProc,1,int(dark) | (widget.position().y < 110 ? 2 : 0));
+        DWORD_PTR flags = dark;
+        if (widget.position().y < 110) {
+            flags |= 2;
+        }
+        SetWindowSubclass(hwnd,inputProc,1,flags);
         COMBOBOXINFO ci{sizeof(ci)};
-        if (GetComboBoxInfo(hwnd,&ci)) SetWindowTheme(ci.hwndList,dark ? L"DarkMode_Explorer" : L"Explorer",nullptr);
+        if (GetComboBoxInfo(hwnd,&ci)) {
+            auto theme = L"Explorer";
+            if (dark) {
+                theme = L"DarkMode_Explorer";
+            }
+            SetWindowTheme(ci.hwndList,theme,nullptr);
+        }
         auto height = MulDiv(widget.size().height,dpi,96)-6;
         if (SendMessageW(hwnd,CB_GETITEMHEIGHT,-1,0) != height)
             SendMessageW(hwnd,CB_SETITEMHEIGHT,-1,height);
@@ -451,6 +535,15 @@ ui::Size mainSize() {
 // scrollable child, and repaint its fixed Canvas when native controls move.
 static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     bool dark = *reinterpret_cast<bool*>(data);
+    // 键盘展开和点击外部收起时鼠标可能没动，按原生通知刷新箭头和选项。
+    if (msg == WM_COMMAND && l && (HIWORD(w) == CBN_DROPDOWN || HIWORD(w) == CBN_CLOSEUP ||
+                                   HIWORD(w) == CBN_SELCHANGE)) {
+        DWORD_PTR flags{};
+        auto child = reinterpret_cast<HWND>(l);
+        if (GetWindowSubclass(child,inputProc,1,&flags)) {
+            InvalidateRect(child,nullptr,FALSE);
+        }
+    }
     COLORREF surface = dark ? RGB(45, 45, 48) : RGB(255, 255, 255);
     if (msg == WM_COMMAND && (HIWORD(w)==CBN_SETFOCUS || HIWORD(w)==CBN_KILLFOCUS ||
                               HIWORD(w)==EN_SETFOCUS || HIWORD(w)==EN_KILLFOCUS))

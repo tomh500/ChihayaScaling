@@ -207,8 +207,7 @@ function Wait-Lsfg {
     if (!$s.lsfgReady) {throw "LSFG unavailable ($($s.lsfgStatus))"}
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
-    $expected=if ($s.lsfg4Ready) {6} else {5}
-    if ([ChihayaControls]::Count(280,190) -ne $expected -or [ChihayaControls]::Count(720,230) -ne ($baseFilters+11)) {throw "Lossless choices"}
+    if ([ChihayaControls]::Count(280,150) -ne ($lsSeries+1) -or [ChihayaControls]::Count(720,230) -ne ($baseFilters+11)) {throw "Lossless choices"}
 }
 function Stop-TestUi {
     if (!$process) {return}
@@ -375,6 +374,7 @@ try {
         $process.Refresh()
         [ChihayaControls]::Attach($process.MainWindowHandle)
         $baseFilters=7
+        $lsSeries=[ChihayaControls]::Count(280,150)
         if ([ChihayaControls]::Count(280,150) -eq 3) {$baseFilters=8}
         if ($s.lsfgChecking -or $s.lsfgReady -or [ChihayaControls]::Count(280,190) -ne 3 -or
             [ChihayaControls]::Count(720,230) -ne $baseFilters -or
@@ -390,8 +390,11 @@ try {
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
     if ($Lsfg) {
-        [ChihayaControls]::Select(280,190,3)
-        if ([ChihayaControls]::Count(280,230) -ne 4 -or [ChihayaControls]::Enabled(280,272)) {throw "LSFG controls"}
+        if ([ChihayaControls]::Count(280,190) -ne 3) {throw "FlyHigh lists foreign models"}
+        [ChihayaControls]::Select(280,150,$lsSeries)
+        if ([ChihayaControls]::Count(280,190) -notin 2,3) {throw "LSFG model list"}
+        [ChihayaControls]::Select(280,190,0)
+        if ([ChihayaControls]::Count(280,230) -ne 4 -or [ChihayaControls]::Visible(280,272)) {throw "LSFG controls"}
         if (![ChihayaControls]::Enabled(386,316)) {throw 'LSFG Fast disabled'}
         if (![ChihayaControls]::Checked(386,316)) {[ChihayaControls]::Click(386,316)}
         [ChihayaControls]::Select(280,230,1)
@@ -406,7 +409,7 @@ try {
         Stop-TestUi
         $process=Start-TestUi
         Wait-Lsfg
-        if ([ChihayaControls]::Index(280,190) -ne 3 -or [ChihayaControls]::Index(280,230) -ne 1 -or
+        if ([ChihayaControls]::Index(280,150) -ne $lsSeries -or [ChihayaControls]::Index(280,190) -ne 0 -or [ChihayaControls]::Index(280,230) -ne 1 -or
             ![ChihayaControls]::Checked(386,400) -or
             [ChihayaControls]::Index(720,230) -ne 7 -or $process.Modules.ModuleName -contains 'Lossless.dll') {throw "LSFG restore"}
         Stop-TestUi
@@ -420,14 +423,14 @@ try {
         $result['restartAndRecovery']=$true
         [ChihayaControls]::Select(340,88,1)
         # These cases verify dispatch and cleanup. Session callbacks do not prove rendered frames.
-        $indices=if ([ChihayaControls]::Count(280,190) -eq 6) {3,5,4,0} else {3,4,0}
+        $indices=if ([ChihayaControls]::Count(280,190) -eq 3) {3,5,4,0} else {3,4,0}
         foreach ($index in $indices) {
             $name=if ($index -eq 3) {'lsfg'} elseif ($index -eq 4) {'lsfg2'} elseif ($index -eq 5) {'lsfg4'} else {'off'}
             if ($index -eq 0) {
                 [ChihayaControls]::Click(386,150)
                 [ChihayaControls]::Select(720,230,7)
             }
-            if ($index -gt 3) {[ChihayaControls]::Select(280,190,$index)}
+            if ($index -gt 3) {[ChihayaControls]::Select(280,190,($index-3))}
             if ($index -eq 4) {
                 [ChihayaControls]::Select(280,230,1)
                 [ChihayaControls]::Select(720,230,0)
@@ -471,6 +474,14 @@ try {
         $result['lsfgFast']=$true
         [ChihayaControls]::Select(720,230,0)
         [ChihayaControls]::Click(386,150)
+        if ($lsSeries -eq 3) {
+            [ChihayaControls]::Select(280,150,2)
+            foreach ($y in 190,230,272) {
+                if ([ChihayaControls]::Visible(280,$y)) {throw "AMD shows stale controls at $y"}
+            }
+            $result['amdLayout']=$true
+        }
+        [ChihayaControls]::Select(280,150,0)
         [ChihayaControls]::Select(280,190,2)
         if ([ChihayaControls]::Count(280,230) -ne 5 -or ![ChihayaControls]::Enabled(280,272)) {throw "FlyHigh controls"}
         [ChihayaControls]::Page(7)
