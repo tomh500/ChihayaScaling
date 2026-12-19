@@ -1,0 +1,42 @@
+name: Build retention
+on:
+  push:
+    branches: [dev]
+  schedule:
+    - cron: '37 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+concurrency: build-retention
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: python3 -B .github/test_retention.py
+      - run: python3 .github/retention.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  cleanup:
+    if: github.event_name == 'push' || github.event_name == 'schedule'
+    needs: preview
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+      - run: python3 .github/retention.py --apply
+        env:
+          GH_TOKEN: ${{ github.token }}
