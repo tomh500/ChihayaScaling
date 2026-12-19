@@ -1131,8 +1131,17 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     Budget budget;
     Guard guard;
     int previousSkipped = 0, cuts = 0;
-    double surface = 0, presentTime = 0;
-    std::vector<double> captureAge;
+    double surface = 0;
+    std::vector<double> captureAge, fetchTimes, presentTimes;
+    int invalidAge = 0;
+    double minDelta = 0;
+    auto resetStats = [&] {
+        captureAge.clear();
+        fetchTimes.clear();
+        presentTimes.clear();
+        invalidAge = 0;
+        minDelta = 0;
+    };
     double last = 0, delay = 0, previousSubmit = 0, resumeAfter = 0;
     std::deque<double> intervals;
     bool havePair = false;
@@ -1156,7 +1165,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
         check(chain->Present(c.nosync || c.vrr ? 0 : 1, desc.Flags ? DXGI_PRESENT_ALLOW_TEARING : 0), "engine.surface");
         double current = milliseconds();
         surface = std::max(surface, current - begin);
-        presentTime += current - begin;
+        presentTimes.push_back(current - begin);
         if (previousSubmit && current - previousSubmit < 500) {
             if (intervals.size() == 240) intervals.pop_front();
             intervals.push_back(current - previousSubmit);
@@ -1243,8 +1252,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             havePair = false;
             previousSubmit = 0;
             intervals.clear();
-            captureAge.clear();
-            presentTime = 0;
+            resetStats();
             delay = 0;
             interpolated = 0;
             budget = {};
@@ -1270,9 +1278,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             clip.update(hwnd, outputWindow, c, overlay, a.w, a.h);
         }
         int beforeCapture = skipped;
+        double fetchStart = milliseconds();
         if (!next(cap, hwnd, captureCtx.get(), skipped, timer.get(), captureOutput)) {
             continue;
         }
+        double fetched = milliseconds();
         lastFrame = Clock::now();
         if (inactive() || stop.stop_requested()) continue;
         // Drop frames buffered before pause, as in FluxScale's resume_after check.
@@ -1490,7 +1500,17 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                           meter.pair + meter.mid * (generated - before));
             if (c.adaptive && !c.pacer) budget.account(cost, dt, generated - before);
         }
-        captureAge.push_back(age);
+        // 仅计入被采用帧的成功调用，包含等待，不含异步 GPU 完成耗时。
+        fetchTimes.push_back(fetched - fetchStart);
+        double deltaMs = fetched - cap.pts;
+        if (cap.pts > 0 && std::isfinite(deltaMs) && deltaMs >= 0) {
+            captureAge.push_back(deltaMs);
+        } else {
+            ++invalidAge;
+            if (std::isfinite(deltaMs) && deltaMs < 0) {
+                minDelta = std::min(minDelta, deltaMs);
+            }
+        }
         delay += std::max(0., milliseconds() - cap.pts);
         if (c.fg) {
             net.previousPair = generated > before;
@@ -1556,7 +1576,6 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             size_t slow = (sorted.size() + 99) / 100;
             double low =
                 sorted.size() < 100 ? 0 : 1000. * slow / std::accumulate(sorted.begin(), sorted.begin() + slow, 0.);
-            std::sort(captureAge.begin(), captureAge.end());
             const char* backend = "DX11";
             if (native) {
                 backend = "DX12";
@@ -1571,9 +1590,6 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                            {"plus_optimizations", c.plusOptimizations},
                            {"compute_api", native ? "D3D12" : "D3D11"},
                            {"present_api", output12 ? "D3D12" : "D3D11"},
-                           {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
-                           {"p95_ms", captureAge[(95 * count - 1) / 100]},
-                           {"surface_ms", presentTime / std::max(1, submitted)},
                            {"factor", double(submitted) / count},
                            {"capture_api", c.dxgi ? "DXGI" : "WGC"},
                            {"cursor_draws", c.independent ? Json(overlay.draws) : Json(nullptr)},
@@ -1620,6 +1636,26 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                            {"output_height", dst.h},
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
+            // 帧龄、取帧和呈现的样本数可能不同，空集没有均值和分位数。
+            auto summarize = [&](std::vector<double>& values, const char* mean, const char* p95) {
+                if (values.empty()) {
+                    report[mean] = nullptr;
+                    report[p95] = nullptr;
+                    return;
+                }
+                std::sort(values.begin(), values.end());
+                report[mean] = std::accumulate(values.begin(), values.end(), 0.) / values.size();
+                report[p95] = values[(95 * values.size() - 1) / 100];
+            };
+            summarize(captureAge, "capture_ms", "capture_p95_ms");
+            summarize(fetchTimes, "fetch_ms", "fetch_p95_ms");
+            summarize(presentTimes, "surface_ms", "surface_p95_ms");
+            report["p95_ms"] = report["capture_p95_ms"];
+            report["capture_valid"] = captureAge.size();
+            report["capture_invalid"] = invalidAge;
+            if (minDelta < 0) {
+                report["capture_min_negative_ms"] = minDelta;
+            }
             report["scale_shader"] = scaleName();
             if (c.fsr3()) {
                 report["fsr3"] = {{"version","3.1.6"},{"upscale",c.fsrUpscale},{"generate",c.fsrGenerate},
@@ -1653,8 +1689,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
             if (c.osd) updateStats(output12 ? nullptr : d.get(), overlay, c, report, intervals);
             publish(host, std::move(report));
-            captureAge.clear();
-            presentTime = 0;
+            resetStats();
             delay = 0;
             interpolated = 0;
             start = Clock::now();

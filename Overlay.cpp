@@ -76,7 +76,11 @@ void cursorImage(ID3D11Device* d, Overlay& o, HCURSOR icon) {
 } // namespace
 
 void updateStats(ID3D11Device* d, Overlay& o, const Config& c, const Json& s, const std::deque<double>& samples) {
-    int f = c.font, w = f * 18, h = f * (c.osd == 1 ? 2 : 7);
+    int f = c.font, w = f * 21, h = f * 7;
+    if (c.osd == 1) {
+        w = f * 18;
+        h = f * 2;
+    }
     Dib dib;
     if (!create(dib, w, h)) return;
     auto font = CreateFontW(-f, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -84,14 +88,36 @@ void updateStats(ID3D11Device* d, Overlay& o, const Config& c, const Json& s, co
     auto old = SelectObject(dib.dc, font);
     SetTextColor(dib.dc, 0xffffff);
     SetBkMode(dib.dc, TRANSPARENT);
+    auto durationText = [&](const char* key) -> std::string {
+        auto it = s.find(key);
+        if (it == s.end() || !it->is_number()) {
+            return "N/A";
+        }
+        double ms = it->get<double>();
+        if (ms < 0.001) {
+            return "<0.001";
+        }
+        return std::format("{:.3f}", ms);
+    };
+    std::string api = "WGC";
+    if (c.dxgi) {
+        api = "DXGI";
+    }
+    std::string ageLine = std::format("{} age {}  P95 {} ms", api, durationText("capture_ms"),
+                                      durationText("capture_p95_ms"));
+    int invalid = s.value("capture_invalid", 0);
+    if (invalid > 0 && s.value("capture_valid", 0) == 0) {
+        ageLine = std::format("{} age N/A  fetch {} ms", api, durationText("fetch_ms"));
+    } else if (invalid > 0) {
+        ageLine += std::format(" !{}", invalid);
+    }
     std::string lines[] = {
         std::format("{} {}  /  {} {} FPS", tr("input"), s.value("fps", 0), tr("output"), s.value("output_fps", 0)),
-        std::format("{}  {:.1f} ms   P95  {:.1f} ms", c.dxgi ? "DXGI" : "WGC", s.value("capture_ms", 0.),
-                    s.value("p95_ms", 0.)),
+        ageLine,
         std::format("1% {}  GPU {:.1f}+{:.1f} ms",
                     s.value("low_fps", 0.) > 0 ? std::format("{:.0f}", s.at("low_fps").get<double>()) : "-",
                     s.value("pair_ms", 0.), s.value("mid_ms", 0.)),
-        std::format("{}   {:.2f} ms    ×{:.1f}", s.at("renderer").get<std::string>(), s.value("surface_ms", 0.), s.value("factor", 1.)),
+        std::format("{}   {} ms    ×{:.1f}", s.at("renderer").get<std::string>(), durationText("surface_ms"), s.value("factor", 1.)),
         s.value("adapter_busy", -1) < 0 ? "GPU   —" : std::format("GPU    {}%", s.value("adapter_busy", 0)),
         s.value("dedicated_mib", -1) < 0 ? "VRAM   —" : std::format("VRAM    {} MiB", s.value("dedicated_mib", 0)),
         std::format("Δ   {:.1f} ms", s.value("delay_ms", 0.)),

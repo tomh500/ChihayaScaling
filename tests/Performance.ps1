@@ -97,7 +97,7 @@ function Measure-Preview($exe,$name,$variant) {
                         }
                         $prev=$s.frames
                         if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
-                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
+                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,capture_p95_ms,capture_valid,capture_invalid,capture_min_negative_ms,fetch_ms,fetch_p95_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
                         if ($timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
                     }
                 }
