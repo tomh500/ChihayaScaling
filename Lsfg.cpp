@@ -241,6 +241,7 @@ struct Channel {
     int scaling{}, subtype{}, sharpness{};
     float target{}, ratio{};
     bool supports4{}, fast{}, adaptive{}, clip{}, nosync{}, vrr{}, hdr{}, dxgi{}, followRefresh{};
+    bool fill{};
     std::atomic<bool> stop{}, pause{}, hide{};
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
 };
@@ -363,6 +364,11 @@ int hostSession(Channel& c) {
             float scale = 1.f;
             if (ratio > 0) {
                 scale = ratio;
+            } else if (c.fill) {
+                // 复现本机 3.3 原版的自动填充配置，保留该配置中的 1.5 倍参数。
+                // TODO(LS)：用非等宽高比的动态源核对填充边界，并复测 3.2.2 的适配行为。
+                fit = 1;
+                scale = 1.5f;
             }
             int sync = 2;
             if (c.nosync || c.vrr) {
@@ -594,6 +600,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             c.subtype = filter->subtype;
             c.sharpness = int(std::round(std::min(cfg->strength, 1.f) * filter->sharpness));
             c.ratio = std::clamp(cfg->ratio, -1.f, 10.f);
+            c.fill = cfg->lsFill;
         }
         if (cfg->fg) {
             if (cfg->model == "lsfg4") {

@@ -88,7 +88,8 @@ int testCore() {
         return 2;
     }
     Config lsProfile(Json{{"fg", true}, {"model", "lsfg4"}, {"factor", 20}, {"ls_flow_scale", 95}});
-    if (lsProfile.factor != 20 || lsProfile.lsFlowScale != 95 || c.lsFlowScale != 100) {
+    if (lsProfile.factor != 20 || lsProfile.lsFlowScale != 95 || c.lsFlowScale != 100 ||
+        Config(Json{{"full", true}, {"filter", 9}}).lsFill || !Config(Json{{"ls_fill", true}, {"filter", 9}}).lsFill) {
         return 104;
     }
     Config quick(Json{{"fast", true}}), soft(Json{{"fast", true}, {"blend", "soft"}}),

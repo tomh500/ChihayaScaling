@@ -51,6 +51,7 @@ struct Config {
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int filter, factor, queue, latency, lsFlowScale;
+    bool lsFill{};
     const LosslessFilter* scaling{};
     bool lossless() const {
         return scaling || (fg && isLsfg(model));
