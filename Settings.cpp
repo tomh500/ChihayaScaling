@@ -78,8 +78,8 @@ Json settings(const Json& profile) {
     };
     static constexpr Range ranges[] = {
         {"FrameEngine",0,2}, {"FxMode",0,2}, {"FxVersion",0,2}, {"FxBackend",0,2},
-        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, 2},     {"MotionSize", 0, 6},
-        {"Filter", -1, 6},     {"Target", 24, 360},  {"Depth", 1, 3},          {"Latency", 1, 3},
+        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, lsfg4Id}, {"MotionSize", 0, 6},
+        {"Filter", -1, lastLsFilter}, {"Target", 24, 360}, {"Depth", 1, 3},      {"Latency", 1, 3},
         {"Osd", 0, 2},         {"Font", 12, 36},     {"Alpha", 0, 100},        {"Fov", 10, 170},
         {"Countdown", 0, 15},  {"Ratio", 0, 4},      {"Sync", 0, 2},           {"MotionPasses", 0, 4},
         {"RepairMode", 0, 3},  {"Trajectory", 0, 2}, {"RenderPath", 0, 2},     {"LinearTime", 0, 2},
@@ -112,7 +112,14 @@ Json settings(const Json& profile) {
     for (auto& r : regions) require(validRect(r));
     require(s["Crop"].is_null() || validRect(s["Crop"]));
     if (s["Crop"] == Json{0, 0, 10000, 10000}) s["Crop"] = nullptr;
-    if (s["Filter"] == -1) s["Filter"] = s["Nearest"] == true ? 2 : s["Sharp"] == true ? 0 : 1;
+    if (s["Filter"] == -1) {
+        s["Filter"] = 1;
+        if (s["Nearest"] == true) {
+            s["Filter"] = 2;
+        } else if (s["Sharp"] == true) {
+            s["Filter"] = 0;
+        }
+    }
     s["Nearest"] = s["Filter"] == 2;
     s["Sharp"] = s["Filter"] == 0;
     return s;
@@ -159,6 +166,13 @@ Json request(const Json& profile) {
     bool fx=s["Generate"]==true && s["FrameEngine"]==1 && s["Fsr3Generate"]!=true;
     bool ai=fx && s["FxVersion"]==2;
     bool dx11=fx && (ai || s["FxBackend"]==1);
+    // 切到独立的引擎时保留用户存档的 LS 选择，仅在发给本次会话的副本里清除。
+    if ((fx || s["Fsr3Generate"] == true) && s["FrameModel"] >= firstLsfg) {
+        s["FrameModel"] = 1;
+    }
+    if (s["Fsr3Upscale"] == true) {
+        s["Filter"] = 1;
+    }
     const char* engine = "flyhigh";
     if (fx) {
         engine = "frayxel";
@@ -192,7 +206,19 @@ Json request(const Json& profile) {
     auto pick = [&](const char* key, Json choices) { return choices.at(s[key].get<size_t>()); };
     auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
     Json gpu = s["GpuId"];
-    if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    if (gpu.is_null()) {
+        gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    }
+    // DLL 自行捕获和呈现。仅在请求副本中解除本地 Vulkan 限制，保留切回时的偏好。
+    auto model = pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"});
+    if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
+        s["Renderer"] = "auto";
+        s["Backend"] = 0;
+    }
+    Json captureGpu = s["CaptureCard"];
+    if (dxgi) {
+        captureGpu = 1;
+    }
     Json result = {{"command", "start"},
             {"renderer", s["Renderer"]},
             {"backend", pick("Backend", {"dx12", "vulkan"})},
@@ -224,7 +250,7 @@ Json request(const Json& profile) {
             {"fx_pixel",dx11 && !ai && s["FxPixel"]==true},
             {"full", s["Full"]},
             {"adaptive", mode == 1},
-            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s"})},
+            {"model", model},
             {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1})},
             {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
             {"fast_render", flag("RenderPath")},
@@ -251,7 +277,7 @@ Json request(const Json& profile) {
             {"latency", s["Latency"]},
             {"queue", s["Depth"]},
             {"gpu", gpu},
-            {"capture_gpu", dxgi ? Json(1) : s["CaptureCard"]},
+            {"capture_gpu", captureGpu},
             {"transfer", s["Transfer"]},
             {"transfer_size", s["TransferLimit"]},
             {"gpu_fallback", s["FallbackEnabled"]},
@@ -496,8 +522,18 @@ Config::Config(const Json& j) {
     show = j.value("show", true);
     nosync = j.value("nosync", false);
     vrr = j.value("vrr", false);
-    filter = std::clamp(j.value("filter", 0), 0, 6);
-    factor = std::clamp(j.value("factor", 2), 2, 4);
+    int selected = j.value("filter", 0);
+    scaling = lsFilter(selected);
+    filter = std::clamp(selected, 0, firstLsFilter - 1);
+    if (scaling) {
+        filter = 1;
+    }
+    int maxFactor = 4;
+    if (fg && (model == "lsfg" || model == "lsfg4")) {
+        maxFactor = 20;
+    }
+    factor = std::clamp(j.value("factor", 2), 2, maxFactor);
+    lsFlowScale = std::clamp(j.value("ls_flow_scale", 100), 25, 100);
     if (frayxel) {
         fx11=j.value("fx_dx11",false);
         fxAi=j.value("fx_ai",false);
@@ -515,6 +551,8 @@ Config::Config(const Json& j) {
         automaticRenderer=cursorWarp=autotune=smart=followRefresh=false;
         regions=Json::array();
     }
+    // full 控制项目的预览和全屏输出。旧配置未指定 DLL 适配方式时继续保持宽高比。
+    lsFill = j.value("ls_fill", false);
     queue = std::clamp(j.value("queue", 3), 1, 3);
     latency = std::clamp(j.value("latency", 2), 1, 3);
     target = std::clamp(j.value("target", 120.), 24., 360.);
@@ -522,6 +560,9 @@ Config::Config(const Json& j) {
     ratio = j.value("ratio", 0.f);
     fsrUpscale = j.value("fsr3_upscale", false);
     fsrGenerate = fg && j.value("fsr3_generate", false);
+    if (lossless() && (frayxel || fsr3() || (fg && !isLsfg(model)))) {
+        throw std::runtime_error("engine.lsMix");
+    }
     if (fsr3()) {
         if (automaticRenderer) {
             renderer = "dx12";
@@ -562,9 +603,17 @@ Json Config::frayxelStats(int w,int h,uint64_t bytes) const {
 }
 
 const char* Config::scaleShader() const {
-    // 只有 Lanczos 有自研替代入口，其他缩放算法在两种模式下共享。
-    const char* filters[] = {sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame",
-                             plusOptimizations ? "lanczosPlus" : "lanczos", "easu", "nis", "bicubic"};
+    const char* filters[] = {"copyFrame", "copyFrame", "copyFrame", "lanczos", "easu", "nis", "bicubic"};
+    if (sharp) {
+        filters[0] = "enhance";
+    }
+    if (plusOptimizations) {
+        filters[3] = "lanczosPlus";
+        // Vulkan 只有原版 EASU，状态报告也必须对应实际使用的着色器。
+        if (renderer != "vulkan") {
+            filters[4] = "easuPlus";
+        }
+    }
     return filters[filter];
 }
 

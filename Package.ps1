@@ -49,6 +49,19 @@ try {
             $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.Value,$file.Key)
         }
     } finally { $archive.Dispose() }
+    # Lossless Scaling is supplied by the user's Steam installation only.
+    $check = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+        if ($check.Entries.Count -ne $files.Count) { throw 'Unexpected package contents' }
+        foreach ($entry in $check.Entries) {
+            if ($entry.Name -match '^(Lossless.*|steam_api.*|fluxscale-engine)\.(dll|exe)$') {
+                throw "External runtime must not be redistributed: $($entry.Name)"
+            }
+            if (!$files.Contains($entry.FullName) -or !$entry.Length) {
+                throw "Unexpected or empty package entry: $($entry.FullName)"
+            }
+        }
+    } finally { $check.Dispose() }
     Move-Item -LiteralPath $temp -Destination $zip -Force
     Write-Host "Portable package $zip"
 } finally {

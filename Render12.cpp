@@ -702,7 +702,7 @@ void Render12::finish() { data->wait(data->serial); }
 // 缓存两套 PSO。上一帧可能还在显卡队列里，只交换引用就不用等 GPU 停下来。
 void Render12::prepareMode(const Config& cfg) {
     auto& a = *data;
-    if (cfg.filter == 3 && !a.alternate) {
+    if ((cfg.filter == 3 || cfg.filter == 4) && !a.alternate) {
         auto format = bgra;
         if (cfg.nativeHdr) {
             format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -718,7 +718,7 @@ void Render12::prepareMode(const Config& cfg) {
     }
 }
 void Render12::switchMode() {
-    if (data->c.filter == 3) {
+    if (data->c.filter == 3 || data->c.filter == 4) {
         std::swap(data->scale, data->alternate);
     }
 }
