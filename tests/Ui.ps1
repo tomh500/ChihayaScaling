@@ -145,6 +145,12 @@ public static class ChihayaControls {
 '@
 }
 if ($ControlsOnly) {return}
+if ($Lsfg) {
+    # A missing supportedOS manifest can pass Init and Activate but prevent capture.
+    $productPath=& "$PSScriptRoot/Product.ps1" $Configuration
+    $probe=& $productPath --lsfg-check | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'lsReady') {throw "LSFG preflight: $($probe.status)"}
+}
 $root=[IO.Directory]::CreateTempSubdirectory("ChihayaUi-")
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling UI test"
@@ -200,7 +206,8 @@ function Wait-Lsfg {
     if (!$s.lsfgReady) {throw "LSFG unavailable ($($s.lsfgStatus))"}
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
-    if ([ChihayaControls]::Count(280,190) -ne 5 -or [ChihayaControls]::Count(720,230) -ne 18) {throw "Lossless choices"}
+    $expected=if ($s.lsfg4Ready) {6} else {5}
+    if ([ChihayaControls]::Count(280,190) -ne $expected -or [ChihayaControls]::Count(720,230) -ne 18) {throw "Lossless choices"}
 }
 function Stop-TestUi {
     if (!$process) {return}
@@ -388,8 +395,9 @@ try {
         $result['restartAndRecovery']=$true
         [ChihayaControls]::Select(340,88,1)
         # These cases verify dispatch and cleanup. Session callbacks do not prove rendered frames.
-        foreach ($index in 3,4,0) {
-            $name=if ($index -eq 3) {'lsfg'} elseif ($index -eq 4) {'lsfg2'} else {'off'}
+        $indices=if ([ChihayaControls]::Count(280,190) -eq 6) {3,5,4,0} else {3,4,0}
+        foreach ($index in $indices) {
+            $name=if ($index -eq 3) {'lsfg'} elseif ($index -eq 4) {'lsfg2'} elseif ($index -eq 5) {'lsfg4'} else {'off'}
             if ($index -eq 0) {
                 [ChihayaControls]::Click(386,150)
                 [ChihayaControls]::Select(720,230,7)
@@ -422,7 +430,7 @@ try {
             $null=Wait-UiEvent {param($s) !$s.active} "$name stop"
             if (!$child.WaitForExit(2000)) {throw "$name worker still active"}
             $child.Dispose()
-            $caseName=@{3='LS1andLSFG31Dispatch';4='LSFG2Dispatch';0='LS1Dispatch'}[$index]
+            $caseName=@{3='LS1andLSFG31Dispatch';5='LS1andLSFG4Dispatch';4='LSFG2Dispatch';0='LS1Dispatch'}[$index]
             $result[$caseName]=$true
         }
         [ChihayaControls]::Select(720,230,0)

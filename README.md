@@ -34,13 +34,13 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 ## Lossless Scaling 实验性接入
 
-首次启动时选择「试试」，或在「设置」中启用 Lossless Scaling。选择「不了」或关闭弹窗后，程序不会检查 Steam。选择保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`。成功后写入 `LosslessEnabled: true` 和 Steam 库目录 `LosslessLibrary`。再次启动时，程序在后台优先验证缓存位置，失败才重新读取 `libraryfolders.vdf`。成功后增加 LSFG 3.1、LSFG 2 和 LS 系列缩放滤镜。关闭开关会清除路径并移除这些选项。
+首次启动时选择「试试」，或在「设置」中启用 Lossless Scaling。选择「不了」或关闭弹窗后，程序不会检查 Steam。选择保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`。成功后写入 `LosslessEnabled: true` 和 Steam 库目录 `LosslessLibrary`。再次启动时，程序在后台优先验证缓存位置，失败才重新读取 `libraryfolders.vdf`。成功后增加 LSFG 3.1、LSFG 2 和 LS 系列缩放滤镜。3.3.0.0 另提供 LSFG 4.0。关闭开关会清除路径并移除这些选项。
 
-选择 LS1 等滤镜后，可关闭插帧或搭配 LSFG。当前仅验证了参数传递、会话回调和进程回收。动态测试尚未观测到实际放大或中间帧，可能出现黑屏。状态栏尺寸来自 DLL 回调，连续 3 秒没有检测到 GPU 活动时会提示。可用停止热键结束会话。
+选择 LS1 等滤镜后，可关闭插帧或搭配 LSFG。本机 3.3.0.0 在 WGC 动态测试中已验证 LS1 放大、LSFG 3.1 和 LSFG 4.0 固定二倍插帧。DXGI 已验证 3.1、4.0 固定二倍的呈现持续更新，尚未逐帧核验 DXGI 图像。其他组合仍需验证。状态栏尺寸来自 DLL 回调，连续 3 秒没有检测到 GPU 活动时会提示。可用停止热键结束会话。
 
-仅支持 Windows x64 上已核对的 Steam 版 3.2.2.0（构建 19655272）。`Lsfg.cpp` 的 `verifyLossless` 返回整数状态，安装检查集中在 `verifyInstallation`。程序比对 Steam 当前本地账号、`userdata` 和应用 993090 的安装清单 `LastOwner`。这些记录无法证明当前账号的购买授权。程序不读取登录令牌，不保存账号，也不随包提供 Lossless Scaling 文件。
+仅支持 Windows x64 上已核对的 Steam 版 3.2.2.0（构建 19655272）和 3.3.0.0（构建 27515791）。`Lsfg.cpp` 的 `verifyLossless` 返回整数状态，安装检查集中在 `verifyInstallation`。程序比对 Steam 当前本地账号、`userdata` 和应用 993090 的安装清单 `LastOwner`。这些记录无法证明当前账号的购买授权。程序不读取登录令牌，不保存账号，也不随包提供 Lossless Scaling 文件。
 
-初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
+Windows 宿主必须嵌入 `ChihayaScaling.manifest` 的系统兼容性声明。可用 `--lsfg-check` 进行无窗口检查，包括 DLL 对 Windows 构建号 19041 的检查。初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
 
 | 返回值 | 含义 |
 | --- | --- |

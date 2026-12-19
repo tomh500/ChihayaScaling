@@ -47,6 +47,7 @@
     <ClInclude Include="Render12.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Generation.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Generation.h"><Filter>头文件</Filter></ClInclude>
+    <None Include="ChihayaScaling.manifest"><Filter>资源文件</Filter></None>
     <None Include="Scene.hlsl"><Filter>源文件</Filter></None>
     <None Include="Generation.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationPlus.hlsl"><Filter>源文件</Filter></None>

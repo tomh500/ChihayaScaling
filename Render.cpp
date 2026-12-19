@@ -34,7 +34,9 @@ using Clock = std::chrono::steady_clock;
 constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
 
 void check(HRESULT hr, const char* error = "engine.gpuError") {
-    if (FAILED(hr)) throw std::runtime_error(error);
+    if (FAILED(hr)) {
+        throw std::runtime_error(error);
+    }
 }
 
 // Three timestamps separate motion estimation from the first generated frame.
@@ -55,7 +57,9 @@ static FrameTime* sampleGpu(Meter& m, ID3D11Device* device, ID3D11DeviceContext*
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
             UINT64 a = 0, b = 0, c = 0;
             auto ready = ctx->GetData(q.clock.get(), &clock, sizeof clock, flags);
-            if (ready == S_FALSE) continue;
+            if (ready == S_FALSE) {
+                continue;
+            }
             q.pending = false;
             if (ready == S_OK && !clock.Disjoint && clock.Frequency &&
                 ctx->GetData(q.begin.get(), &a, sizeof a, flags) == S_OK &&
@@ -63,22 +67,35 @@ static FrameTime* sampleGpu(Meter& m, ID3D11Device* device, ID3D11DeviceContext*
                 ctx->GetData(q.end.get(), &c, sizeof c, flags) == S_OK && a < b && b < c) {
                 auto smooth = [&](double& old, UINT64 delta) {
                     double v = 1000.0 * delta / clock.Frequency;
-                    old = old ? 0.8 * old + 0.2 * v : v;
+                    if (old) {
+                        old = 0.8 * old + 0.2 * v;
+                    } else {
+                        old = v;
+                    }
                 };
                 smooth(m.pair, b - a);
                 smooth(m.mid, c - b);
             }
         }
-        if (!free) free = &q;
+        if (!free) {
+            free = &q;
+        }
     }
-    if (!free) return nullptr;
+    if (!free) {
+        return nullptr;
+    }
     if (!free->clock) {
         D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP, 0};
         FrameTime temp;
-        for (auto p : {&temp.begin, &temp.split, &temp.end})
-            if (FAILED(device->CreateQuery(&desc, p->put()))) return nullptr;
+        for (auto p : {&temp.begin, &temp.split, &temp.end}) {
+            if (FAILED(device->CreateQuery(&desc, p->put()))) {
+                return nullptr;
+            }
+        }
         desc.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
-        if (FAILED(device->CreateQuery(&desc, temp.clock.put()))) return nullptr;
+        if (FAILED(device->CreateQuery(&desc, temp.clock.put()))) {
+            return nullptr;
+        }
         *free = std::move(temp);
     }
     ctx->Begin(free->clock.get());
@@ -99,10 +116,15 @@ Image image(ID3D11Device* d, int w, int h, bool output = false, DXGI_FORMAT form
     desc.Height = h;
     desc.Format = format;
     desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (output ? D3D11_BIND_RENDER_TARGET : 0);
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (output) {
+        desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    }
     check(d->CreateTexture2D(&desc, nullptr, a.texture.put()));
     check(d->CreateShaderResourceView(a.texture.get(), nullptr, a.view.put()));
-    if (output) check(d->CreateRenderTargetView(a.texture.get(), nullptr, a.target.put()));
+    if (output) {
+        check(d->CreateRenderTargetView(a.texture.get(), nullptr, a.target.put()));
+    }
     return a;
 }
 
@@ -112,7 +134,9 @@ com_ptr<ID3DBlob> compile(const char* entry, const char* target = "ps_5_0") {
     com_ptr<ID3DBlob> blob, errors;
     auto hr = D3DCompile(code, SizeofResource(nullptr, res), "Scaling.hlsl", nullptr, nullptr, entry, target,
                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.put(), errors.put());
-    if (errors) OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+    if (errors) {
+        OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+    }
     check(hr);
     return blob;
 }
@@ -145,7 +169,10 @@ Scaling pipeline(ID3D11Device* d, const Config& c, int w, int h, int ow, int oh)
     auto vertex = compile("screen", "vs_5_0");
     check(d->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, s.vs.put()));
     D3D11_SAMPLER_DESC desc{};
-    desc.Filter = c.nearest ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    if (c.nearest) {
+        desc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    }
     desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     desc.MaxLOD = D3D11_FLOAT32_MAX;
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
@@ -158,8 +185,11 @@ Scaling pipeline(ID3D11Device* d, const Config& c, int w, int h, int ow, int oh)
     }
     if (c.filter == 5) {
         float table[128][8]{};
-        for (int i = 0; i < 128; ++i)
-            for (int j = 0; j < 6; ++j) table[i][j] = phases[i][j] / 10000.f;
+        for (int i = 0; i < 128; ++i) {
+            for (int j = 0; j < 6; ++j) {
+                table[i][j] = phases[i][j] / 10000.f;
+            }
+        }
         D3D11_BUFFER_DESC bd{sizeof table, D3D11_USAGE_IMMUTABLE, D3D11_BIND_CONSTANT_BUFFER};
         D3D11_SUBRESOURCE_DATA init{table};
         check(d->CreateBuffer(&bd, &init, s.coefficients.put()));
@@ -196,9 +226,11 @@ void draw(ID3D11DeviceContext* ctx, const Scaling& s, const Image& src, const Im
     if (s.temp.texture) {
         blit(s.scale, src, s.temp, 0);
         blit(s.rcas, s.temp, dst, 1);
-    } else
+    } else {
         blit(s.scale, src, dst, s.ratio);
+    }
 }
+
 
 struct Capture {
     int rawW{}, rawH{};
@@ -212,41 +244,54 @@ struct Capture {
     Image src;
     ~Capture() {
         try {
-            if (session) session.Close();
+            if (session) {
+                session.Close();
+            }
         } catch (...) {
         }
         try {
-            if (pool) pool.Close();
+            if (pool) {
+                pool.Close();
+            }
         } catch (...) {
         }
     }
 };
 
 void openWgc(Capture& cap, HWND hwnd, ID3D11Device* d, const Config& c) {
-    if (!capture::GraphicsCaptureSession::IsSupported()) throw std::runtime_error("engine.unsupported");
+    if (!capture::GraphicsCaptureSession::IsSupported()) {
+        throw std::runtime_error("engine.unsupported");
+    }
     auto interop = winrt::get_activation_factory<capture::GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
     capture::GraphicsCaptureItem item{nullptr};
     check(interop->CreateForWindow(hwnd, winrt::guid_of<capture::GraphicsCaptureItem>(), winrt::put_abi(item)),
           "engine.captureInit");
     auto size = item.Size();
-    if (size.Width <= 0 || size.Height <= 0) throw std::runtime_error("engine.restore");
+    if (size.Width <= 0 || size.Height <= 0) {
+        throw std::runtime_error("engine.restore");
+    }
     cap.rawW = size.Width;
     cap.rawH = size.Height;
     cap.crop = resolveCrop(c.crop, cap.rawW, cap.rawH);
     // Only WGC includes the window frame. A saved manual crop already uses
     // the full capture as its coordinate system and takes precedence.
-    if (c.autoCrop && c.crop.is_null())
+    if (c.autoCrop && c.crop.is_null()) {
         cap.crop = detectClient(hwnd, cap.rawW, cap.rawH).value_or(cap.crop);
+    }
     cap.src = image(d, cap.crop.w, cap.crop.h, c.hdr);
-    if (c.hdr) cap.hdr = image(d, cap.crop.w, cap.crop.h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    if (c.hdr) {
+        cap.hdr = image(d, cap.crop.w, cap.crop.h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    }
     com_ptr<IDXGIDevice> dev;
     check(d->QueryInterface(__uuidof(IDXGIDevice), dev.put_void()));
     com_ptr<IInspectable> inspectable;
     check(CreateDirect3D11DeviceFromDXGIDevice(dev.get(), inspectable.put()));
     auto device = inspectable.as<dx::Direct3D11::IDirect3DDevice>();
-    cap.pool = capture::Direct3D11CaptureFramePool::CreateFreeThreaded(
-        device, c.hdr ? dx::DirectXPixelFormat::R16G16B16A16Float : dx::DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        std::max(2, c.queue), size);
+    auto format = dx::DirectXPixelFormat::B8G8R8A8UIntNormalized;
+    if (c.hdr) {
+        format = dx::DirectXPixelFormat::R16G16B16A16Float;
+    }
+    cap.pool = capture::Direct3D11CaptureFramePool::CreateFreeThreaded(device, format, std::max(2, c.queue), size);
     cap.session = cap.pool.CreateCaptureSession(item);
     cap.session.IsCursorCaptureEnabled(c.cursor && !c.independent);
     // FluxScale requests every available frame. Older WGC versions have
@@ -264,10 +309,14 @@ void openWgc(Capture& cap, HWND hwnd, ID3D11Device* d, const Config& c) {
 void openDesktop(Capture& cap, HWND hwnd, ID3D11Device* d, IDXGIOutput1* output, const Config& c) {
     DXGI_OUTPUT_DESC desc{};
     check(output->GetDesc(&desc));
-    if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) throw std::runtime_error("engine.dxBounds");
+    if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY) {
+        throw std::runtime_error("engine.dxBounds");
+    }
     cap.bounds = desc.DesktopCoordinates;
     RECT r{};
-    if (!GetClientRect(hwnd, &r) || !r.right || !r.bottom) throw std::runtime_error("engine.restore");
+    if (!GetClientRect(hwnd, &r) || !r.right || !r.bottom) {
+        throw std::runtime_error("engine.restore");
+    }
     cap.rawW = r.right;
     cap.rawH = r.bottom;
     cap.crop = resolveCrop(c.crop, cap.rawW, cap.rawH);
@@ -291,7 +340,9 @@ double milliseconds(LONGLONG ticks = 0) {
 // A default Sleep(1) can consume an entire display interval. Keep the higher
 // resolution local to this worker and fall back on older Windows builds.
 void waitMs(HANDLE timer, double ms) {
-    if (ms <= 0) return;
+    if (ms <= 0) {
+        return;
+    }
     LARGE_INTEGER due{};
     due.QuadPart = -std::max(1LL, std::llround(ms * 10000));
     if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
@@ -319,11 +370,16 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
             ++skipped;
         }
         auto size = f.ContentSize();
-        if (size.Width != cap.rawW || size.Height != cap.rawH) throw std::runtime_error("engine.resize");
+        if (size.Width != cap.rawW || size.Height != cap.rawH) {
+            throw std::runtime_error("engine.resize");
+        }
         auto access = f.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         check(access->GetInterface(__uuidof(ID3D11Texture2D), frame.put_void()), "engine.capture");
         cap.pts = f.SystemRelativeTime().count() / 10000.;
-        auto dest = cap.hdr.texture ? cap.hdr.texture.get() : a.texture.get();
+        auto dest = a.texture.get();
+        if (cap.hdr.texture) {
+            dest = cap.hdr.texture.get();
+        }
         if (a.w == cap.rawW && a.h == cap.rawH) {
             ctx->CopyResource(dest, frame.get());
         } else {
@@ -336,25 +392,36 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
     }
     RECT r{};
     POINT origin{};
-    if (!GetClientRect(hwnd, &r) || !ClientToScreen(hwnd, &origin)) throw std::runtime_error("engine.closed");
-    if (r.right != cap.rawW || r.bottom != cap.rawH) throw std::runtime_error("engine.resize");
+    if (!GetClientRect(hwnd, &r) || !ClientToScreen(hwnd, &origin)) {
+        throw std::runtime_error("engine.closed");
+    }
+    if (r.right != cap.rawW || r.bottom != cap.rawH) {
+        throw std::runtime_error("engine.resize");
+    }
     origin.x += cap.crop.x;
     origin.y += cap.crop.y;
     auto b = cap.bounds;
-    if (origin.x < b.left || origin.y < b.top || origin.x + a.w > b.right || origin.y + a.h > b.bottom)
+    if (origin.x < b.left || origin.y < b.top || origin.x + a.w > b.right || origin.y + a.h > b.bottom) {
         throw std::runtime_error("engine.dxBounds");
+    }
     UINT x = origin.x - b.left, y = origin.y - b.top;
     D3D11_BOX box{x, y, 0, x + a.w, y + a.h, 1};
     DXGI_OUTDUPL_FRAME_INFO info{};
     com_ptr<IDXGIResource> resource;
     auto hr = cap.desktop->AcquireNextFrame(8, &info, resource.put());
-    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return false;
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+        return false;
+    }
     check(hr, "engine.capture");
     struct Release {
         IDXGIOutputDuplication* output;
-        ~Release() { output->ReleaseFrame(); }
+        ~Release() {
+            output->ReleaseFrame();
+        }
     } release{cap.desktop.get()};
-    if (!info.LastPresentTime.QuadPart || GetForegroundWindow() != hwnd) return false;
+    if (!info.LastPresentTime.QuadPart || GetForegroundWindow() != hwnd) {
+        return false;
+    }
     frame = resource.as<ID3D11Texture2D>();
     cap.pts = milliseconds(info.LastPresentTime.QuadPart);
     ctx->CopySubresourceRegion(a.texture.get(), 0, 0, 0, 0, frame.get(), 0, &box);
@@ -367,10 +434,13 @@ CropRect clientBox(HWND hwnd, int w, int h) {
     POINT origin{};
     if (!GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &origin) ||
         (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof frame)) &&
-         !GetWindowRect(hwnd, &frame)))
+         !GetWindowRect(hwnd, &frame))) {
         return {0, 0, w, h};
+    }
     int x = std::max(0L, origin.x - frame.left), y = std::max(0L, origin.y - frame.top);
-    if (x >= w || y >= h || client.right <= 0 || client.bottom <= 0) return {0, 0, w, h};
+    if (x >= w || y >= h || client.right <= 0 || client.bottom <= 0) {
+        return {0, 0, w, h};
+    }
     return {x, y, std::min<int>(client.right, w - x), std::min<int>(client.bottom, h - y)};
 }
 } // namespace
@@ -379,7 +449,9 @@ CropRect clientBox(HWND hwnd, int w, int h) {
 Json captureSnapshot(HWND hwnd, bool dxgi) {
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     struct Cleanup {
-        ~Cleanup() { winrt::uninit_apartment(); }
+        ~Cleanup() {
+            winrt::uninit_apartment();
+        }
     } cleanup;
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
@@ -390,9 +462,16 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     int skipped = 0;
     auto timer = frameTimer();
     auto deadline = Clock::now() + std::chrono::seconds(2);
-    while (!next(cap, hwnd, ctx.get(), skipped, timer.get()))
-        if (Clock::now() >= deadline) throw std::runtime_error("engine.noFrames");
-    auto [x, y, w, h] = dxgi ? clientBox(hwnd, cap.rawW, cap.rawH) : cap.crop;
+    while (!next(cap, hwnd, ctx.get(), skipped, timer.get())) {
+        if (Clock::now() >= deadline) {
+            throw std::runtime_error("engine.noFrames");
+        }
+    }
+    auto area = cap.crop;
+    if (dxgi) {
+        area = clientBox(hwnd, cap.rawW, cap.rawH);
+    }
+    auto [x, y, w, h] = area;
     D3D11_TEXTURE2D_DESC desc{};
     cap.src.texture->GetDesc(&desc);
     desc.Width = w;
@@ -409,7 +488,9 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
     for (int row = 0; row < h; ++row) {
         auto src = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(data.pData) + row * data.RowPitch);
-        for (int col = 0; col < w; ++col) pixels[(h - 1 - row) * w + col] = src[col] | 0xff000000;
+        for (int col = 0; col < w; ++col) {
+            pixels[(h - 1 - row) * w + col] = src[col] | 0xff000000;
+        }
     }
     ctx->Unmap(staging.get(), 0);
     constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
@@ -417,11 +498,12 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     BITMAPFILEHEADER file{0x4d42, offset + bytes, 0, 0, offset};
     BITMAPINFOHEADER header{sizeof header, w, h, 1, 32, BI_RGB, bytes};
     static std::atomic<unsigned> sequence{};
-    auto path = fs::temp_directory_path() /
-                std::format(L"fluxscale-crop-{}-{}.bmp", GetCurrentProcessId(), sequence++);
+    auto path = fs::temp_directory_path() / std::format(L"fluxscale-crop-{}-{}.bmp", GetCurrentProcessId(), sequence++);
     Json reply{{"path", utf8(path.native())}, {"width", w}, {"height", h}};
     HANDLE out = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (out == INVALID_HANDLE_VALUE) throw std::runtime_error("engine.capture");
+    if (out == INVALID_HANDLE_VALUE) {
+        throw std::runtime_error("engine.capture");
+    }
     auto write = [&](const void* p, DWORD length) {
         DWORD done{};
         return WriteFile(out, p, length, &done, nullptr) && done == length;
@@ -446,7 +528,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         check(factory->EnumAdapters1(i, adapter.put()), "engine.adapter");
         for (UINT j = 0;; ++j) {
             com_ptr<IDXGIOutput> o;
-            if (FAILED(adapter->EnumOutputs(j, o.put()))) break;
+            if (FAILED(adapter->EnumOutputs(j, o.put()))) {
+                break;
+            }
             DXGI_OUTPUT_DESC desc{};
             if (SUCCEEDED(o->GetDesc(&desc)) && desc.Monitor == monitor) {
                 output = o.as<IDXGIOutput1>();
@@ -459,10 +543,14 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     check(displayAdapter->GetDesc1(&displayGpu));
     if (!c.gpu.empty()) {
         if (c.gpu == "high-performance" || c.gpu == "low-power") {
-            auto choice =
-                c.gpu == "high-performance" ? DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE : DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+            auto choice = DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+            if (c.gpu == "high-performance") {
+                choice = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+            }
             auto f = factory.try_as<IDXGIFactory6>();
-            if (!f) throw std::runtime_error("engine.adapter");
+            if (!f) {
+                throw std::runtime_error("engine.adapter");
+            }
             adapter = nullptr;
             check(f->EnumAdapterByGpuPreference(0, choice, IID_PPV_ARGS(adapter.put())), "engine.adapter");
         } else {
@@ -472,8 +560,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 DXGI_ADAPTER_DESC1 info{};
                 check(adapter->GetDesc1(&info));
                 if (!(info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-                    c.gpu == std::format("{:04x}:{:04x}", info.VendorId, info.DeviceId))
+                    c.gpu == std::format("{:04x}:{:04x}", info.VendorId, info.DeviceId)) {
                     break;
+                }
             }
         }
     }
@@ -513,37 +602,65 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             }
         }
     } unbind{captureCtx.get(), ctx.get()};
-    if (c.dxgi)
+    if (c.dxgi) {
         openDesktop(cap, hwnd, source.get(), output.get(), c);
-    else
+    } else {
         openWgc(cap, hwnd, source.get(), c);
+    }
     Transfer link;
     Image remote, remoteHdr, resized;
-    auto& raw = c.hdr ? cap.hdr : cap.src;
+    auto format = bgra;
+    Image* captured = &cap.src;
+    if (c.hdr) {
+        format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        captured = &cap.hdr;
+    }
+    auto& raw = *captured;
+    auto* transferSource = &raw;
+    auto* transferTarget = &remote;
+    if (c.hdr) {
+        transferTarget = &remoteHdr;
+    }
     Scaling resize{};
     if (cross) {
         int w = raw.w, h = raw.h;
         if (c.limit && h > c.limit) {
             w = std::max(2, (w * c.limit / h) & ~1);
             h = c.limit;
-            resized = image(source.get(), w, h, true, c.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra);
+            resized = image(source.get(), w, h, true, format);
+            transferSource = &resized;
             resize = pipeline(source.get(), Config(Json::object()), raw.w, raw.h, w, h);
         }
         remote = image(d.get(), w, h, c.hdr);
-        if (c.hdr) remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
-        prepare(link, source.get(), d.get(), (resized.texture ? resized : raw).texture.get(), c.transfer == 2);
+        if (c.hdr) {
+            remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        }
+        prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2);
     }
     POINT location{};
-    if (sscanf_s(c.screen.c_str(), "%ld,%ld", &location.x, &location.y) == 2)
+    if (sscanf_s(c.screen.c_str(), "%ld,%ld", &location.x, &location.y) == 2) {
         monitor = MonitorFromPoint(location, MONITOR_DEFAULTTONEAREST);
+    }
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof mi;
-    if (!GetMonitorInfoW(monitor, &mi)) throw std::runtime_error("engine.surface");
+    if (!GetMonitorInfoW(monitor, &mi)) {
+        throw std::runtime_error("engine.surface");
+    }
     DEVMODEW display{};
     display.dmSize = sizeof display;
     EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &display);
-    double hz = display.dmDisplayFrequency > 1 ? display.dmDisplayFrequency : c.target;
-    double target = c.followRefresh ? std::max(24., hz - (c.vrr ? 3 : 0)) : c.target;
+    double hz = c.target;
+    if (display.dmDisplayFrequency > 1) {
+        hz = display.dmDisplayFrequency;
+    }
+    double target = c.target;
+    if (c.followRefresh) {
+        target = hz;
+        if (c.vrr) {
+            target -= 3;
+        }
+        target = std::max(24., target);
+    }
     auto surfaceRequest = std::make_shared<Surface>();
     surfaceRequest->bounds = mi.rcMonitor;
     surfaceRequest->full = c.full;
@@ -554,8 +671,12 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     }
     HWND outputWindow = nullptr;
     while (!(outputWindow = surfaceRequest->hwnd.load())) {
-        if (stop.stop_requested() || surfaceRequest->closed) return;
-        if (surfaceRequest->failed) throw std::runtime_error("engine.surface");
+        if (stop.stop_requested() || surfaceRequest->closed) {
+            return;
+        }
+        if (surfaceRequest->failed) {
+            throw std::runtime_error("engine.surface");
+        }
         Sleep(1);
     }
     RECT r{};
@@ -564,18 +685,29 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     DXGI_SWAP_CHAIN_DESC1 desc{};
     desc.Width = dst.w;
     desc.Height = dst.h;
-    desc.Format = c.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra;
+    desc.Format = format;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     desc.BufferCount = 2;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     BOOL tearing = FALSE;
-    if (auto f = factory.try_as<IDXGIFactory5>())
+    if (auto f = factory.try_as<IDXGIFactory5>()) {
         f->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing);
-    if (c.vrr && !tearing) throw std::runtime_error("engine.noTearing");
-    if ((c.vrr || c.nosync) && tearing) desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
+    if (c.vrr && !tearing) {
+        throw std::runtime_error("engine.noTearing");
+    }
+    if ((c.vrr || c.nosync) && tearing) {
+        desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
     com_ptr<IDXGISwapChain1> chain;
-    auto& a = cross ? remote : cap.src;
+    auto* input = &cap.src;
+    auto* hdrInput = &cap.hdr;
+    if (cross) {
+        input = &remote;
+        hdrInput = &remoteHdr;
+    }
+    auto& a = *input;
     bool native = c.renderer == "dx12";
     std::unique_ptr<Render12> output12;
 #ifdef CHI_VULKAN
@@ -583,9 +715,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     com_ptr<ID3D11Texture2D> readback;
     if (c.renderer == "vulkan") {
         static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!loader || c.hdr) throw std::runtime_error("engine.surface");
-        vk = std::make_unique<VulkanOutput>(nullptr, reinterpret_cast<uintptr_t>(outputWindow),
-                                             dst.w, dst.h, !c.nosync && !c.vrr);
+        if (!loader || c.hdr) {
+            throw std::runtime_error("engine.surface");
+        }
+        vk = std::make_unique<VulkanOutput>(nullptr, reinterpret_cast<uintptr_t>(outputWindow), dst.w, dst.h,
+                                            !c.nosync && !c.vrr);
         dst = image(d.get(), dst.w, dst.h, true);
         D3D11_TEXTURE2D_DESC staging{};
         dst.texture->GetDesc(&staging);
@@ -595,7 +729,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         check(d->CreateTexture2D(&staging, nullptr, readback.put()));
     } else
 #endif
-    if (c.renderer != "dx11") {
+        if (c.renderer != "dx11") {
         output12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), outputWindow, desc, a.w, a.h, c);
         chain = output12->chain;
     } else {
@@ -605,9 +739,13 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         check(d->CreateRenderTargetView(dst.texture.get(), nullptr, dst.target.put()));
     }
     factory->MakeWindowAssociation(outputWindow, DXGI_MWA_NO_ALT_ENTER);
-    if (c.hdr) check(chain.as<IDXGISwapChain3>()->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+    if (c.hdr) {
+        check(chain.as<IDXGISwapChain3>()->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709));
+    }
     Scaling scaling{};
-    if (!native) scaling = pipeline(d.get(), c, a.w, a.h, dst.w, dst.h);
+    if (!native) {
+        scaling = pipeline(d.get(), c, a.w, a.h, dst.w, dst.h);
+    }
     Scaling pack{}, unpack{};
     Image encoded;
     if (c.hdr && !native) {
@@ -634,18 +772,41 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     Meter meter;
     Governor gov;
     Config motion = c;
-    if (motion.smart) motion.internal = a.h >= 480 ? 480 : 360;
+    if (motion.smart) {
+        motion.internal = 360;
+        if (a.h >= 480) {
+            motion.internal = 480;
+        }
+    }
     int adjustments = 0, prevGenerated = 0, prevFrames = 0, prevDropped = 0;
     bool late = false;
     Network net;
     Image previous, middle;
+    const char* computeApi = "D3D11";
+    const char* presentApi = "D3D11";
+    if (c.renderer == "vulkan") {
+        presentApi = "Vulkan";
+    } else if (output12) {
+        presentApi = "D3D12";
+    }
+    if (native) {
+        computeApi = "D3D12";
+    }
     auto loadGraph = [&] {
-        auto next = loadNetwork(native ? nullptr : d.get(), a.w, a.h, motion);
-        if (native) output12->model(next);
+        auto* networkDevice = d.get();
+        if (native) {
+            networkDevice = nullptr;
+        }
+        auto next = loadNetwork(networkDevice, a.w, a.h, motion);
+        if (native) {
+            output12->model(next);
+        }
         net = std::move(next);
     };
     auto resetHistory = [&] {
-        if (native) output12->reset();
+        if (native) {
+            output12->reset();
+        }
         resetHud(ctx.get(), net);
     };
     if (c.fg) {
@@ -670,11 +831,19 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
     int frames = 0, skipped = 0, count = 0, pacedFactor = 1;
     auto present = [&](const Image& frame) {
         if (output12) {
-            if (!native) output12->input(frame.texture.get());
+            if (!native) {
+                output12->input(frame.texture.get());
+            }
             output12->output(native && &frame == &middle, overlay, hwnd, host.hide);
         } else {
-            draw(ctx.get(), scaling, frame, c.hdr ? encoded : dst);
-            if (c.hdr) draw(ctx.get(), unpack, encoded, dst);
+            if (c.hdr) {
+                draw(ctx.get(), scaling, frame, encoded);
+            } else {
+                draw(ctx.get(), scaling, frame, dst);
+            }
+            if (c.hdr) {
+                draw(ctx.get(), unpack, encoded, dst);
+            }
             drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
         }
         double begin = milliseconds();
@@ -690,14 +859,22 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 throw;
             }
             ctx->Unmap(readback.get(), 0);
-        } else
+        }
 #endif
-        check(chain->Present(c.nosync || c.vrr ? 0 : 1, desc.Flags ? DXGI_PRESENT_ALLOW_TEARING : 0), "engine.surface");
+        if (chain) {
+            UINT flags = 0;
+            if (desc.Flags) {
+                flags = DXGI_PRESENT_ALLOW_TEARING;
+            }
+            check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
+        }
         double current = milliseconds();
         surface = std::max(surface, current - begin);
         presentTime += current - begin;
         if (previousSubmit && current - previousSubmit < 500) {
-            if (intervals.size() == 240) intervals.pop_front();
+            if (intervals.size() == 240) {
+                intervals.pop_front();
+            }
             intervals.push_back(current - previousSubmit);
         }
         previousSubmit = current;
@@ -757,11 +934,16 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             publish(host, {{"state", "resuming"}});
         }
         // Desktop duplication can legitimately stay idle until a desktop change.
-        if (!c.dxgi && Clock::now() - lastFrame >= std::chrono::seconds(10))
+        if (!c.dxgi && Clock::now() - lastFrame >= std::chrono::seconds(10)) {
             throw std::runtime_error("engine.noFrames");
-        if (!next(cap, hwnd, captureCtx.get(), skipped, timer.get())) continue;
+        }
+        if (!next(cap, hwnd, captureCtx.get(), skipped, timer.get())) {
+            continue;
+        }
         lastFrame = Clock::now();
-        if (inactive() || stop.stop_requested()) continue;
+        if (inactive() || stop.stop_requested()) {
+            continue;
+        }
         // Drop frames buffered before pause, as in FluxScale's resume_after check.
         if (cap.pts < resumeAfter) {
             ++skipped;
@@ -772,17 +954,28 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             ++previousSkipped; // Intentional throttling is not a capture drop.
             continue;
         }
-        if (!visible) start = lastFrame;
-        if (c.clip && c.full) clip.apply(hwnd);
-        if (cross) {
-            if (resized.texture) draw(captureCtx.get(), resize, raw, resized);
-            transferFrame(link, captureCtx.get(), ctx.get(), (resized.texture ? resized : raw).texture.get(),
-                          (c.hdr ? remoteHdr : remote).texture.get());
+        if (!visible) {
+            start = lastFrame;
         }
-        if (native && !c.captureOnly)
-            output12->input((c.hdr ? (cross ? remoteHdr : cap.hdr) : a).texture.get());
-        else if (!native && c.hdr)
-            draw(ctx.get(), pack, cross ? remoteHdr : cap.hdr, a);
+        if (c.clip && c.full) {
+            clip.apply(hwnd);
+        }
+        if (cross) {
+            if (resized.texture) {
+                draw(captureCtx.get(), resize, raw, resized);
+            }
+            transferFrame(link, captureCtx.get(), ctx.get(), transferSource->texture.get(),
+                          transferTarget->texture.get());
+        }
+        if (native && !c.captureOnly) {
+            if (c.hdr) {
+                output12->input(hdrInput->texture.get());
+            } else {
+                output12->input(a.texture.get());
+            }
+        } else if (!native && c.hdr) {
+            draw(ctx.get(), pack, *hdrInput, a);
+        }
         auto now = Clock::now();
         double dt = cap.pts - last;
         last = cap.pts;
@@ -791,7 +984,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         double arrival = milliseconds();
         double age = std::max(0., arrival - cap.pts);
         if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
-            if (havePair) resetHistory();
+            if (havePair) {
+                resetHistory();
+            }
             havePair = false;
             guard.resetTiming();
             budget.credit = 0;
@@ -799,7 +994,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
             previousStats = {};
             displayMs = 0;
         }
-        double tolerance = c.responsive ? 1. : 1.4;
+        double tolerance = 1.4;
+        if (c.responsive) {
+            tolerance = 1.;
+        }
         double period = guard.sample(dt, dropped) * tolerance;
         double slept = 0;
         int before = generated;
@@ -815,13 +1013,21 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                     if (previousStats.SyncQPCTime.QuadPart && ticks > 0 &&
                         stats.SyncRefreshCount > previousStats.SyncRefreshCount) {
                         double ms = milliseconds(ticks) / (stats.SyncRefreshCount - previousStats.SyncRefreshCount);
-                        if (ms > 0.9 && ms < 90) displayMs = displayMs ? displayMs * 0.8 + ms * 0.2 : ms;
+                        if (ms > 0.9 && ms < 90) {
+                            if (displayMs) {
+                                ms = displayMs * 0.8 + ms * 0.2;
+                            }
+                            displayMs = ms;
+                        }
                     }
                     previousStats = stats;
                 } else {
                     previousStats = {};
                 }
-                factor = changed ? 1 : autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
+                factor = 1;
+                if (!changed) {
+                    factor = autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
+                }
                 pacedFactor = factor;
             } else if (c.adaptive) {
                 factor = fitPhases(budget.choose(dt, target), period, meter.pair, meter.mid);
@@ -830,60 +1036,106 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                 factor = 1;
                 late = true;
             }
-            if (gov.shed) factor = frames % 2 ? std::min(factor, 2) : 1;
+            if (gov.shed) {
+                if (frames % 2) {
+                    factor = std::min(factor, 2);
+                } else {
+                    factor = 1;
+                }
+            }
             double sceneBudget = std::clamp((period * 1.1 - age) * 0.15, 0., 1.5);
-            if (factor > 1 && (native ? output12->cut(net, sceneBudget) :
-                               sceneCut(ctx.get(), net, previous.view.get(), a.view.get(), sceneBudget))) {
+            bool cut = false;
+            if (factor > 1) {
+                if (native) {
+                    cut = output12->cut(net, sceneBudget);
+                } else {
+                    cut = sceneCut(ctx.get(), net, previous.view.get(), a.view.get(), sceneBudget);
+                }
+            }
+            if (cut) {
                 ++cuts;
                 resetHistory();
                 factor = 1;
             }
-            double interval = std::min(40., dropped ? std::min(dt, period) : dt);
-            double spread = c.responsive ? (c.pacer ? 0.65 : 0.55) : 1.;
+            double interval = std::min(40., dt);
+            if (dropped) {
+                interval = std::min(interval, period);
+            }
+            double spread = 1.;
+            double ageOffset = 0;
+            if (c.responsive) {
+                ageOffset = age;
+                spread = 0.55;
+                if (c.pacer) {
+                    spread = 0.65;
+                }
+            }
             for (int i = 1; i < factor; ++i) {
                 double due = interval * i * spread / factor;
                 double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
-                if (i > 1 && work > due) continue;
+                if (i > 1 && work > due) {
+                    continue;
+                }
                 if (work + age > period * 1.1) {
-                    if (generated == before) ++guard.bypassed;
+                    if (generated == before) {
+                        ++guard.bypassed;
+                    }
                     break;
                 }
-                auto query = !native && i == 1 ? sampleGpu(meter, d.get(), ctx.get()) : nullptr;
-                if (native)
+                FrameTime* query = nullptr;
+                if (!native && i == 1) {
+                    query = sampleGpu(meter, d.get(), ctx.get());
+                }
+                ID3D11Query* split = nullptr;
+                if (query) {
+                    split = query->split.get();
+                }
+                if (native) {
                     output12->generate(net, i, factor, meter.pair, meter.mid);
-                else
-                    interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(), middle.target.get(),
-                            a.w, a.h, i, factor, query ? query->split.get() : nullptr);
+                } else {
+                    interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(),
+                                middle.target.get(), a.w, a.h, i, factor, split);
+                }
                 if (query) {
                     ctx->End(query->end.get());
                     ctx->End(query->clock.get());
                     query->pending = true;
                 }
-                if (inactive() || stop.stop_requested()) break;
+                if (inactive() || stop.stop_requested()) {
+                    break;
+                }
                 present(middle);
                 ++generated;
                 // Space phases within the source interval without accumulating delay.
-                auto deadline = now + std::chrono::duration<double, std::milli>(due - (c.responsive ? age : 0));
+                auto deadline = now + std::chrono::duration<double, std::milli>(due - ageOffset);
                 double wait = milliseconds();
                 waitMs(timer.get(), std::chrono::duration<double, std::milli>(deadline - Clock::now()).count());
                 slept += milliseconds() - wait;
             }
         }
-        if (inactive() || stop.stop_requested()) continue;
-        if (!c.captureOnly) present(a);
+        if (inactive() || stop.stop_requested()) {
+            continue;
+        }
+        if (!c.captureOnly) {
+            present(a);
+        }
         if (generated > before) {
             ++interpolated;
             double cost = std::chrono::duration<double, std::milli>(Clock::now() - now).count() - slept;
             guard.account(cost / tolerance, age / tolerance, surface / tolerance,
                           meter.pair + meter.mid * (generated - before));
-            if (c.adaptive && !c.pacer) budget.account(cost, dt, generated - before);
+            if (c.adaptive && !c.pacer) {
+                budget.account(cost, dt, generated - before);
+            }
         }
         captureAge.push_back(age);
         delay += std::max(0., milliseconds() - cap.pts);
         if (c.fg) {
             net.previousPair = generated > before;
             lastArrival = arrival;
-            if (!native) std::swap(previous, a);
+            if (!native) {
+                std::swap(previous, a);
+            }
             havePair = true;
         }
         ++frames;
@@ -892,15 +1144,17 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         if (c.fg && motion.smart && seconds >= 1) {
             int inputs = frames - prevFrames, extra = generated - prevGenerated;
             double load = 0;
-            if (meter.pair > 0 && meter.mid > 0 && (extra || gov.shed))
+            if (meter.pair > 0 && meter.mid > 0 && (extra || gov.shed)) {
                 load = (meter.pair * inputs + meter.mid * std::max(inputs, extra)) / (seconds * 1000);
+            }
             int busy = usage.busy.load();
             auto capacity = gpu.DedicatedVideoMemory >> 20;
             if ((capacity > 0 && usage.dedicated.load() >= capacity * 0.95) ||
-                (busy >= 95 && (late || skipped - prevDropped > inputs)))
+                (busy >= 95 && (late || skipped - prevDropped > inputs))) {
                 load = std::max(1., load);
-            else if (busy >= 85 && load > 0)
+            } else if (busy >= 85 && load > 0) {
                 load = std::max(0.4, load);
+            }
             int nextSize = gov.step(a.h, motion.internal, load);
             if (nextSize) {
                 // Keep the existing graph until the new one is completely initialized.
@@ -927,37 +1181,69 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
         }
         double elapsed = std::chrono::duration<double>(Clock::now() - start).count();
         if (!visible || elapsed >= 0.5) {
-            int fps = elapsed >= 0.5 ? int(std::round(count / elapsed)) : 0;
-            int outputFps = elapsed >= 0.5 ? int(std::round(submitted / elapsed)) : 0;
+            int fps = 0, outputFps = 0;
+            if (elapsed >= 0.5) {
+                fps = int(std::round(count / elapsed));
+                outputFps = int(std::round(submitted / elapsed));
+            }
             if (!c.full && c.show) {
                 auto title = tr("previewTitle");
-                if (!host.hide)
+                if (!host.hide) {
                     title += std::format("    {} {}  /  {} {} FPS", tr("input"), fps, tr("output"), outputFps);
+                }
                 std::lock_guard lock(host.mutex);
                 surfaceRequest->title = std::move(title);
             }
-            if (!visible && !c.captureOnly) surfaceRequest->visible = true;
+            if (!visible && !c.captureOnly) {
+                surfaceRequest->visible = true;
+            }
             visible = true;
             auto sorted = intervals;
             std::sort(sorted.begin(), sorted.end(), std::greater<>());
-            double mean = sorted.empty() ? 0 : std::accumulate(sorted.begin(), sorted.end(), 0.) / sorted.size();
+            double mean = 0;
+            if (!sorted.empty()) {
+                mean = std::accumulate(sorted.begin(), sorted.end(), 0.) / sorted.size();
+            }
             size_t slow = (sorted.size() + 99) / 100;
-            double low =
-                sorted.size() < 100 ? 0 : 1000. * slow / std::accumulate(sorted.begin(), sorted.begin() + slow, 0.);
+            double low = 0;
+            if (sorted.size() >= 100) {
+                low = 1000. * slow / std::accumulate(sorted.begin(), sorted.begin() + slow, 0.);
+            }
+            const char* captureApi = "WGC";
+            if (c.dxgi) {
+                captureApi = "DXGI";
+            }
+            const char* path = captureApi;
+            const char* transfer = "local";
+            auto* captureName = gpu.Description;
+            if (cross) {
+                captureName = displayGpu.Description;
+                if (link.direct) {
+                    transfer = "d3d12";
+                    path = "D3D12";
+                } else {
+                    transfer = "cpu";
+                    path = "CPU";
+                }
+            }
+            Json cursorDraws = nullptr;
+            if (c.independent) {
+                cursorDraws = overlay.draws;
+            }
             std::sort(captureAge.begin(), captureAge.end());
             Json report = {{"state", "running"},
                            {"renderer", c.renderer},
                            {"requested_renderer", c.requestedRenderer},
                            {"plus_optimizations", c.plusOptimizations},
-                           {"compute_api", native ? "D3D12" : "D3D11"},
-                           {"present_api", c.renderer == "vulkan" ? "Vulkan" : output12 ? "D3D12" : "D3D11"},
+                           {"compute_api", computeApi},
+                           {"present_api", presentApi},
                            {"capture_ms", std::accumulate(captureAge.begin(), captureAge.end(), 0.) / count},
                            {"p95_ms", captureAge[(95 * count - 1) / 100]},
                            {"surface_ms", presentTime / std::max(1, submitted)},
                            {"factor", double(submitted) / count},
-                           {"capture_api", c.dxgi ? "DXGI" : "WGC"},
-                           {"cursor_draws", c.independent ? Json(overlay.draws) : Json(nullptr)},
-                           {"transfer_path", cross ? (link.direct ? "D3D12" : "CPU") : (c.dxgi ? "DXGI" : "WGC")},
+                           {"capture_api", captureApi},
+                           {"cursor_draws", cursorDraws},
+                           {"transfer_path", path},
                            {"gpu_fallback", c.recovered},
                            {"hdr", c.hdr},
                            {"gpu_pair_ms", meter.pair},
@@ -981,11 +1267,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                            {"interval_ms", mean},
                            {"low_fps", low},
                            {"cross_gpu", cross},
-                           {"transfer", !cross        ? "local"
-                                        : link.direct ? "d3d12"
-                                                      : "cpu"},
+                           {"transfer", transfer},
                            {"recovered", c.recovered},
-                           {"capture_gpu", utf8(cross ? displayGpu.Description : gpu.Description)},
+                           {"capture_gpu", utf8(captureName)},
                            {"cuts", cuts},
                            {"overload", std::exchange(guard.bypassed, 0)},
                            {"regions", c.regions.size()},
@@ -1000,13 +1284,32 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
             report["scale_shader"] = c.scaleShader();
-            report["pacer"] = c.fg && c.pacer ? Json{{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
-                                                    {"pair_ms", meter.pair}, {"mid_ms", meter.mid}} : Json(nullptr);
-            report["generation"] = c.fg ? Json{{"model", net.model}, {"width", net.width}, {"height", net.height},
-                                               {"k", net.passes}, {"pin", c.pin}, {"contrail", net.trajectory},
-                                               {"blend", c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},
-                                               {"linear", net.linear}} : Json(nullptr);
-            if (c.osd) updateStats(output12 ? nullptr : d.get(), overlay, c, report, intervals);
+            report["pacer"] = nullptr;
+            if (c.fg && c.pacer) {
+                report["pacer"] = {{"factor", pacedFactor},
+                                   {"source_ms", cadence.budgetMs()},
+                                   {"pair_ms", meter.pair},
+                                   {"mid_ms", meter.mid}};
+            }
+            report["generation"] = nullptr;
+            if (c.fg) {
+                const char* blend = "soft";
+                if (c.coherent) {
+                    blend = "fh_v1";
+                } else if (c.decisive) {
+                    blend = "decisive";
+                }
+                report["generation"] = {{"model", net.model}, {"width", net.width},     {"height", net.height},
+                                        {"k", net.passes},    {"pin", c.pin}, {"contrail", net.trajectory},
+                                        {"blend", blend},     {"linear", net.linear}};
+            }
+            if (c.osd) {
+                auto* osdDevice = d.get();
+                if (output12) {
+                    osdDevice = nullptr;
+                }
+                updateStats(osdDevice, overlay, c, report, intervals);
+            }
             publish(host, std::move(report));
             captureAge.clear();
             presentTime = 0;
@@ -1023,11 +1326,15 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Config
 // keeps the comparison independent of titles, focus and system accent color.
 int samplePreview() {
     DWORD pid = 0;
-    if (!(std::cin >> pid)) return 62;
+    if (!(std::cin >> pid)) {
+        return 62;
+    }
     std::string mode;
     std::getline(std::cin, mode);
     auto exe = program(pid).filename();
-    if (exe != wide(PRODUCT_NAME ".exe") && exe != L"fluxscale-engine.exe") return 63;
+    if (exe != wide(PRODUCT_NAME ".exe") && exe != L"fluxscale-engine.exe") {
+        return 63;
+    }
     HWND win = nullptr;
     for (auto h = GetTopWindow(nullptr); h; h = GetWindow(h, GW_HWNDNEXT)) {
         if (alive(h, pid) && IsWindowVisible(h) && (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
@@ -1038,34 +1345,49 @@ int samplePreview() {
     RECT outer{}, client{};
     POINT origin{};
     if (!win || !GetClientRect(win, &client) || !ClientToScreen(win, &origin) ||
-        FAILED(DwmGetWindowAttribute(win, DWMWA_EXTENDED_FRAME_BOUNDS, &outer, sizeof outer)))
+        FAILED(DwmGetWindowAttribute(win, DWMWA_EXTENDED_FRAME_BOUNDS, &outer, sizeof outer))) {
         return 64;
+    }
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     struct Cleanup {
-        ~Cleanup() { winrt::uninit_apartment(); }
+        ~Cleanup() {
+            winrt::uninit_apartment();
+        }
     } cleanup;
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
                             D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
     Capture cap;
-    if (!alive(win, pid)) return 65;
+    if (!alive(win, pid)) {
+        return 65;
+    }
     openWgc(cap, win, d.get(), Config(Json::object()));
     int x = origin.x - outer.left, y = origin.y - outer.top, w = client.right, h = client.bottom;
-    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > cap.src.w || y + h > cap.src.h) return 66;
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > cap.src.w || y + h > cap.src.h) {
+        return 66;
+    }
     int skipped = 0;
     auto start = Clock::now();
     auto timer = frameTimer();
-    while (!next(cap, win, ctx.get(), skipped, timer.get()))
-        if (Clock::now() - start > std::chrono::seconds(3)) return 67;
+    while (!next(cap, win, ctx.get(), skipped, timer.get())) {
+        if (Clock::now() - start > std::chrono::seconds(3)) {
+            return 67;
+        }
+    }
     D3D11_TEXTURE2D_DESC desc{};
     cap.src.texture->GetDesc(&desc);
     bool motion = mode == " motion", clip = mode == " clip" || mode == " cadence";
     if (motion || clip) {
         // Sample the middle 48 scanlines of the 256x160 test clip at native scale.
-        if (w < 256 || h < 160) return 66;
+        if (w < 256 || h < 160) {
+            return 66;
+        }
         x += (w - 256) / 2;
-        const int rows = clip ? 160 : 48;
+        int rows = 48;
+        if (clip) {
+            rows = 160;
+        }
         y += (h - rows) / 2;
         w = desc.Width = 256;
         h = desc.Height = rows;
@@ -1077,12 +1399,23 @@ int samplePreview() {
     check(d->CreateTexture2D(&desc, nullptr, copy.put()));
     if (motion || clip) {
         D3D11_BOX region{UINT(x), UINT(y), 0, UINT(x + w), UINT(y + h), 1};
-        auto end = Clock::now() + std::chrono::seconds(mode == " clip" ? 3 : 6);
-        std::vector<BYTE> luma(clip ? w * h : 0);
+        int duration = 6;
+        if (mode == " clip") {
+            duration = 3;
+        }
+        auto end = Clock::now() + std::chrono::seconds(duration);
+        std::vector<BYTE> luma;
+        if (clip) {
+            luma.resize(w * h);
+        }
         HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (clip && GetFileType(output) != FILE_TYPE_PIPE) return 68;
+        if (clip && GetFileType(output) != FILE_TYPE_PIPE) {
+            return 68;
+        }
         do {
-            if (!next(cap, win, ctx.get(), skipped, timer.get())) continue;
+            if (!next(cap, win, ctx.get(), skipped, timer.get())) {
+                continue;
+            }
             ctx->CopySubresourceRegion(copy.get(), 0, 0, 0, 0, cap.src.texture.get(), 0, &region);
             D3D11_MAPPED_SUBRESOURCE data{};
             check(ctx->Map(copy.get(), 0, D3D11_MAP_READ, 0, &data));
@@ -1090,12 +1423,15 @@ int samplePreview() {
                 // The scene tests use neutral grayscale and compare a single plane.
                 for (int j = 0; j < h; ++j) {
                     auto row = static_cast<BYTE*>(data.pData) + j * data.RowPitch;
-                    for (int i = 0; i < w; ++i) luma[j * w + i] = row[4 * i + 1];
+                    for (int i = 0; i < w; ++i) {
+                        luma[j * w + i] = row[4 * i + 1];
+                    }
                 }
                 ctx->Unmap(copy.get(), 0);
                 DWORD count = 0;
-                if (!WriteFile(output, luma.data(), DWORD(luma.size()), &count, nullptr) || count != luma.size())
+                if (!WriteFile(output, luma.data(), DWORD(luma.size()), &count, nullptr) || count != luma.size()) {
                     return 68;
+                }
                 continue;
             }
             // The compositor can apply a color transform. Use the background
@@ -1104,7 +1440,9 @@ int samplePreview() {
             for (int j = 0; j < h; ++j) {
                 auto row = static_cast<BYTE*>(data.pData) + j * data.RowPitch;
                 int base = row[2], range = row[4 * 128 + 2] - base;
-                if (range < 80) continue;
+                if (range < 80) {
+                    continue;
+                }
                 for (int i = 0; i < w; ++i) {
                     int amount = std::max(0, row[4 * i + 2] - base);
                     sum += amount * i;
@@ -1124,15 +1462,19 @@ int samplePreview() {
     std::vector<BYTE> rgb(size_t(w) * h * 3);
     for (int j = 0; j < h; ++j) {
         auto row = static_cast<BYTE*>(map.pData) + (j + y) * map.RowPitch + 4 * x;
-        for (int i = 0; i < w; ++i) std::memcpy(rgb.data() + 3 * (j * w + i), row + 4 * i, 3);
+        for (int i = 0; i < w; ++i) {
+            std::memcpy(rgb.data() + 3 * (j * w + i), row + 4 * i, 3);
+        }
     }
     ctx->Unmap(copy.get(), 0);
     DWORD count = 0;
     int header[] = {w, h};
     HANDLE pipe = GetStdHandle(STD_OUTPUT_HANDLE);
     if (GetFileType(pipe) != FILE_TYPE_PIPE || !WriteFile(pipe, header, sizeof header, &count, nullptr) ||
-        count != sizeof header || !WriteFile(pipe, rgb.data(), DWORD(rgb.size()), &count, nullptr) || count != rgb.size())
+        count != sizeof header || !WriteFile(pipe, rgb.data(), DWORD(rgb.size()), &count, nullptr) ||
+        count != rgb.size()) {
         return 68;
+    }
     return 0;
 }
 
@@ -1141,13 +1483,18 @@ int testModels() {
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, d.put(),
                             nullptr, ctx.put()));
-    if (!testMatch(d.get(), ctx.get())) return 60;
+    if (!testMatch(d.get(), ctx.get())) {
+        return 60;
+    }
     constexpr int w = 256, h = 160;
     auto a = image(d.get(), w, h), b = image(d.get(), w, h), result = image(d.get(), w, h, true);
     auto pattern = [&](Image& out, int left) {
         std::vector<UINT> pixels(w * h, 0xff182030);
-        for (int y = 48; y < 112; ++y)
-            for (int x = left; x < left + 64; ++x) pixels[y * w + x] = 0xffff9820;
+        for (int y = 48; y < 112; ++y) {
+            for (int x = left; x < left + 64; ++x) {
+                pixels[y * w + x] = 0xffff9820;
+            }
+        }
         ctx->UpdateSubresource(out.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
     };
     pattern(a, 88);
@@ -1169,12 +1516,18 @@ int testModels() {
         Config pure = c;
         pure.renderer = "dx11";
         auto unit = loadNetwork(d.get(), w, h, pure);
-        if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) return 71 + id;
+        if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) {
+            return 71 + id;
+        }
         auto s = pipeline(d.get(), c, w, h, w, h);
-        if (sceneCut(ctx.get(), net, a.view.get(), a.view.get(), 1000)) return 26;
+        if (sceneCut(ctx.get(), net, a.view.get(), a.view.get(), 1000)) {
+            return 26;
+        }
         std::vector<UINT> white(w * h, 0xffffffff);
         ctx->UpdateSubresource(result.texture.get(), 0, nullptr, white.data(), w * 4, 0);
-        if (!sceneCut(ctx.get(), net, a.view.get(), result.view.get(), 1000)) return 27;
+        if (!sceneCut(ctx.get(), net, a.view.get(), result.view.get(), 1000)) {
+            return 27;
+        }
         double last = 0;
         std::vector<BYTE> reference(w * h * 4);
         for (int phase = 1; phase <= 3; ++phase) {
@@ -1182,8 +1535,9 @@ int testModels() {
             ctx->CopyResource(staging.get(), result.texture.get());
             D3D11_MAPPED_SUBRESOURCE data{};
             check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
-            for (int y = 0; y < h; ++y)
+            for (int y = 0; y < h; ++y) {
                 std::memcpy(reference.data() + y * w * 4, static_cast<BYTE*>(data.pData) + y * data.RowPitch, w * 4);
+            }
             ctx->Unmap(staging.get(), 0);
             interpolate(ctx.get(), unit, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
             ctx->CopyResource(staging.get(), result.texture.get());
@@ -1191,8 +1545,9 @@ int testModels() {
             int maxError = 0;
             for (int y = 0; y < h; ++y) {
                 auto row = static_cast<BYTE*>(data.pData) + y * data.RowPitch;
-                for (int x = 0; x < w * 4; ++x)
+                for (int x = 0; x < w * 4; ++x) {
                     maxError = std::max(maxError, std::abs(row[x] - reference[y * w * 4 + x]));
+                }
             }
             double sum = 0, weight = 0;
             int solid = 0;
@@ -1207,23 +1562,28 @@ int testModels() {
                 }
             }
             ctx->Unmap(staging.get(), 0);
-            if (maxError > 1) return 74 + id;
+            if (maxError > 1) {
+                return 74 + id;
+            }
             // 淡入淡出会留下暗色双边。除运动轨迹外，还要检查色块的实心部分。
             double center = sum / std::max(1., weight);
-            if (solid < 48 * 54 || std::abs(center - (119.5 + 4 * phase)) > 3 || center < last + 1)
+            if (solid < 48 * 54 || std::abs(center - (119.5 + 4 * phase)) > 3 || center < last + 1) {
                 return 40 + id * 4 + phase;
+            }
             last = center;
         }
         // 背景变化时，静止的高对比度笔画应在四对输入帧后锁定。
         auto caption = [&](Image& out, int offset) {
             std::vector<UINT> pixels(w * h);
-            for (int y = 0; y < h; ++y)
+            for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
                     UINT gray = (x + offset) % 128 + 32;
                     pixels[y * w + x] = 0xff000000 | gray * 0x10101;
-                    if (y >= 72 && y < 88 && x >= 68 && x < 160 && ((x % 8) < 2 || y == 80))
+                    if (y >= 72 && y < 88 && x >= 68 && x < 160 && ((x % 8) < 2 || y == 80)) {
                         pixels[y * w + x] = 0xffffffff;
+                    }
                 }
+            }
             ctx->UpdateSubresource(out.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
         };
         resetHud(ctx.get(), net);
@@ -1252,16 +1612,22 @@ int testModels() {
         com_ptr<ID3D11Buffer> copy;
         check(d->CreateBuffer(&bd, nullptr, copy.put()));
         for (int i = 0; i < 2; ++i) {
-            if (i) resetHud(ctx.get(), net);
+            if (i) {
+                resetHud(ctx.get(), net);
+            }
             ctx->CopyResource(copy.get(), state.get());
             check(ctx->Map(copy.get(), 0, D3D11_MAP_READ, 0, &mapped));
             auto values = static_cast<UINT*>(mapped.pData);
             bool locked = (values[80 * w + 90] & 512) != 0;
             bool clean = values[30 * w + 90] == 0;
             ctx->Unmap(copy.get(), 0);
-            if (!clean || locked != (i == 0)) return 57 + id;
+            if (!clean || locked != (i == 0)) {
+                return 57 + id;
+            }
         }
-        if (whitePixels != 92) return 54 + id;
+        if (whitePixels != 92) {
+            return 54 + id;
+        }
         ++id;
     }
     return 0;
@@ -1272,7 +1638,9 @@ int testRenderer() {
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr,
                             ctx.put()));
-    if (!testMatch(d.get(), ctx.get())) return 60;
+    if (!testMatch(d.get(), ctx.get())) {
+        return 60;
+    }
     auto src = image(d.get(), 8, 8), dst = image(d.get(), 24, 16, true);
     UINT pixels[64];
     std::fill_n(pixels, 64, 0xff4080c0u);
@@ -1295,7 +1663,40 @@ int testRenderer() {
         bool ok =
             row[0] == 0 && std::abs(row[48] - 192) <= 1 && std::abs(row[49] - 128) <= 1 && std::abs(row[50] - 64) <= 1;
         ctx->Unmap(staging.get(), 0);
-        if (!ok) return 30 + i;
+        if (!ok) {
+            return 30 + i;
+        }
+    }
+    // 同一幅图覆盖纯色、边界和高频纹理，比较 EASU 和 RCAS 两遍后的完整输出。
+    for (int i = 0; i < 64; ++i) {
+        if (i % 8 >= 4) {
+            pixels[i] = 0xff000000u | ((i * 0x314159u) & 0xffffffu);
+        }
+    }
+    ctx->UpdateSubresource(src.texture.get(), 0, nullptr, pixels, 32, 0);
+    BYTE reference[16][24 * 4]{};
+    for (bool plus : {false, true}) {
+        Config config(Json{{"filter", 4}, {"strength", 0.8}, {"plus_optimizations", plus}});
+        auto passes = pipeline(d.get(), config, 8, 8, 24, 16);
+        draw(ctx.get(), passes, src, dst);
+        ctx->CopyResource(staging.get(), dst.texture.get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        bool match = true;
+        for (int y = 0; y < 16; ++y) {
+            auto row = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
+            if (plus) {
+                if (memcmp(reference[y], row, sizeof(reference[y])) != 0) {
+                    match = false;
+                }
+            } else {
+                memcpy(reference[y], row, sizeof(reference[y]));
+            }
+        }
+        ctx->Unmap(staging.get(), 0);
+        if (!match || reference[8][6 * 4] != 192 || reference[8][16 * 4] == 192) {
+            return 99;
+        }
     }
     return 0;
 }

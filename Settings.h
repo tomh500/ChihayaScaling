@@ -6,22 +6,26 @@
 namespace chihaya {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-inline constexpr int firstLsfg = 3, lastLsfg = 4, retiredLsfg = 5;
-inline bool isLsfg(std::string_view model) { return model == "lsfg" || model == "lsfg2"; }
+inline constexpr int firstLsfg = 3, lsfg2Index = 4, retiredLsfg = 5, lsfg4Id = 6;
+inline bool isLsfg(std::string_view model) {
+    return model == "lsfg" || model == "lsfg2" || model == "lsfg4";
+}
 // Keep the original seven filter IDs stable in saved profiles.
 struct LosslessFilter {
     const char* name;
     int type, subtype, sharpness;
 };
 inline constexpr LosslessFilter lsFilters[] = {
-    {"LS1", 1, 0, 4}, {"LS1 Performance", 1, 1, 4}, {"LS FSR", 2, 0, 10},
-    {"LS NIS", 3, 0, 10}, {"LS SGSR", 4, 0, 0}, {"LS Bicubic CAS", 5, 0, 10},
-    {"LS Anime4K M", 6, 1, 0}, {"LS xBR", 7, 0, 0}, {"LS Sharp Bilinear", 8, 0, 0},
-    {"LS Integer", 9, 0, 0}, {"LS Nearest", 10, 0, 0}
-};
+    {"LS1", 1, 0, 4},          {"LS1 Performance", 1, 1, 4}, {"LS FSR", 2, 0, 10},
+    {"LS NIS", 3, 0, 10},      {"LS SGSR", 4, 0, 0},         {"LS Bicubic CAS", 5, 0, 10},
+    {"LS Anime4K M", 6, 1, 0}, {"LS xBR", 7, 0, 0},          {"LS Sharp Bilinear", 8, 0, 0},
+    {"LS Integer", 9, 0, 0},   {"LS Nearest", 10, 0, 0}};
 inline constexpr int firstLsFilter = 7, lastLsFilter = firstLsFilter + int(std::size(lsFilters)) - 1;
 inline const LosslessFilter* lsFilter(int id) {
-    return id >= firstLsFilter && id <= lastLsFilter ? &lsFilters[id - firstLsFilter] : nullptr;
+    if (id < firstLsFilter || id > lastLsFilter) {
+        return nullptr;
+    }
+    return &lsFilters[id - firstLsFilter];
 }
 
 // FluxScale UI schema 1 and engine protocol 1 have different names and units.
@@ -46,9 +50,11 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
-    int filter, factor, queue, latency;
+    int filter, factor, queue, latency, lsFlowScale;
     const LosslessFilter* scaling{};
-    bool lossless() const { return scaling || (fg && isLsfg(model)); }
+    bool lossless() const {
+        return scaling || (fg && isLsfg(model));
+    }
     std::string model;
     bool pin, staticHud, decisive, coherent, contrail, linear;
     bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;
@@ -79,31 +85,43 @@ struct Governor {
             hot = cool = 0;
             return 0;
         }
-        hot = load > 0.82 ? hot + 1 : 0;
-        cool = load < 0.34 ? cool + 1 : 0;
+        if (load > 0.82) {
+            ++hot;
+        } else {
+            hot = 0;
+        }
+        if (load < 0.34) {
+            ++cool;
+        } else {
+            cool = 0;
+        }
         int next = 0;
         if (hot >= 3) {
             hot = 0;
-            if (size == 800)
+            if (size == 800) {
                 next = 600;
-            else if (size == 600)
+            } else if (size == 600) {
                 next = 480;
-            else if (size == 480)
+            } else if (size == 480) {
                 next = 360;
-            else
+            } else {
                 shed = true;
+            }
         } else if (cool >= 12) {
             cool = 0;
-            if (shed)
+            if (shed) {
                 shed = false;
-            else if (size == 360 && h >= 480)
+            } else if (size == 360 && h >= 480) {
                 next = 480;
-            else if (size == 480 && h >= 600)
+            } else if (size == 480 && h >= 600) {
                 next = 600;
-            else if (size == 600 && h >= 800)
+            } else if (size == 600 && h >= 800) {
                 next = 800;
+            }
         }
-        if (next) wait = 5;
+        if (next) {
+            wait = 5;
+        }
         return next;
     }
 };
@@ -136,13 +154,19 @@ struct Guard {
     double sample(double dt, int dropped) {
         if (dt >= 2 && dt <= 150) {
             double x = std::clamp(dt / (1 + std::min(8, dropped)), 6., 80.);
-            period = period == 0 ? x : 0.8 * period + 0.2 * x;
+            if (period == 0) {
+                period = x;
+            } else {
+                period = 0.8 * period + 0.2 * x;
+            }
         }
         return std::max(8., period);
     }
     bool skip(double age) {
         bool bypass = cooldown > 0 || (period > 0 && age > period * 0.95);
-        if (cooldown) --cooldown;
+        if (cooldown) {
+            --cooldown;
+        }
         bypassed += bypass;
         return bypass;
     }
@@ -152,8 +176,9 @@ struct Guard {
             strikes = std::min(4, strikes + 1);
             bool spare = gpu > 0 && gpu <= p * 0.8;
             cooldown = strikes - (spare && cost < p * 1.5 && surface < p * 1.5);
-        } else if (strikes)
+        } else if (strikes) {
             --strikes;
+        }
     }
 };
 } // namespace chihaya
