@@ -81,8 +81,8 @@ function Measure-Preview($exe,$name,$variant) {
             $options.fg_engine='fluxscale'
             $options.internal=$FsfgHeight
             $options.factor=$Multiplier
-            $options.anchor='off'
-            $options.static_hud=$false
+            $options.anchor='contours'
+            $options.static_hud=$true
             $options.linear=$true
         }
         if ($name -ne 'FluxScale') {
@@ -113,7 +113,7 @@ function Measure-Preview($exe,$name,$variant) {
                         $wrongModel=$s.generation.model -ne $options.model
                         if ($FsfgHeight) {
                             $wrongModel=$wrongModel -or $s.generation.height -ne $FsfgHeight -or
-                                $s.generation.anchor -ne 'off' -or !$s.generation.linear -or $s.generation.k -ne 1
+                                $s.generation.anchor -ne 'contours' -or !$s.generation.linear -or $s.generation.k -ne 1
                         } else {
                             $wrongModel=$wrongModel -or $s.generation.width -ne 1280 -or $s.generation.height -ne 720 -or $s.generation.blend -ne 'soft'
                         }
