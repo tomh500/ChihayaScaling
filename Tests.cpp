@@ -102,6 +102,13 @@ int testCore() {
     }
     Json features = {{"Fast",true},{"Crosswind",true},{"Vernier",true},{"AnchorMode",1},
                      {"StaticHud",true},{"Ladder",true},{"Hdr",true},{"NativeHdr",true}};
+    auto fsrProfile = settings({{"Fsr3Generate",true},{"Fsr3Upscale",true},{"Mode",3},{"Filter",4},{"FrameModel",2}});
+    Config amd(request(fsrProfile));
+    if (!amd.fsrGenerate || !amd.fsrUpscale || amd.renderer!="dx12" || amd.factor!=2 || amd.filter!=1 ||
+        amd.model!="fsr3" || amd.smart || amd.autotune || amd.pacer || amd.adaptive) return 171;
+    fsrProfile.update({{"Generate",false},{"SuperResolutionEnabled",false}});
+    if (Config(request(fsrProfile)).fsr3() || Config(request(preset(fsrProfile,1))).fsr3() ||
+        fsrProfile["Filter"]!=4 || fsrProfile["FrameModel"]!=2) return 172;
     Config advanced(request(features));
     if (!advanced.crosswind || !advanced.vernier || !advanced.nativeHdr || advanced.anchor != "hold" ||
         !advanced.ladder || !advanced.warmup || advanced.passes != 0) return 103;

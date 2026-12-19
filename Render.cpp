@@ -462,7 +462,7 @@ static bool updateMode(Host& host, std::stop_token stop, Config& c, Network& net
     std::lock_guard lock(host.mutex);
     if (revision != host.plusRevision || stop.stop_requested()) return false;
     commit(next);
-    if (c.fg) selectKernel(net, convolutionMode(next));
+    if (c.fg && !c.fsrGenerate) selectKernel(net, convolutionMode(next));
     c.plusOptimizations = next.plusOptimizations;
     return true;
 }
@@ -884,7 +884,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
         } catch (const std::exception&) {}
     }
-    if (c.fg) {
+    if (c.fg && !c.fsrGenerate) {
         loadGraph();
         if (!native) {
             auto format=c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra;
@@ -1046,7 +1046,8 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 visible = false;
                 manual = host.pause.load();
                 publish(host, {{"state", "paused"}, {"manual", manual}, {"frames", frames},
-                               {"plus_optimizations",c.plusOptimizations},{"scale_shader",c.scaleShader()}});
+                               {"plus_optimizations",c.plusOptimizations},
+                               {"scale_shader",c.fsrUpscale ? "fsr3-3.1.6" : c.scaleShader()}});
             }
             // 暂停期间直接归还池里的旧帧，恢复后的第一秒不累计这段丢帧。
             if (cap.pool) while (auto stale = cap.pool.TryGetNextFrame()) stale.Close();
@@ -1137,6 +1138,8 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
         double slept = 0;
         int before = generated;
         surface = 0;
+        // 与 FlyHigh 联用时先判定切镜，让本帧就能舍弃上一场景的超分历史。
+        if (c.fsr3() && !(c.fg && havePair)) output12->temporal(dt);
         if (c.fg && havePair) {
             int factor = c.factor;
             if (c.pacer) {
@@ -1181,6 +1184,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 resetHistory();
                 factor = 1;
             }
+            if (c.fsr3()) output12->temporal(dt);
             double interval = std::min(40., dropped ? std::min(dt, period) : dt);
             double spread = c.responsive ? (c.pacer ? 0.65 : 0.55) : 1.;
             if (c.evenSource) interval=std::clamp(cadence.budgetMs(),1.,40.);
@@ -1194,9 +1198,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                     break;
                 }
                 auto query = !native && i == 1 ? sampleGpu(meter, d.get(), ctx.get()) : nullptr;
-                if (native)
+                if (native && !c.fsrGenerate)
                     output12->generate(net, i, factor, meter.pair, meter.mid);
-                else
+                else if (!native)
                     interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(), middle.target.get(),
                             a.w, a.h, i, factor, query ? query->split.get() : nullptr);
                 if (query) {
@@ -1350,7 +1354,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                            {"output_height", dst.h},
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
-            report["scale_shader"] = c.scaleShader();
+            report["scale_shader"] = c.fsrUpscale ? "fsr3-3.1.6" : c.scaleShader();
             report["pacer"] = c.fg && c.pacer ? Json{{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
                                                     {"pair_ms", meter.pair}, {"mid_ms", meter.mid}} : Json(nullptr);
             report["generation"] = c.fg ? Json{{"model", net.model}, {"width", net.width}, {"height", net.height},
@@ -1362,6 +1366,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                                                {"k", net.passes}, {"pin", c.pin}, {"contrail", net.trajectory},
                                                {"blend", c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},
                                                {"linear", net.linear}} : Json(nullptr);
+            if (c.fsr3()) report["fsr3"] = {{"version","3.1.6"},{"upscale",c.fsrUpscale},{"generate",c.fsrGenerate},
+                                             {"motion","block-sad"},{"depth","plane"},{"jitter",false}};
+            if (c.fsrGenerate) report["generation"] = {{"model","fsr3"},{"width",a.w},{"height",a.h},{"factor",2}};
             if (c.osd) updateStats(output12 ? nullptr : d.get(), overlay, c, report, intervals);
             publish(host, std::move(report));
             captureAge.clear();

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$FsrEnabled)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
@@ -9,6 +9,12 @@ foreach ($file in "$name.exe",'yaml-cpp.dll','NOTICE.txt','LICENSE','ChihayaScal
 }
 foreach ($lib in 'ninaui','nlohmann-json','yaml-cpp') {
     $files["licenses/$lib.txt"] = Join-Path $Installed "share/$lib/copyright"
+}
+if ($FsrEnabled -eq 'true') {
+    foreach ($file in 'amd_fidelityfx_upscaler_dx12.dll','amd_fidelityfx_framegeneration_dx12.dll',
+                      'licenses/amd-fsr/license.md','licenses/amd-fsr/3rdpartynotice.md') {
+        $files[$file] = Join-Path $out $file
+    }
 }
 
 # Package only the three known models. A partial model install is a build error.

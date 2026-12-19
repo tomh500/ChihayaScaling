@@ -2,7 +2,7 @@ param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11","vulkan")][string]$Renderer="dx12", [switch]$PlusOptimizations,
-    [switch]$SkipCore)
+    [switch]$SkipCore, [switch]$Fsr3Upscale)
 $ErrorActionPreference="Stop"
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $sampler=$exe
@@ -112,6 +112,8 @@ function Invoke-EngineRequest($request) {
         $request.renderer=$Renderer
         $request.plus_optimizations=$PlusOptimizations.IsPresent
         $request.gpu_fallback=$false
+        if ($Fsr3Upscale) { $request.fsr3_upscale=$true }
+        if ($Model -eq 'fsr3') { $request.fsr3_generate=$true }
     }
     $p.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
     $reply=Read-EngineLine
@@ -120,6 +122,8 @@ function Invoke-EngineRequest($request) {
         ($reply.result.renderer -ne $Renderer -or $reply.result.recovered)) { throw "Unexpected renderer or fallback" }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
         if ($reply.result.plus_optimizations -ne $PlusOptimizations.IsPresent) {throw "Unexpected Plus mode"}
+        if ($Fsr3Upscale -and $reply.result.scale_shader -ne 'fsr3-3.1.6') {throw 'Unexpected FSR upscaler'}
+        if ($Model -eq 'fsr3' -and !$reply.result.fsr3.generate) {throw 'Unexpected FSR generation'}
         if ($reply.result.filter -eq 3) {
             $shader=if ($PlusOptimizations) {'lanczosPlus'} else {'lanczos'}
             if ($reply.result.scale_shader -cne $shader) {throw 'Unexpected Lanczos shader'}

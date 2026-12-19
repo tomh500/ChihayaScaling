@@ -88,6 +88,16 @@
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
+  <PropertyGroup>
+    <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>
+    <FsrEnabled Condition="'$(Platform)'=='x64' and '$(FsrSdkRoot)'!=''">true</FsrEnabled>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(FsrEnabled)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(FsrSdkRoot)\Kits\FidelityFX;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>CHI_FSR3;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <Target Name="ValidateChannel" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(BuildChannel)'=='Nightly' and '$(Configuration)'!='Debug' and '$(GITHUB_ACTIONS)'!='true'" Text="Local Nightly requires Configuration=Debug." />
     <Error Condition="'$(BuildChannel)'=='Nightly' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))" Text="Nightly requires a Git revision. Set BuildRevision to the commit SHA." />
@@ -249,6 +259,9 @@
     <ClInclude Include="Camera.h" />
     <ClCompile Include="Render.cpp" />
     <ClCompile Include="Render12.cpp" />
+    <ClCompile Include="Fsr3.cpp" />
+    <ClInclude Include="Fsr3.h" />
+    <None Include="FsrMotion.hlsl" />
     <ClInclude Include="Render12.h" />
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
@@ -287,11 +300,13 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
+    <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll;$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_framegeneration_dx12.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\docs\license.md;$(FsrSdkRoot)\3rdpartynotice.md" DestinationFolder="$(OutDir)licenses\amd-fsr" SkipUnchangedFiles="true" />
     <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;PRIVACY.txt;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
   <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(GITHUB_ACTIONS)'!='true'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -FsrEnabled &quot;$(FsrEnabled)&quot;" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

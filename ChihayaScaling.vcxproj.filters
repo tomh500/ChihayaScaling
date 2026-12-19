@@ -67,6 +67,9 @@
     <ClInclude Include="Camera.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Render.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Render12.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="Fsr3.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="Fsr3.h"><Filter>头文件</Filter></ClInclude>
+    <None Include="FsrMotion.hlsl"><Filter>源文件</Filter></None>
     <ClInclude Include="Render12.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Generation.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Generation.h"><Filter>头文件</Filter></ClInclude>

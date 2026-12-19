@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
 #include "Render12.h"
+#include "Fsr3.h"
 #include "Generation.h"
 #include "Overlay.h"
 #include "Phases.h"
@@ -9,6 +10,7 @@
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
+#include <dxgi1_6.h>
 
 namespace chihaya {
 namespace {
@@ -36,7 +38,10 @@ com_ptr<ID3DBlob> compile(int id, const char* name, const char* profile) {
     auto hr = D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), name,
                          id == IDR_GENERATION && profile[0] == 'p' ? options : nullptr, nullptr, name, profile,
                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.put(), errors.put());
-    if (errors) OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+    if (errors) {
+        OutputDebugStringA(static_cast<const char*>(errors->GetBufferPointer()));
+        if (FAILED(hr)) fprintf(stderr, "%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+    }
     check(hr);
     return blob;
 }
@@ -81,6 +86,11 @@ struct Render12::Data {
     UINT64 serial = 0, copies = 0, used[2]{};
     int current = 0, index = 0;
     Slot slots[6];
+    std::unique_ptr<Fsr3> fsr;
+    Pipeline estimate, convert;
+    Texture vectors, depth, scaled;
+    bool resetFsr = true;
+    UINT64 fsrFence[2]{};
     winrt::handle event;
     Data(const Config& cfg, int width, int height, int outW, int outH)
         : c(cfg), w(width), h(height), ow(outW), oh(outH) {}
@@ -198,12 +208,13 @@ struct Render12::Data {
         return {targets->GetCPUDescriptorHandleForHeapStart().ptr + rtvStride * t.index};
     }
     Texture texture(int id, int width, int height, DXGI_FORMAT format = bgra, bool shared = false,
-                    const void* data = nullptr) {
+                    const void* data = nullptr, bool writable = false) {
         Texture t{{}, width, height, id};
         D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
         D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(width), UINT(height), 1, 1, format,
                                   {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN};
         if (!data) desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (writable) desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         if (shared) desc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
         check(d->CreateCommittedResource(&heap, shared ? D3D12_HEAP_FLAG_SHARED : D3D12_HEAP_FLAG_NONE, &desc,
                                          data ? dest : common, nullptr, IID_PPV_ARGS(t.res.put())));
@@ -329,10 +340,10 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
         check(d->CreateCommandAllocator(direct, IID_PPV_ARGS(slot.allocator.put())));
     check(d->CreateCommandList(0, direct, a.slots[0].allocator.get(), nullptr, IID_PPV_ARGS(a.cmd.put())));
     check(a.cmd->Close());
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 32, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 34, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.views.put())));
     a.stride = d->GetDescriptorHandleIncrementSize(heap.Type);
-    heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 24};
+    heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 32};
     check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.targets.put())));
     a.rtvStride = d->GetDescriptorHandleIncrementSize(heap.Type);
 
@@ -361,6 +372,23 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
     a.vs = compile(IDR_SHADER, "screen", "vs_5_0");
     auto format = cfg.nativeHdr ? desc.Format : bgra;
     a.scale = a.graphics(cfg.scaleShader(),format);
+    if (cfg.fsr3()) {
+        // 桌面预览可能比源窗口小。此时运行原生尺寸的时域重建，再由呈现阶段缩小。
+        float k = cfg.fsrUpscale ? std::max(1.f, fitScale(float(a.ow), float(a.oh), float(w), float(h), cfg.ratio)) : 1.f;
+        int sw = int(std::round(w*k)), sh = int(std::round(h*k));
+        a.fsr = std::make_unique<Fsr3>(d, w, h, sw, sh, cfg.fsrUpscale, cfg.fsrGenerate);
+        a.graph = a.signature(true);
+        a.estimate = a.compute("estimate", IDR_FSR_MOTION);
+        a.vectors = a.texture(28, w, h, DXGI_FORMAT_R16G16_FLOAT, false, nullptr, true);
+        a.depth = a.texture(29, w, h, DXGI_FORMAT_R32_FLOAT, false, nullptr, true);
+        for (auto* t : {&a.vectors, &a.depth})
+            d->CreateUnorderedAccessView(t->res.get(), nullptr, nullptr,
+                {a.views->GetCPUDescriptorHandleForHeapStart().ptr + a.stride * (t->index + 4)});
+        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        a.scaled = a.texture(30, sw, sh, rgba, false, nullptr, true);
+        if (cfg.fsrGenerate) a.middle = a.texture(31, sw, sh, rgba, false, nullptr, true);
+        if (!cfg.fsrUpscale) a.convert = a.graphics("copyFrame", rgba);
+    }
     if (cfg.filter == 4) {
         float k = fitScale(float(a.ow), float(a.oh), float(w), float(h), cfg.ratio);
         a.temp = a.texture(5, std::max(1, int(std::round(w * k))), std::max(1, int(std::round(h * k))),format);
@@ -381,6 +409,7 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
         a.unpack = a.graphics("unpackHDR", desc.Format);
     }
     if (cfg.independent || cfg.osd) a.overlay = a.graphics("overlay", desc.Format, false, true);
+    if (!window) return; // 离屏回读测试不创建交换链。
     check(factory->CreateSwapChainForHwnd(a.queue.get(), window, &desc, nullptr, nullptr, chain.put()));
     a.swap = chain.as<IDXGISwapChain3>();
     for (int i = 0; i < 2; ++i) {
@@ -394,8 +423,8 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
 void Render12::model(Network& net) {
     auto& a = *data;
     auto& c = a.c;
-    if (!a.graph) {
-        a.graph = a.signature(true);
+    if (!a.generate) {
+        if (!a.graph) a.graph = a.signature(true);
         auto format=c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra;
         a.middle = a.texture(4, a.w, a.h, format);
         a.generate = a.graphics("generate", format, true);
@@ -458,7 +487,7 @@ void Render12::model(Network& net) {
     a.clear = true;
 }
 
-void Render12::reset() { data->clear = true; }
+void Render12::reset() { data->clear = data->resetFsr = true; }
 void Render12::finish() { data->wait(data->serial); }
 
 // 缓存两套 PSO。上一帧可能还在显卡队列里，只交换引用就不用等 GPU 停下来。
@@ -466,7 +495,7 @@ void Render12::prepareMode(const Config& cfg) {
     auto& a = *data;
     if (cfg.filter == 3 && !a.alternate)
         a.alternate = a.graphics(cfg.scaleShader(), cfg.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra);
-    if (!cfg.fg || cfg.renderer != "dx12") return;
+    if (!cfg.fg || cfg.fsrGenerate || cfg.renderer != "dx12") return;
     int i = convolutionMode(cfg);
     if (!a.kernels[i]) a.kernels[i] = a.compute(graphKernels[i].name, graphKernels[i].resource);
 }
@@ -494,6 +523,43 @@ void Render12::input(ID3D11Texture2D* frame) {
         a.submit();
         a.used[i] = a.serial;
     }
+}
+
+void Render12::temporal(double dt) {
+    auto& a = *data;
+    const bool reset = a.resetFsr || !(dt >= 1 && dt <= 150);
+    // 限制 SDK 内部描述符和帧常量的在途数量。D3D11 捕获端也必须等两张输入都读完。
+    a.wait(a.fsrFence[a.current]);
+    a.begin();
+    auto cmd = a.cmd.get();
+    auto& current = a.frame(a.current);
+    auto& previous = reset ? current : a.frame(1 - a.current);
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    a.transition(a.vectors.res, common, uav);
+    a.transition(a.depth.res, common, uav);
+    cmd->SetComputeRootSignature(a.graph.get());
+    cmd->SetPipelineState(a.estimate.get());
+    const int params[] = {a.w, a.h, int(reset)};
+    cmd->SetComputeRoot32BitConstants(0, 3, params, 0);
+    cmd->SetComputeRootDescriptorTable(2, a.srv(previous));
+    cmd->SetComputeRootDescriptorTable(3, a.srv(current));
+    cmd->SetComputeRootDescriptorTable(8, a.view(32));
+    cmd->SetComputeRootDescriptorTable(9, a.view(33));
+    cmd->Dispatch((a.w+7)/8, (a.h+7)/8, 1);
+    a.transition(a.vectors.res, uav, read);
+    a.transition(a.depth.res, uav, read);
+    if (a.convert) a.draw(a.convert, current, a.scaled);
+    a.transition(a.scaled.res, common, a.convert ? read : uav);
+    if (a.c.fsrGenerate) a.transition(a.middle.res, common, uav);
+    a.fsr->dispatch(cmd, current.res.get(), a.depth.res.get(), a.vectors.res.get(), a.scaled.res.get(),
+                    a.middle.res.get(), reset ? 16.67f : float(dt), a.c.strength, reset);
+    a.transition(a.vectors.res, read, common);
+    a.transition(a.depth.res, read, common);
+    a.transition(a.scaled.res, read, common);
+    if (a.c.fsrGenerate) a.transition(a.middle.res, uav, common);
+    a.submit();
+    a.used[0] = a.used[1] = a.fsrFence[a.current] = a.serial;
+    a.resetFsr = false;
 }
 
 bool Render12::cut(Network& net, double budgetMs) {
@@ -637,14 +703,14 @@ void Render12::generate(Network& net, int phase, int factor, double& pair, doubl
 void Render12::output(bool generated, Overlay& overlay, HWND hwnd, bool hide) {
     auto& a = *data;
     a.begin();
-    auto& src = generated ? a.middle : a.frame(a.current);
+    auto& src = generated ? a.middle : a.c.fsrUpscale ? a.scaled : a.frame(a.current);
     auto& screen = a.back[a.swap->GetCurrentBackBufferIndex()];
     auto& dst = a.unpack ? a.hdr : screen;
     if (a.rcas) {
         a.draw(a.scale, src, a.temp);
         a.draw(a.rcas, a.temp, dst, 1);
     } else {
-        a.draw(a.scale, src, dst, a.c.ratio);
+        a.draw(a.scale, src, dst, a.c.fsrUpscale && (!generated || a.c.fsrGenerate) ? 1.f : a.c.ratio);
     }
     if (a.unpack) a.draw(a.unpack, a.hdr, screen);
     if (a.overlay) {
@@ -668,5 +734,84 @@ void Render12::output(bool generated, Overlay& overlay, HWND hwnd, bool hide) {
     }
     a.submit();
     a.used[a.current] = a.serial;
+}
+
+int testFsr3(bool lowPower) {
+    com_ptr<IDXGIFactory6> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    com_ptr<IDXGIAdapter1> adapter;
+    check(factory->EnumAdapterByGpuPreference(0, lowPower ? DXGI_GPU_PREFERENCE_MINIMUM_POWER :
+          DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.put())));
+    DXGI_ADAPTER_DESC1 info{};
+    check(adapter->GetDesc1(&info));
+    fprintf(stderr, "GPU %04x:%04x\n", info.VendorId, info.DeviceId);
+    com_ptr<ID3D11Device> dev;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                            dev.put(), nullptr, ctx.put()));
+    constexpr int w = 384, h = 216;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = w*2;
+    desc.Height = h*2;
+    desc.Format = bgra;
+    std::vector<UINT> image(w*h);
+    for (int mode : {3, 2, 1}) {
+        bool sr = mode & 1, fg = mode & 2;
+        Config cfg(Json{{"renderer","dx12"},{"fsr3_upscale",sr},{"fsr3_generate",fg},{"fg",fg},{"filter",1}});
+        Render12 renderer(factory.get(), adapter.get(), dev.get(), nullptr, desc, w, h, cfg);
+        auto& a = *renderer.data;
+        auto center = [&](const Texture& t, int left) {
+            UINT pitch = (t.w * 4 + 255) & ~255u;
+            auto copy = a.buffer(pitch * t.h, D3D12_HEAP_TYPE_READBACK, dest);
+            a.begin();
+            D3D12_TEXTURE_COPY_LOCATION out{copy.get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            out.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, UINT(t.w), UINT(t.h), 1, pitch};
+            D3D12_TEXTURE_COPY_LOCATION src{t.res.get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            a.cmd->CopyTextureRegion(&out, 0, 0, 0, &src, nullptr);
+            a.slots[a.index].uploads.push_back(copy);
+            a.submit();
+            renderer.finish();
+            void* ptr;
+            check(copy->Map(0, nullptr, &ptr));
+            double sum = 0, weight = 0, contrast = 0;
+            int scale = sr ? 2 : 1, samples = 0;
+            for (int y = 0; y < t.h; ++y)
+                for (int x = 0; x < t.w; ++x) {
+                    int red = static_cast<BYTE*>(ptr)[y*pitch + 4*x];
+                    sum += (x+.5)*red;
+                    weight += red;
+                    // 取棋盘格内部，检查条纹相位。单纯叠加前后帧也能得到正确的质心。
+                    int dx = x/scale - left, dy = y/scale;
+                    if (dx >= 10 && dx < 70 && dy >= 74 && dy < 134 && dx%5 == 2 && dy%5 == 2) {
+                        contrast += ((dx/5 + dy/5)%2 ? 1 : -1)*red;
+                        ++samples;
+                    }
+                }
+            copy->Unmap(0, nullptr);
+            if (weight < 200000) throw std::runtime_error("empty FSR output");
+            return std::pair{sum / weight, contrast / samples};
+        };
+        double previous = 0;
+        int mids = 0;
+        for (int i = 0; i < 8; ++i) {
+            const int left = 64 + 8*i;
+            std::fill(image.begin(), image.end(), 0xff000000u);
+            for (int y = 64; y < 144; ++y)
+                for (int x = left; x < left+80; ++x)
+                    image[y*w+x] = ((x-left)/5 + y/5)%2 ? 0xffff8020u : 0xffc05010u;
+            ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, image.data(), w*4, 0);
+            renderer.input(nullptr);
+            renderer.temporal(16.67);
+            auto [real, detail] = center(a.scaled, left);
+            auto [mid, midDetail] = fg && i ? center(a.middle, left-4) : std::pair{0.,0.};
+            fprintf(stderr, "mode=%d frame=%d size=%dx%d real=%.2f mid=%.2f contrast=%.2f/%.2f\n",
+                    mode, i, a.scaled.w, a.scaled.h, real, mid, detail, midDetail);
+            if (std::abs(real - (left+40)*(sr ? 2 : 1)) > 4) return 71;
+            if (i && mid > previous + 1 && mid < real - 1 && midDetail > 5) ++mids;
+            previous = real;
+        }
+        if (fg && mids < 4) return 72;
+    }
+    return 0;
 }
 } // 命名空间 chihaya

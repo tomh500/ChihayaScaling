@@ -1,5 +1,15 @@
 # ChihayaScaling 开发指南
 
+## 可选 AMD FSR 3
+
+Windows x64 使用 AMD 官方 [FSR SDK v2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0) 的 3.1.6 超分和帧生成。将 `FsrSdkRoot` 环境变量或 MSBuild 属性设为含 `Kits` 和 `docs` 的 SDK 根目录，或放入忽略的 `build/fsr-sdk`。设置环境变量后重新打开 VS。无 SDK 时仍可构建，FSR 3 请求会明确报告缺少组件。Linux 构建保持原有 Vulkan 路径。
+
+VS 直接生成与 `build.bat msvc` 均通过 `RecordProduct` 复制两份 DX12 DLL 和对应许可。开启时 `Package.ps1` 将它们一起打入便携包。SDK 源码、二进制及其依赖不纳入本仓。发布其他形式的包时也应附上 `docs/license.md` 与 `3rdpartynotice.md`。组件版本由运行时枚举并在创建后复核。
+
+配置 `Fsr3Upscale` 和 `Fsr3Generate` 默认关闭，分别从属于 `SuperResolutionEnabled` 和 `Generate`。协议键为 `fsr3_upscale` 和 `fsr3_generate`，后者同时需要 `fg=true`。显式指定不支持的后端或 HDR 将报错。2 倍插帧不使用 FlyHigh 模型和调优缓存。
+
+`--fsr3-test` 和 `--fsr3-test-low` 分别选择高性能和节能显卡，离屏读回三种组合下的移动图案。`powershell -File tests/Smoke.ps1 -Configuration Release -Renderer dx12 -Model fsr3 -Fsr3Upscale` 用 WGC 测试启动、暂停、恢复、变更尺寸和停止。调试层可设 `CHIHAYA_DX12_DEBUG=1`。
+
 ## Nightly
 
 `base` 和 `dev` 共用 [Nightly](https://github.com/tomh500/ChihayaScaling/releases/tag/nightly)。推送改动涉及 C++ 源文件、头文件或根目录 `ci.txt` 时触发。仅更新文档不会触发。需要单独重建时递增 `ci.txt` 中的数字。

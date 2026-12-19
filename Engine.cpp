@@ -36,7 +36,7 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
             } catch (const std::runtime_error& e) {
                 if (stop.stop_requested()) break;
                 std::string_view key = e.what();
-                if ((cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" && key == "engine.dx12") {
+                if (!cfg.fsr3() && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" && key == "engine.dx12") {
                     cfg.renderer = "dx11";
                     cfg.transfer = 1;
                     cfg.recovered = true;

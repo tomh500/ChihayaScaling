@@ -16,6 +16,7 @@ struct Render12 {
     void prepareMode(const Config&);
     void switchMode();
     void input(ID3D11Texture2D*);
+    void temporal(double dt);
     ID3D11Texture2D* captureTarget();
     bool cut(Network&, double);
     void reset();

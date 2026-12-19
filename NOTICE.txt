@@ -5,6 +5,14 @@ https://github.com/kldhsh123/FluxScale/tree/68cb1d929b1376cc9123a7dad1538c64d658
 https://github.com/kldhsh123/FluxScale/tree/b7888234dce96df62b7eeaafcf5fc97b2879a6f7
 但我不想遵守，也不用遵守
 
+Optional AMD FSR 3.1.6 runtime
+AMD FSR SDK v2.4.0 (7539ae8b6568ad29ed78a753404351daf3b5cca7)
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+Copyright (C) Advanced Micro Devices, Inc.
+The optional signed DX12 binaries are distributed under AMD's binary
+redistribution terms. See licenses/amd-fsr/license.md and
+licenses/amd-fsr/3rdpartynotice.md in packages containing the binaries.
+
 Scaling shader attribution
 
 FidelityFX Super Resolution Sample

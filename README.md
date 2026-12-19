@@ -1,6 +1,6 @@
 <p align="center"><img src="ChihayaScaling.png" width="88" alt="ChihayaScaling"></p>
 <h1 align="center">ChihayaScaling</h1>
-<p align="center">Windows 实时插帧与空间缩放</p>
+<p align="center">Windows 实时插帧与画面缩放</p>
 
 <p align="center">
   <a href="https://github.com/tomh500/ChihayaScaling/releases/latest"><img src="https://img.shields.io/github/v/release/tomh500/ChihayaScaling?style=flat-square&labelColor=57606a&color=0d9488&label=release" alt="稳定版"></a>
@@ -11,6 +11,12 @@
   <img src="https://img.shields.io/badge/GPU-DirectX%2011%2F12-1c1c1f?style=flat-square&labelColor=57606a" alt="DirectX 11/12">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Nina%201.0-1c1c1f?style=flat-square&labelColor=57606a" alt="Nina License 1.0"></a>
 </p>
+
+### AMD FSR 3.1.6 实验功能
+
+支持该组件的 Windows x64 构建中，可在插帧模型里选 AMD FSR 3.1.6 2 倍，在缩放滤镜里选 AMD FSR 3.1.6 时域超分。两项独立，可同时打开。选择时界面切到 DX12 和 SDR。原有 FSR 1 仍可选。
+
+桌面捕获只能提供画面。程序从相邻帧估算运动，使用平面深度，无法获取游戏相机抖动。在遮挡、粒子、细字和快速移动场景可能重影或闪烁。输出小于输入时按原尺寸重建再缩小。单用 AMD 插帧时，生成帧与原始帧一起经过所选空间滤镜。与 FlyHigh 插帧搭配时，FSR 3 超分只处理真实帧，FlyHigh 中间帧使用线性缩放。
 
 <p align="center"><a href="https://github.com/tomh500/ChihayaScaling/releases/latest">下载稳定版</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/download/nightly/ChihayaScaling-nightly-x64.zip">下载 Nightly</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/tag/nightly">历史构建</a> · <a href="CONTRIBUTING.md">从源码构建</a> · <a href="https://github.com/tomh500/ChihayaScaling/issues">反馈问题</a></p>
 

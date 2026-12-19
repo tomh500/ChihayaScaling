@@ -65,6 +65,7 @@ bool testSwitch();
 int testRenderer();
 int samplePreview();
 int testModels();
+int testFsr3(bool lowPower);
 int testCore();
 int settingsProbe();
 } // namespace chihaya

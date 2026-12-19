@@ -29,6 +29,8 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
+    bool fsrUpscale, fsrGenerate;
+    bool fsr3() const { return fsrUpscale || fsrGenerate; }
     bool autotune, crosswind, vernier, nativeHdr, ladder, warmup, slicePair;
     bool tunedUnit = false;
     bool evenSource, halfFast, autoSpread, arrival;
