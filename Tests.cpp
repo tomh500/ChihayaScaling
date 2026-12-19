@@ -267,8 +267,8 @@ int testCore() {
     // LS 模型与 AMD、Frayxel 的开关分开保存，切回后原选择仍可恢复。
     Json legacy = {{"FrameModel", lsfg4Id}, {"Filter", firstLsFilter}, {"Fsr3Generate", true},
                    {"Fsr3Upscale", true}, {"Renderer", "dx12"}};
-    Config amd(request(legacy));
-    if (amd.lossless() || !amd.fsrGenerate || !amd.fsrUpscale) {
+    Config amdWithLs(request(legacy));
+    if (amdWithLs.lossless() || !amdWithLs.fsrGenerate || !amdWithLs.fsrUpscale) {
         return 116;
     }
     legacy.update({{"FrameEngine", 1}, {"Fsr3Generate", false}, {"Fsr3Upscale", false},
@@ -278,8 +278,8 @@ int testCore() {
         return 117;
     }
     legacy.update({{"FrameEngine", 0}, {"SuperResolutionEnabled", true}});
-    Config restored(request(legacy));
-    if (restored.model != "lsfg4" || restored.scaling != lsFilter(firstLsFilter)) {
+    Config restoredLs(request(legacy));
+    if (restoredLs.model != "lsfg4" || restoredLs.scaling != lsFilter(firstLsFilter)) {
         return 118;
     }
     try {

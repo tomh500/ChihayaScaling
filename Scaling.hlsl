@@ -115,8 +115,13 @@ float4 lanczosPlus(Vertex v) : SV_Target {
 // AMD FSR 1, EASU followed by RCAS in a separate draw.
 float4 easuFilter(Vertex v, bool plus) {
     float2 pos = v.uv*size-0.5, f = frac(pos);
-    float3 rgb[16] = (float3[16])0;
-    float y[16] = (float[16])0;
+    float3 rgb[16];
+    float y[16];
+    // glslang 不接受 FXC 的数组整体强转，展开后两端都能消去重复写入。
+    [unroll] for (int p=0; p<16; ++p) {
+        rgb[p] = 0;
+        y[p] = 0;
+    }
     float3 lo = 1, hi = 0;
     [unroll] for (int n=0; n<4; ++n) {
         int index = 5+n%2+4*(n/2);

@@ -2772,12 +2772,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 iconY = iconTop() - offset;
                 showAppIcon(form, true, appIconX(), iconY, iconSize(), dark);
                 if (badge) {
-                    showBadge(form, true, aboutLayout, offset, dark);
-            }
-            if (iconY != iconTop()-offset) {
-                iconY = iconTop()-offset;
-                showAppIcon(form,true,appIconX(),iconY,iconSize(),dark);
-                if (badge) showBadge(form,true,aboutLayout,offset,dark,onBadge);
+                    showBadge(form, true, aboutLayout, offset, dark, onBadge);
+                }
             }
         } else if (section == 5) {
             if (cfg["Executable"].is_string()) {
