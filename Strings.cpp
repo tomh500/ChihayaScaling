@@ -8,8 +8,7 @@ using Words = std::unordered_map<std::string_view,std::string_view>;
 static const Words japanese = {
     {"crop","枠の切り抜き"},{"cropAuto","ウィンドウ枠を自動で切り抜く"},{"cropOnStart","開始時に自動で切り抜く"},
     {"startBehavior","開始時の動作"},{"general","一般"},{"plusAcceleration","高速化のための新アルゴリズム（試験機能）"},
-    {"plusPreview","ChihayaScaling+ の機能をお試しいただけます。"},
-    {"plusPreviewMore","本製品を気に入っていただけたら、ChihayaScaling+ などの有料製品もぜひご検討ください。"},
+    {"algorithmHint","オフでは元のアルゴリズムを、オンでは独自の最適化を使用します。"},
     {"focusStart","5 秒後に最前面のウィンドウを取得"},{"focusIn","対象に切り替えてください。{0} 秒後に取得します。"},
     {"focusMissing","対象が見つからないため開始を中止しました。"},{"focusButton","開始（5 秒）"},
     {"cropHud","切り抜きと HUD"},{"cropStart","切り抜く"},{"cropClear","元に戻す"},{"cropNone","切り抜きなし"},

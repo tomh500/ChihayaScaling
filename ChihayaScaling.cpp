@@ -180,7 +180,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto face = systemFont();
     annotateJapanese = activeLocale == Locale::ja && appSettings.value("JapaneseReadings", Json(false)) == true;
     auto size = mainSize();
-    ui::Window win({PRODUCT_NAME, size, false});
+    ui::Window win({PRODUCT_NAME, size, true});
     ui::Window form(ui::WindowOptions{"Options", {888, size.height - 40}, false, ui::GraphicsBackend::Auto, {}, true});
     embedForm(win, form, dark, editHud);
     try {
@@ -1002,11 +1002,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left,492+dy,254,"experimental",both);
             label(40,545+dy,720,plus.text());
             place(plus,784,540+dy,48);
-            std::string preview = tr("plusPreview");
-            if (!chinese) {
-                preview += " ";
-            }
-            label(40,582+dy,792,preview+tr("plusPreviewMore"),13);
+            label(40,582+dy,792,tr("algorithmHint"),13);
             label(40,636+dy,710,tr("lsSetting"),16);
             place(lsEnabled,784,632+dy,48);
             label(40,672+dy,792,tr(lsStatus),13);
@@ -1385,7 +1381,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fg.checked(cfg["Generate"]);
         savedModel = cfg["FrameModel"].get<int>();
         selectLsModel(savedModel);
-        if (savedModel >= firstLsfg) {
+        if (savedModel < 0 || savedModel >= firstLsfg) {
             model.value(1);
         } else {
             model.value(savedModel);
@@ -2718,21 +2714,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     pause.on_click(pauseResume);
 
     win.on_paint([&](ui::Canvas& c) {
+        size = win.size();
         c.fill_rect({{0, 0}, size}, background);
         c.fill_rect({{0, 0}, {192, size.height}}, sidebar);
-        c.font({face, 18, true}).draw_text({{18, 20}, {170, 32}}, PRODUCT_NAME, ink);
+        c.font({face, 17, true}).draw_text({{18, 20}, {170, 24}}, PRODUCT_NAME, ink);
         c.draw_line({16, size.height - 65}, {176, size.height - 65}, border);
-        c.draw_line({192, size.height - 40}, {1080, size.height - 40}, border);
+        c.draw_line({192, size.height - 40}, {size.width, size.height - 40}, border);
         auto statusColor = accent;
         if (running) {
             statusColor = ui::Color{12, 148, 98};
         }
         c.fill_circle({222, size.height - 20}, 5, statusColor);
-        c.font({face, 14}).draw_text({{238, size.height - 31}, {828, 28}}, info, ink);
+        c.font({face, 14}).draw_text({{238, size.height - 31}, {size.width - 252, 28}}, info, ink);
     });
     form.on_paint([&](ui::Canvas& c) {
         int offset = form.scroll_offset();
-        c.fill_rect({{0, 0}, {888, size.height}}, background);
+        c.fill_rect({{0, 0}, {888, win.size().height}}, background);
         c.translate(0, -float(offset));
         auto text = [&](int x, int y, int w, const std::string& value, float font = 14) {
             int height = 34;
@@ -3048,6 +3045,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             std::cout << state.dump() << std::endl;
         }
     });
+    resizeMain(win, form, nav.back());
     form.show();
     win.show();
     if (!smoke && !appSettings.contains("LosslessEnabled") &&

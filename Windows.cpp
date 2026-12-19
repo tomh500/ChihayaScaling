@@ -659,6 +659,34 @@ static LRESULT CALLBACK regionProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PT
 void styleToggleParent(ui::Window& win,bool& dark) {
     SetWindowSubclass(handle(win),formProc,2,DWORD_PTR(&dark));
 }
+// NinaUI 没有嵌入窗口的尺寸回调。保留表单的逻辑宽度和滚动位置。
+static LRESULT CALLBACK mainResizeProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h,mainResizeProc,id);
+    }
+    auto result = DefSubclassProc(h,msg,w,l);
+    if (msg != WM_GETMINMAXINFO && (msg != WM_SIZE || w == SIZE_MINIMIZED)) return result;
+    const UINT dpi = GetDpiForWindow(h);
+    auto px = [dpi](int n) { return MulDiv(n,dpi,96); };
+    if (msg == WM_GETMINMAXINFO) {
+        RECT bounds{0,0,px(1080),px(480)};
+        AdjustWindowRectExForDpi(&bounds,GetWindowLongW(h,GWL_STYLE),FALSE,GetWindowLongW(h,GWL_EXSTYLE),dpi);
+        reinterpret_cast<MINMAXINFO*>(l)->ptMinTrackSize = {bounds.right-bounds.left,bounds.bottom-bounds.top};
+        return result;
+    }
+    RECT client{};
+    if (!GetClientRect(h,&client)) return result;
+    const auto flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    SetWindowPos(reinterpret_cast<HWND>(id),nullptr,px(192)+(client.right-px(1080))/2,0,
+                 px(888),std::max(1,int(client.bottom)-px(40)),flags);
+    SetWindowPos(reinterpret_cast<HWND>(data),nullptr,px(8),client.bottom-px(54),0,0,flags|SWP_NOSIZE);
+    InvalidateRect(h,nullptr,FALSE);
+    return result;
+}
+void resizeMain(ui::Window& parent, ui::Window& form, ui::Button& settings) {
+    if (!SetWindowSubclass(handle(parent),mainResizeProc,UINT_PTR(handle(form)),
+                           DWORD_PTR(ui::native::handle(settings)))) throw std::runtime_error("resize");
+}
 void embedForm(ui::Window& parent, ui::Window& form, bool& dark, RegionEdit& edit) {
     auto child = handle(form);
     auto px = [dpi = GetDpiForWindow(handle(parent))](int n) { return MulDiv(n, dpi, 96); };

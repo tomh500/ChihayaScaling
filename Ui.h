@@ -16,6 +16,7 @@ void configureOutput(ui::Window&, Surface&);
 void showOutput(ui::Window&);
 void setIcon(ui::Window&);
 ui::Size mainSize();
+void resizeMain(ui::Window&, ui::Window&, ui::Button&);
 bool supportsEnhancedRenderer();
 std::string systemFont();
 bool styleInput(ui::Widget&,bool dark);
