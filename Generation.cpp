@@ -269,6 +269,26 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             ops.erase(ops.end() - 5, ops.end() - 1);
         }
     }
+    // R3 最后一层的 x82[5:13] 只生成未使用的 x87。严格匹配剩余消费者，
+    // 在配对性能验证完成之前，仅允许显式选择这个候选。
+    wchar_t option[2]{};
+    bool head5 = false;
+    if (compact && ops.size() >= 8 && GetEnvironmentVariableW(L"CHIHAYA_R3_HEAD5", option, 2) == 1 &&
+        option[0] == L'1') {
+        auto head = ops.end() - 8;
+        head5 = head[0].at("op") == "conv2d" && head[0].at("out") == Json{"x82"} &&
+                head[0].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&
+                tensors.at("decoder.3.head.weight").at("shape") == Json{13, 32, 3, 3} &&
+                head[1].at("op") == "slice" && head[1].at("in") == Json{"x82"} && head[1].at("b") == 4 &&
+                head[2].at("op") == "slice" && head[2].at("in") == Json{"x82"} && head[2].at("b") == 5 &&
+                head[3].at("in") == Json{"x70", "x83"} && head[4].at("in") == Json{"x71", "x84"} &&
+                head[5].at("op") == "slice" && head[5].at("in") == Json{"x82"} && head[5].at("out") == Json{"x87"} &&
+                head[5].at("a") == 5 && head[5].at("b") == 13 && head[6].at("in") == Json{"x85"} &&
+                head[7].at("in") == Json{"A", "B", "flow_tq", "vis_tq", "R_t"};
+        if (head5) {
+            ops.erase(head + 5);
+        }
+    }
     std::map<std::string, Tensor> env;
     struct Block {
         int size, alias = -1, physical = 0;
@@ -409,8 +429,12 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             auto &shape = tensors.at(op.at("w").at(0).get<std::string>()).at("shape");
             int out = shape.at(0);
             valid(out > 0 && out <= 512 && shape.at(1) == c && shape.at(2) == 3 && shape.at(3) == 3);
-            p.kernel = packKernel(weight(0, 9 * c * out), c, out);
+            int start = weight(0, 9 * c * out);
             p.bias = weight(1, out);
+            if (head5 && &op == &ops[ops.size() - 7]) {
+                out = 5;
+            }
+            p.kernel = packKernel(start, c, out);
             if (name == "conv") {
                 p.slope = weight(2, out);
             }

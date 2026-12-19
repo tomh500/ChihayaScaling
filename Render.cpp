@@ -2319,6 +2319,17 @@ int testModels() {
             if (!unit.plusNodes || unit.arenaBytes >= net.arenaBytes) {
                 return 80;
             }
+            wchar_t option[2]{};
+            int channels = 13;
+            if (GetEnvironmentVariableW(L"CHIHAYA_R3_HEAD5", option, 2) == 1 && option[0] == L'1') {
+                channels = 5;
+            }
+            auto head = std::find_if(unit.plan.rbegin(), unit.plan.rend(), [](const Dispatch &step) {
+                return step.shader == plusKernel;
+            });
+            if (head == unit.plan.rend() || head->constants.count != channels || head->z != (channels + 3) / 4) {
+                return 81;
+            }
         } else if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) {
             return 71 + id;
         }
