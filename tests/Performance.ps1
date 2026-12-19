@@ -7,9 +7,11 @@ param(
     [switch]$ComparePlus,
     [switch]$IncludeVulkan,
     [string]$BasedCandidate="",
+    [ValidateRange(1,12)][int]$Pairs=5,
     [guid]$RoundId=[guid]::NewGuid()
 )
 $ErrorActionPreference="Stop"
+. "$PSScriptRoot/Acceptance.ps1"
 if ($PlusOptimizations -and $ComparePlus) {throw 'Select either a Plus-only run or a paired comparison'}
 if (!$Candidate) { $Candidate=& "$PSScriptRoot/Product.ps1" }
 Add-Type -AssemblyName System.Windows.Forms
@@ -162,17 +164,45 @@ try {
             $rows+=$row
         }
     }
-    Assert-FluxReference $spec
     foreach ($row in $rows) {
         $row | Add-Member -NotePropertyName upstream -NotePropertyValue $spec.upstream
         $row | Add-Member -NotePropertyName referenceVersion -NotePropertyValue $spec.referenceVersion
         $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
     }
-    $defaults=@{dx12=101;'dx11-enhanced'=98.5;dx11=95}
+    # 保留原有单轮 percent 给 Plus 规则。普通版另起独立进程交替先后次序，避免复用同一个参照。
     $base=$rows | Where-Object variant -eq 'base'
     foreach ($row in $rows) {
         $required=$null
-        if ($row.variant -in 'based','base') {$required=$defaults[$row.name]}
+        $ok=$null
+        if ($row.variant -in 'based','base' -and $row.name -ne 'vulkan') {
+            $path=$runs[$row.variant]
+            $paired=for ($i=1;$i -le $Pairs;$i++) {
+                if ($i%2) {
+                    $reference=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
+                    $trial=Measure-Preview $path $row.name $row.variant
+                } else {
+                    $trial=Measure-Preview $path $row.name $row.variant
+                    $reference=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
+                }
+                if ($reference.sha256 -ne $spec.referenceSha256 -or $trial.sha256 -ne $hashes[$path] -or
+                    $reference.gpu -ne $baseline.gpu -or $trial.gpu -ne $baseline.gpu) {
+                    throw 'Adapter or executable changed between pairs'
+                }
+                [pscustomobject]@{
+                    index=$i;referenceFirst=[bool]($i%2);reference=$reference;candidate=$trial
+                    gpuRatio=$reference.medianGpuMs/$trial.medianGpuMs
+                    fpsRatio=if ($reference.outputFps -gt 0) {$trial.outputFps/$reference.outputFps}
+                }
+            }
+            $gpuRatio=Measure-PairedRatio @($paired | ForEach-Object {$_.gpuRatio})
+            $fpsRatio=Measure-PairedRatio @($paired | ForEach-Object {$_.fpsRatio})
+            $row | Add-Member -NotePropertyName pairedRuns -NotePropertyValue @($paired)
+            $row | Add-Member -NotePropertyName equivalence -NotePropertyValue @{
+                medianGpuMs=$gpuRatio;outputFps=$fpsRatio
+            }
+            $ok=$gpuRatio.equivalent -and $fpsRatio.equivalent
+            Write-Host "$($row.variant) $($row.name) GPU $($gpuRatio.verdict), FPS $($fpsRatio.verdict)"
+        }
         if ($row.variant -eq 'plus') {
             if ($row.name -eq 'dx11') {$required=101}
             if ($ComparePlus -and $row.name -eq 'dx11-enhanced') {
@@ -183,10 +213,11 @@ try {
             }
         }
         $row | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $required
-        $ok=if ($null -ne $required) {$row.percent -ge $required}
+        if ($null -ne $required) {$ok=$row.percent -ge $required}
         $row | Add-Member -NotePropertyName performancePass -NotePropertyValue $ok
     }
-    $rows | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $Report
+    Assert-FluxReference $spec
+    $rows | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $Report
     $rows | Select-Object variant,name,frames,generated,outputFps,medianGpuMs,percent,requiredPercent,performancePass | Format-Table
 } finally {
     $form.Dispose()

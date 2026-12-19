@@ -32,6 +32,11 @@
     <None Include="linux\strings.tsv"><Filter>资源文件</Filter></None>
     <None Include="LinuxMain.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Switch.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Acceptance.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Acceptance.Tests.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Parity.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Performance.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Smoke.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Frayxel.ps1"><Filter>构建</Filter></None>
     <None Include="LICENSE"><Filter>资源文件</Filter></None>
     <None Include="ChihayaScaling-LICENSE.txt"><Filter>资源文件</Filter></None>

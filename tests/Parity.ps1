@@ -21,9 +21,12 @@ param(
     [switch]$ComparePlusPerformance,
     [switch]$IncludeVulkan,
     [switch]$Performance,
+    [ValidateRange(1,12)][int]$PerformancePairs=5,
+    [string]$PlayerEvidence="",
     [string]$BasedCandidate=""
 )
 $ErrorActionPreference="Stop"
+. "$PSScriptRoot/Acceptance.ps1"
 if ($RetryPrefix -and ($RequireBase -or $Performance -or $ComparePlus -or $PlusOptimizations -or $Images -or $Motion -or $Scenes -or $Ui)) {
     throw 'Focused retries only support capture, cursor warp and HUD diagnostics on the standard build'
 }
@@ -48,13 +51,23 @@ if ($AllRenderers) {
     $round=[guid]::NewGuid().ToString()
     $referenceSamples=[hashtable]::Synchronized(@{})
     $params=@{} + $PSBoundParameters
-    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer','ComparePlus','ComparePlusPerformance','IncludeVulkan','Performance','BasedCandidate','PlusOptimizations') {$params.Remove($key)}
+    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer','ComparePlus','ComparePlusPerformance','IncludeVulkan','Performance','PerformancePairs','BasedCandidate','PlusOptimizations') {$params.Remove($key)}
+    $passedAll=$true
     if ($Performance) {
         & "$PSScriptRoot/Performance.ps1" -ReferenceEngine $ReferenceEngine -Report "$Report-performance.json" `
             -Candidate $exe -BasedCandidate $BasedCandidate -ComparePlus:($ComparePlus -or $ComparePlusPerformance) `
-            -IncludeVulkan:$IncludeVulkan -PlusOptimizations:$PlusOptimizations -RoundId $round
+            -IncludeVulkan:$IncludeVulkan -PlusOptimizations:$PlusOptimizations -RoundId $round -Pairs $PerformancePairs
+        if (!$PlusOptimizations) {
+            $performanceRows=Get-Content -Raw -LiteralPath "$Report-performance.json" | ConvertFrom-Json
+            foreach ($rendererName in 'dx12','dx11-enhanced','dx11') {
+                $row=@($performanceRows | Where-Object {$_.variant -eq 'base' -and $_.name -eq $rendererName})
+                if ($row.Count -ne 1 -or $row[0].round -ne $round -or $row[0].sha256 -ne $candidateHash) {
+                    throw 'Missing or changed performance result'
+                }
+                if (!$row[0].performancePass) {$passedAll=$false}
+            }
+        }
     }
-    $passedAll=$true
     $variants=if ($ComparePlus) {$false,$true} else {$PlusOptimizations.IsPresent}
     foreach ($plus in $variants) {
         foreach ($backend in 'dx12','dx11-enhanced','dx11') {
@@ -68,7 +81,7 @@ if ($AllRenderers) {
             if (!$plus -and !$result.eligible) {$passedAll=$false}
         }
     }
-    if ($RequireBase -and !$passedAll) {throw 'At least one renderer missed 196/200'}
+    if ($RequireBase -and !$passedAll) {throw 'At least one renderer missed a required behavior or performance gate'}
     return
 }
 if (!$referenceSamples) {
@@ -83,6 +96,7 @@ foreach ($entry in @{"models"=$spec.sourceModelsTree;"shaders"=$spec.sourceShade
 }
 $results=[ordered]@{}
 $notes=[ordered]@{}
+$criticalFailures=[Collections.Concurrent.ConcurrentQueue[string]]::new()
 function Add-Case([string]$key) { $results.Add($key,"untested") }
 function Set-Verdict([string]$key,[bool]$ok) {
     if ($results[$key] -ne "untested") { throw "Unknown or duplicate case $key" }
@@ -102,8 +116,8 @@ foreach ($m in $spec.generation.models) {
 }
 foreach ($t in $spec.ui) { Add-Case "ui/$t" }
 if ($results.Count -ne 200) { throw "Expected 200 distinct cases" }
-# 仅普通版按固定 200 项的 98% 验收。实验版照常记录偏差，未测不计通过。
-$requiredPasses=if (!$PlusOptimizations) {196}
+# 保留旧报告的总数和字段，验收按各组独立计算。
+$requiredPasses=$null
 $total=$results.Count
 if ($RetryPrefix) {
     $previous="$RetryPrefix-$Renderer.json"
@@ -233,7 +247,8 @@ foreach ($m in $Capture) {
         continue
     }
     try {
-        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations | ConvertFrom-Json)
+        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+                -CriticalFailures $criticalFailures -CaseName $key | ConvertFrom-Json)
         if ($b.Count -ne $expectedCount -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
     } catch {
         $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
@@ -258,7 +273,8 @@ if ($Images) {
         $referenceSamples.images=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
     }
     $a=$referenceSamples.images
-    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations -Images)
+    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+            -CriticalFailures $criticalFailures -CaseName image -Images)
     if ($a.Count -ne 11 -or $b.Count -ne 11) { throw "Incomplete image sample set" }
     function Compare-Preview($key,$index,$tile) {
         $r=$a[$index]
@@ -344,7 +360,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                 $a=$referenceSamples[$key]
                 $notes[$key]=@{reference=$a}
                 if ([math]::Abs($a.points[1]-$a.points[0]-0.7*$a.width/0.97) -gt 2) {throw 'Reference warp displacement mismatch'}
-                $b=& $smoke @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations
+                $b=& $smoke @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+                    -CriticalFailures $criticalFailures -CaseName $key
                 $notes[$key].candidate=$b
                 Set-Verdict $key ($a.width -eq $b.width -and [math]::Abs($a.points[0]-$b.points[0]) -le 2 -and
                     [math]::Abs($a.points[1]-$b.points[1]) -le 2)
@@ -370,7 +387,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                         }
                         $sample.original+=$cache[$key]
                         $clipOptions.PlusOptimizations=$using:PlusOptimizations
-                        $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer)
+                        $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer `
+                            -CriticalFailures $using:criticalFailures -CaseName "generation/$model/scenes-$mode")
                     } catch {
                         $sample.errors[$mode]=$_.Exception.Message
                     }
@@ -385,7 +403,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                 $sample.a=$cache["$model/motion"]
                 Write-Host "Measuring $model on the C++ engine"
                 $options.PlusOptimizations=$using:PlusOptimizations
-                $sample.b=@(& $using:smoke @options -Renderer $using:Renderer)
+                $sample.b=@(& $using:smoke @options -Renderer $using:Renderer `
+                    -CriticalFailures $using:criticalFailures -CaseName "generation/$model/motion")
             }
         } catch { $sample.error=$_.Exception.Message }
         $sample
@@ -430,7 +449,14 @@ if ($Ui -or ($RetryPrefix -and $results.Contains('ui/hud-region-to-engine'))) {
 }
 $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
-$eligible=if (!$PlusOptimizations -and !$RetryPrefix) {$passed -ge $requiredPasses}
+$eligible=$behavior=$player=$null
+if (!$PlusOptimizations -and !$RetryPrefix) {
+    $behavior=Get-BehaviorVerdict $results
+    $critical=$criticalFailures.ToArray()
+    $evidence=if ($PlayerEvidence) {Get-Content -LiteralPath $PlayerEvidence -Raw | ConvertFrom-Json -AsHashtable}
+    $player=Get-PlayerVerdict $evidence $candidateHash $Renderer $critical
+    $eligible=$behavior.pass -and $player.status -ne 'failed'
+}
 $summary=[ordered]@{
     round=$round;renderer=$Renderer;referenceVersion=$spec.referenceVersion
     upstream=$spec.upstream;fluxScaleVendorTree=$vendor;source=$spec.source
@@ -443,6 +469,7 @@ $summary=[ordered]@{
     plusOptimizations=$PlusOptimizations.IsPresent;diagnosticOnly=($PlusOptimizations -or $RetryPrefix)
     percent=if (!$RetryPrefix) {$passed/2};requiredPasses=$requiredPasses;checkpoint=$eligible
     eligible=$eligible;cases=$results;notes=$notes
+    behavior=$behavior;player=$player
 }
 if ($RetryPrefix) { $summary.retryOf=$prior.round }
 try {
@@ -463,4 +490,5 @@ foreach ($group in "protocol","config","capture","image","generation","ui") {
     "$group  $(@($values -eq 'pass').Count)/$($values.Count) passed, $(@($values -eq 'fail').Count) failed"
 }
 "$passed/$total passed, $failed failed, $($summary.untested) untested"
-if ($RequireBase -and !$summary.eligible) { throw "base requires at least $requiredPasses/200 passes (98%)" }
+if ($player) {"Behavior groups passed: $($behavior.pass), player validation: $($player.status)"}
+if ($RequireBase -and !$summary.eligible) { throw "Standard behavior or player gate failed" }
