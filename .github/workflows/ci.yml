@@ -2,7 +2,7 @@ name: Windows CI
 on:
   push:
     branches: [base, dev]
-    paths: ['ci.txt', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
+    paths: ['ci.txt', '.github/workflows/ci.yml', 'Package.ps1', 'PrepareFrayxel.ps1', '**/*.vcxproj', '**/*.hlsl', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
 
 permissions:
   contents: read
@@ -21,6 +21,21 @@ jobs:
           ref: 000a61c72f664070fce165965b8802f3a80ef751
           path: build/NinaUI
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+          ref: 7539ae8b6568ad29ed78a753404351daf3b5cca7
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Kits/FidelityFX/api/include/
+            /Kits/FidelityFX/framegeneration/include/
+            /Kits/FidelityFX/upscalers/include/
+            /Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_dx12.dll
+            /Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_dx12.dll
+            /docs/license.md
+            /3rdpartynotice.md
+          path: build/fsr-sdk
+          persist-credentials: false
       - name: Install dependencies
         run: |
           vcpkg integrate install
@@ -29,7 +44,7 @@ jobs:
       - name: Build Release x64
         run: |
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find MSBuild\Current\Bin\MSBuild.exe | Select-Object -First 1
-          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME
+          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME /p:FsrEnabled=true
       - name: Run self-tests
         run: |
           $exe = ./tests/Product.ps1
@@ -37,23 +52,26 @@ jobs:
           exit $p.ExitCode
       - uses: actions/checkout@v4
         with:
+          repository: getflyhigh/flyhigh-engine
           ref: f1c4db41bcc291429d3142b73ff17f2dc55eb02a
           sparse-checkout: models
           path: build/flyhigh
           persist-credentials: false
       - name: Package portable build
         run: |
-          New-Item -ItemType Directory portable
           $exe = ./tests/Product.ps1
-          Copy-Item $exe,x64/Release/*.dll,NOTICE.txt,LICENSE,ChihayaScaling-LICENSE.txt,PRIVACY.txt,ChihayaScaling.png portable
-          Copy-Item build/flyhigh/models portable -Recurse
-          Copy-Item x64/Release/NOTICE-Frayxel.txt,x64/Release/LICENSE-Frayxel.txt portable
-          Copy-Item x64/Release/models/frayxel portable/models -Recurse
-          if (!(Test-Path portable/yaml-cpp.dll)) { throw 'Missing yaml-cpp runtime' }
+          if (!(Test-Path build/flyhigh/models/flyhighfg.bin)) { throw 'Missing FlyHigh models' }
+          $vk = Test-Path x64/Release/frayxel_vk.dll
+          ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk
+          $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+          Move-Item -LiteralPath "x64/Release/$name-win-x64.zip" -Destination nightly.zip
           $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd')
           $build = "$stamp-$env:GITHUB_REF_NAME-build-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
-          "$build $env:GITHUB_SHA" | Set-Content portable/build.txt
-          Compress-Archive portable/* nightly.zip
+          "$build $env:GITHUB_SHA" | Set-Content build.txt
+          $zip = [IO.Compression.ZipFile]::Open((Resolve-Path nightly.zip), 'Update')
+          try {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path build.txt), 'build.txt')
+          } finally { $zip.Dispose() }
       - uses: actions/upload-artifact@v4
         with:
           name: portable

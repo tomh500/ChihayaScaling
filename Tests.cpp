@@ -25,13 +25,32 @@ int testCore() {
     if (!testSwitch()) {
         return 106;
     }
-    Json fx={{"FrameEngine",2},{"FxMode",2},{"FxBackend",2},{"Mode",4},{"Hdr",true},{"Warp",true},
+    Json fx={{"FrameEngine",2},{"FxMode",2},{"FxBackend",0},{"Mode",4},{"Hdr",true},{"Warp",true},
              {"Autotune",true},{"FxPixel",true},{"FxWide",true},{"FrameModel",2}};
     Config flow(request(fx));
-    if (!flow.frayxel || !flow.fxPerformance || flow.renderer != "vulkan" || flow.factor != 4 || flow.hdr ||
+    if (!flow.frayxel || !flow.fxPerformance || flow.renderer != "dx12" || flow.factor != 4 || flow.hdr ||
         flow.cursorWarp || flow.pacer || flow.autotune || flow.fxPixel || flow.fxWide) {
         return 109;
     }
+    // 旧配置仍可指向 Vulkan。无 SDK 的构建要明确拒绝该请求。
+    fx["FxBackend"] = 2;
+    auto vkRequest = request(fx);
+#ifdef CHI_VULKAN
+    Config vk(vkRequest);
+    if (!vk.frayxel || !vk.fxPerformance || vk.renderer != "vulkan" || vk.factor != 4 || vk.hdr ||
+        vk.cursorWarp || vk.pacer || vk.autotune || vk.fxPixel || vk.fxWide) {
+        return 113;
+    }
+#else
+    try {
+        Config unsupported(vkRequest);
+        return 114;
+    } catch (const std::runtime_error& e) {
+        if (std::string_view(e.what()) != "badProfile") {
+            return 115;
+        }
+    }
+#endif
     fx.update({{"FrameEngine",1},{"FxVersion",2}});
     Config ai(request(fx));
     if (!ai.fx11 || !ai.fxAi || ai.fxPerformance || ai.factor != 2 || ai.fxPixel || ai.fxWide ||
