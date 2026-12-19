@@ -39,6 +39,26 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 3. 选择「平衡」和 WGC，切到「独立预览窗口」，点击「开始」。确认画面正常后再切换到全屏。
 4. 点击「添加当前游戏」，调整参数后点击「保存配置」。需要在游戏中控制启停时，在「输入与快捷键」中启用全局快捷键。
 
+## Lossless Scaling 实验性接入
+
+首次启动时选择「试试」，或在「设置」中启用 Lossless Scaling。选择「不了」或关闭弹窗后，程序不会检查 Steam。选择保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`。成功后写入 `LosslessEnabled: true` 和 Steam 库目录 `LosslessLibrary`。再次启动时，程序在后台优先验证缓存位置，失败才重新读取 `libraryfolders.vdf`。成功后增加 LSFG 3.1、LSFG 2 和 LS 系列缩放滤镜。3.3.0.0 另提供 LSFG 4.0。关闭开关会清除路径并移除这些选项。
+
+选择 LS1 等滤镜后，可关闭插帧或搭配 LSFG。本机 3.3.0.0 在 WGC 动态测试中已验证 LS1 放大、LSFG 3.1 和 LSFG 4.0 固定二倍插帧。DXGI 已验证 3.1、4.0 固定二倍的呈现持续更新，尚未逐帧核验 DXGI 图像。其他组合仍需验证。状态栏尺寸来自 DLL 回调，连续 3 秒没有检测到 GPU 活动时会提示。可用停止热键结束会话。
+
+仅支持 Windows x64 上已核对的 Steam 版 3.2.2.0（构建 19655272）和 3.3.0.0（构建 27515791）。`Lsfg.cpp` 的 `verifyLossless` 返回整数状态，安装检查集中在 `verifyInstallation`。程序比对 Steam 当前本地账号、`userdata` 和应用 993090 的安装清单 `LastOwner`。这些记录无法证明当前账号的购买授权。程序不读取登录令牌，不保存账号，也不随包提供 Lossless Scaling 文件。
+
+Windows 宿主必须嵌入 `ChihayaScaling.manifest` 的系统兼容性声明。可用 `--lsfg-check` 进行无窗口检查，包括 DLL 对 Windows 构建号 19041 的检查。初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
+
+| 返回值 | 含义 |
+| --- | --- |
+| 0 | 初始化成功 |
+| 1 / 2 / 3 | 缺少 Steam、库索引不可读或未找到完整安装记录 |
+| 4 / 5 | 当前账号不可用或与安装记录不匹配 |
+| 6 / 7 / 8 / 9 | 文件缺失、版本不支持、加载失败或初始化失败 |
+| 10 / 11 | 子进程异常或超时 |
+
+构建时可追加 `/p:SteamHelperRoot=你的SteamHelper源码目录`，直接编译其中的 `SteamHelper.cpp`，未指定时使用系统注册表和目录检查。`pwsh -File tests/Ui.ps1 -Lsfg` 需要本机已有兼容安装且 Steam 已登录，使用临时配置测试弹窗、重启、路径恢复、模型切换和进程隔离。
+
 ## 快速预设
 
 | 预设 | 适用场景 | 主要设置 |

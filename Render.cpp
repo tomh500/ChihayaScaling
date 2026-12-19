@@ -1190,7 +1190,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     auto prepare = [&](const Config& next) {
         if (output12) {
             output12->prepareMode(next);
-        } else if (c.filter == 3 && !alternate.ps) {
+        } else if ((c.filter == 3 || c.filter == 4) && !alternate.ps) {
             alternate = makePass(d.get(), next.scaleShader(), a.w, a.h, next.strength, next.nativeHdr);
         }
         if (!native && c.fg) {
@@ -1200,7 +1200,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     auto commit = [&](const Config& next) {
         if (output12) {
             output12->switchMode();
-        } else if (c.filter == 3) {
+        } else if (c.filter == 3 || c.filter == 4) {
             std::swap(scaling.scale, alternate);
         }
         motion.plusOptimizations = next.plusOptimizations;
@@ -1940,7 +1940,40 @@ int testRenderer() {
         bool ok =
             row[0] == 0 && std::abs(row[48] - 192) <= 1 && std::abs(row[49] - 128) <= 1 && std::abs(row[50] - 64) <= 1;
         ctx->Unmap(staging.get(), 0);
-        if (!ok) return 30 + i;
+        if (!ok) {
+            return 30 + i;
+        }
+    }
+    // 同一幅图覆盖纯色、边界和高频纹理，比较 EASU 和 RCAS 两遍后的完整输出。
+    for (int i = 0; i < 64; ++i) {
+        if (i % 8 >= 4) {
+            pixels[i] = 0xff000000u | ((i * 0x314159u) & 0xffffffu);
+        }
+    }
+    ctx->UpdateSubresource(src.texture.get(), 0, nullptr, pixels, 32, 0);
+    BYTE reference[16][24 * 4]{};
+    for (bool plus : {false, true}) {
+        Config config(Json{{"filter", 4}, {"strength", 0.8}, {"plus_optimizations", plus}});
+        auto passes = pipeline(d.get(), config, 8, 8, 24, 16);
+        draw(ctx.get(), passes, src, dst);
+        ctx->CopyResource(staging.get(), dst.texture.get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        bool match = true;
+        for (int y = 0; y < 16; ++y) {
+            auto row = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch;
+            if (plus) {
+                if (memcmp(reference[y], row, sizeof(reference[y])) != 0) {
+                    match = false;
+                }
+            } else {
+                memcpy(reference[y], row, sizeof(reference[y]));
+            }
+        }
+        ctx->Unmap(staging.get(), 0);
+        if (!match || reference[8][6 * 4] != 192 || reference[8][16 * 4] == 192) {
+            return 99;
+        }
     }
     return 0;
 }

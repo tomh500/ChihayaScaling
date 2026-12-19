@@ -11,10 +11,14 @@ int settingsProbe() {
         auto test = Json::parse(line);
         try {
             auto profile = settings(test.at("profile"));
-            if (test.contains("preset")) profile = preset(std::move(profile), test.at("preset"));
+            if (test.contains("preset")) {
+                profile = preset(std::move(profile), test.at("preset"));
+            }
             std::cout << request(profile).dump() << '\n';
         } catch (const std::runtime_error& e) {
-            if (std::string_view(e.what()) != "badProfile") throw;
+            if (std::string_view(e.what()) != "badProfile") {
+                throw;
+            }
             std::cout << "null\n";
         }
     }
@@ -55,68 +59,128 @@ int testCore() {
         resolveCrop({1000, 1000, 5000, 5000}, 32, 32) != CropRect{0, 0, 32, 32} ||
         !Config(Json{{"crop", {1, 0, 10001, 200}}}).crop.is_null() ||
         !request({{"Crop", {0, 0, 10000, 10000}}}).at("crop").is_null() ||
-        Config(request({{"Crop", {100, 300, 9900, 9700}}})).crop != Json{100, 300, 9900, 9700})
+        Config(request({{"Crop", {100, 300, 9900, 9700}}})).crop != Json{100, 300, 9900, 9700}) {
         return 95;
+    }
     Cadence timing;
-    for (int i = 0; i < 32; ++i) timing.push(i % 2 ? 17 : 16.333333, 16.67);
-    if (std::abs(1000 / timing.decoded - 60) > 0.001) return 69;
+    for (int i = 0; i < 32; ++i) {
+        double dt = 16.333333;
+        if (i % 2) {
+            dt = 17;
+        }
+        timing.push(dt, 16.67);
+    }
+    if (std::abs(1000 / timing.decoded - 60) > 0.001) {
+        return 69;
+    }
     timing.push(5, 5);
-    if (timing.budgetMs() < 16) return 70;
+    if (timing.budgetMs() < 16) {
+        return 70;
+    }
     timing.push(6, 6);
-    if (timing.budgetMs() != 6) return 71;
+    if (timing.budgetMs() != 6) {
+        return 71;
+    }
     bool changed = false;
-    for (int i = 0; i < 32; ++i) changed |= timing.push(1000. / 30, 33);
-    if (!changed || std::abs(1000 / timing.decoded - 30) > 0.001) return 72;
-    if (autoFactor(1000. / 60, 1000. / 120, 120, 0, 0) != 2 ||
-        autoFactor(1000. / 60, 1000. / 110, 120, 0, 0) != 1 ||
+    for (int i = 0; i < 32; ++i) {
+        changed |= timing.push(1000. / 30, 33);
+    }
+    if (!changed || std::abs(1000 / timing.decoded - 30) > 0.001) {
+        return 72;
+    }
+    if (autoFactor(1000. / 60, 1000. / 120, 120, 0, 0) != 2 || autoFactor(1000. / 60, 1000. / 110, 120, 0, 0) != 1 ||
         autoFactor(1000. / 60, 0, 240, 0, 0) != 1 || autoFactor(25, 5, 200, 5, 2) != 4 ||
-        autoFactor(25, 5, 200, 5, 5) != 3 || autoFactor(25, 5, 200, 21, 7) != 1)
+        autoFactor(25, 5, 200, 5, 5) != 3 || autoFactor(25, 5, 200, 21, 7) != 1) {
         return 61;
+    }
     // Regression cases from FluxScale config, model and adaptive.
     Config c(Json{{"factor", 12}, {"latency", 0}, {"queue", 9}});
-    if (c.plusOptimizations || !Config(Json{{"plus_optimizations", true}}).plusOptimizations) return 96;
+    if (c.plusOptimizations || !Config(Json{{"plus_optimizations", true}}).plusOptimizations) {
+        return 96;
+    }
     for (int filter = 0; filter <= 6; ++filter) {
         Config normal(Json{{"filter", filter}}), plus(Json{{"filter", filter}, {"plus_optimizations", true}});
-        if ((std::string_view(normal.scaleShader()) != plus.scaleShader()) != (filter == 3)) return 98;
+        if ((std::string_view(normal.scaleShader()) != plus.scaleShader()) != (filter == 3 || filter == 4)) {
+            return 98;
+        }
+        if (filter == 4 && (std::string_view(normal.scaleShader()) != "easu" ||
+                            std::string_view(plus.scaleShader()) != "easuPlus")) {
+            return 98;
+        }
     }
     if (Config(Json{{"renderer", "dx11"}}).transfer != 1 ||
-        Config(Json{{"renderer", "dx11"}, {"transfer", 2}}).transfer != 2)
+        Config(Json{{"renderer", "dx11"}, {"transfer", 2}}).transfer != 2) {
         return 97;
-    if (c.factor != 4 || c.latency != 1 || c.queue != 3 || c.target != 120 || !c.show) return 2;
+    }
+    if (c.factor != 4 || c.latency != 1 || c.queue != 3 || c.target != 120 || !c.show) {
+        return 2;
+    }
+    Config lsProfile(Json{{"fg", true}, {"model", "lsfg4"}, {"factor", 20}, {"ls_flow_scale", 95}});
+    if (lsProfile.factor != 20 || lsProfile.lsFlowScale != 95 || c.lsFlowScale != 100) {
+        return 104;
+    }
     Config quick(Json{{"fast", true}}), soft(Json{{"fast", true}, {"blend", "soft"}}),
         decisive(Json{{"fast", true}, {"blend", "decisive"}});
     if (c.decisive || c.coherent || !quick.coherent || !quick.decisive || soft.decisive || soft.coherent ||
-        !decisive.decisive || decisive.coherent)
+        !decisive.decisive || decisive.coherent) {
         return 81;
+    }
     if (motionSize(1920, 1080, true, 0) != std::pair{640, 360} || motionSize(1920, 1080, false, 0) != std::pair{0, 0} ||
         motionSize(1920, 1080, true, 480) != std::pair{856, 480} ||
-        motionSize(320, 240, true, 480) != std::pair{320, 240})
+        motionSize(320, 240, true, 480) != std::pair{320, 240}) {
         return 3;
+    }
     auto mask = protectionMask({{0, 0, 5000, 5000}, {9900, 9900, 10000, 10000}, {1, 2, 3, 40000}}, 3, 3);
-    if (mask != std::vector<unsigned char>{255, 255, 0, 255, 255, 0, 0, 0, 255}) return 4;
+    if (mask != std::vector<unsigned char>{255, 255, 0, 255, 255, 0, 0, 0, 255}) {
+        return 4;
+    }
     Governor gov;
-    for (int i = 0; i < 2; ++i)
-        if (gov.step(1080, 480, 1)) return 28;
-    if (gov.step(1080, 480, 1) != 360) return 29;
-    for (int i = 0; i < 16; ++i)
-        if (gov.step(1080, 360, 0.2)) return 30;
-    if (gov.step(1080, 360, 0.2) != 480) return 31;
+    for (int i = 0; i < 2; ++i) {
+        if (gov.step(1080, 480, 1)) {
+            return 28;
+        }
+    }
+    if (gov.step(1080, 480, 1) != 360) {
+        return 29;
+    }
+    for (int i = 0; i < 16; ++i) {
+        if (gov.step(1080, 360, 0.2)) {
+            return 30;
+        }
+    }
+    if (gov.step(1080, 360, 0.2) != 480) {
+        return 31;
+    }
     gov = {};
-    for (int i = 0; i < 3; ++i) gov.step(360, 360, 1);
-    if (!gov.shed) return 32;
-    for (int i = 0; i < 12; ++i) gov.step(360, 360, 0.3);
-    if (gov.shed) return 33;
+    for (int i = 0; i < 3; ++i) {
+        gov.step(360, 360, 1);
+    }
+    if (!gov.shed) {
+        return 32;
+    }
+    for (int i = 0; i < 12; ++i) {
+        gov.step(360, 360, 0.3);
+    }
+    if (gov.shed) {
+        return 33;
+    }
     Budget b;
-    if (b.choose(25, 120) != 3) return 5;
+    if (b.choose(25, 120) != 3) {
+        return 5;
+    }
     b.account(40, 25, 2);
-    if (b.choose(25, 120) != 2) return 6;
+    if (b.choose(25, 120) != 2) {
+        return 6;
+    }
     b.account(50, 25, 0);
     if (b.choose(25, 120) != 2 || fitPhases(4, 27, 36.8, 15.9) != 2 || fitPhases(4, 25, 10, 6) != 3 ||
-        fitPhases(4, 25, 5, 2) != 4 || fitPhases(1, 25, 5, 2) != 1 || fitPhases(4, 25, 0, 0) != 4)
+        fitPhases(4, 25, 5, 2) != 4 || fitPhases(1, 25, 5, 2) != 1 || fitPhases(4, 25, 0, 0) != 4) {
         return 7;
+    }
     if (fitScale(1920, 1080, 800, 600, -1) != 1 || fitScale(800, 600, 1600, 1200, -1) != 0.5f ||
-        fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f)
+        fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f) {
         return 8;
+    }
     auto s = settings();
     if (s["FrameModel"] != 1 || !s["Clip"].get<bool>() || !s["Independent"].get<bool>() ||
         request({{"Dxgi", true}, {"Full", false}})["independent"] != false ||
@@ -166,13 +230,70 @@ int testCore() {
             return 105;
         }
     }
+    const char* modelNames[] = {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"};
+    for (int i = 0; i <= lsfg4Id; ++i) {
+        Config config(request({{"FrameModel", i}}));
+        if (config.model != modelNames[i] || isLsfg(config.model) != (i >= firstLsfg && i != retiredLsfg)) {
+            return 101;
+        }
+    }
+    try {
+        settings({{"FrameModel", lsfg4Id + 1}});
+        return 102;
+    } catch (const std::runtime_error&) {
+    }
+    if (request({{"FrameModel", retiredLsfg}})["model"] != "lsfg1" || isLsfg("lsfg1")) {
+        return 103;
+    }
+    // LS 模型与 AMD、Frayxel 的开关分开保存，切回后原选择仍可恢复。
+    Json legacy = {{"FrameModel", lsfg4Id}, {"Filter", firstLsFilter}, {"Fsr3Generate", true},
+                   {"Fsr3Upscale", true}, {"Renderer", "dx12"}};
+    Config amd(request(legacy));
+    if (amd.lossless() || !amd.fsrGenerate || !amd.fsrUpscale) {
+        return 116;
+    }
+    legacy.update({{"FrameEngine", 1}, {"Fsr3Generate", false}, {"Fsr3Upscale", false},
+                   {"SuperResolutionEnabled", false}});
+    Config frayxel(request(legacy));
+    if (frayxel.lossless() || !frayxel.frayxel) {
+        return 117;
+    }
+    legacy.update({{"FrameEngine", 0}, {"SuperResolutionEnabled", true}});
+    Config restored(request(legacy));
+    if (restored.model != "lsfg4" || restored.scaling != lsFilter(firstLsFilter)) {
+        return 118;
+    }
+    try {
+        Config mixed(request({{"Filter", firstLsFilter}, {"FrameEngine", 1}}));
+        return 119;
+    } catch (const std::runtime_error& e) {
+        if (std::string_view(e.what()) != "engine.lsMix") {
+            return 120;
+        }
+    }
+    for (int i = firstLsFilter; i <= lastLsFilter; ++i) {
+        Config only(request({{"Filter", i}, {"Generate", false}}));
+        Config both(request({{"Filter", i}, {"FrameModel", firstLsfg}}));
+        Config off(request({{"Filter", i}, {"Generate", false}, {"SuperResolutionEnabled", false}}));
+        if (!only.lossless() || only.fg || only.scaling != lsFilter(i) || !both.fg || !both.lossless() ||
+            only.scaling != both.scaling || off.lossless() || only.filter != 1) {
+            return 104;
+        }
+    }
+    try {
+        settings({{"Filter", lastLsFilter + 1}});
+        return 105;
+    } catch (const std::runtime_error&) {
+    }
     auto competitive = request(preset(settings({{"Mode", 4}}), 0));
     if (competitive["pacer"] != false || competitive["adaptive"] != false || competitive["factor"] != 2 ||
         competitive["target"] != 144 || request(preset(s, 1))["internal"] != 480 ||
-        request(preset(s, 2))["filter"] != 4 || request(preset(s, 3))["contrail"] != "on")
+        request(preset(s, 2))["filter"] != 4 || request(preset(s, 3))["contrail"] != "on") {
         return 9;
-    if (request({{"SuperResolutionEnabled", false}})["filter"] != 1 || settings({{"Nearest", true}})["Filter"] != 2)
+    }
+    if (request({{"SuperResolutionEnabled", false}})["filter"] != 1 || settings({{"Nearest", true}})["Filter"] != 2) {
         return 10;
+    }
     try {
         settings({{"Regions", {{1, 1, 0, 1}}}});
         return 11;
@@ -180,21 +301,35 @@ int testCore() {
     }
     auto dir = fs::temp_directory_path() /
                (L"ChihayaTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
-    if (!fs::create_directory(dir)) return 12;
+    if (!fs::create_directory(dir)) {
+        return 12;
+    }
     auto file = dir / "default.yml";
     auto old = settings({{"ProcessName", "true"}, {"WindowKey", "0123"}, {"Regions", {{1, 2, 30, 40}}}});
     std::ofstream(dir / "default.json") << old.dump();
-    if (!migrateProfiles(dir) || readProfile(file) != old || !fs::exists(dir / "Legacy/default.json")) return 75;
-    if (profileYaml(old).find("Regions:\n  -") == std::string::npos) return 76;
+    if (!migrateProfiles(dir) || readProfile(file) != old || !fs::exists(dir / "Legacy/default.json")) {
+        return 75;
+    }
+    if (profileYaml(old).find("Regions:\n  -") == std::string::npos) {
+        return 76;
+    }
     saveProfile(file, s);
     saveProfile(file, preset(s, 2));
-    if (loadProfile(file) != preset(s, 2)) return 13;
+    if (loadProfile(file) != preset(s, 2)) {
+        return 13;
+    }
     std::ofstream(file) << "{";
-    if (loadProfile(file) != s || loadProfile(file) != s) return 14;
-    if (titleKey("abc") != "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD") return 19;
+    if (loadProfile(file) != s || loadProfile(file) != s) {
+        return 14;
+    }
+    if (titleKey("abc") != "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD") {
+        return 19;
+    }
     auto game = gamePath(dir, L"游戏", false);
     saveProfile(game, s);
-    if (!matchesProgram(gameProfile(game), L"C:\\游戏.exe")) return 73;
+    if (!matchesProgram(gameProfile(game), L"C:\\游戏.exe")) {
+        return 73;
+    }
     fs::remove(game);
     auto bound = settings({{"Executable", "C:\\Game.exe"},
                            {"ProcessName", "Game"},
@@ -203,21 +338,23 @@ int testCore() {
                            {"ToggleEnabled", true},
                            {"Extra", "private"}});
     saveProfile(game, bound);
-    if (!matchesProgram(gameProfile(game), L"c:\\GAME.exe") ||
-        matchesProgram(gameProfile(game), L"D:\\Game.exe") ||
-        matchesProgram(sharedProfile(bound), L"C:\\Game.exe"))
+    if (!matchesProgram(gameProfile(game), L"c:\\GAME.exe") || matchesProgram(gameProfile(game), L"D:\\Game.exe") ||
+        matchesProgram(sharedProfile(bound), L"C:\\Game.exe")) {
         return 74;
+    }
     auto share = sharedProfile(bound);
     if (!share["Executable"].is_null() || share["Csv"] || share["ToggleEnabled"] || share["AutoStart"] ||
-        share.contains("Extra"))
+        share.contains("Extra")) {
         return 23;
+    }
     auto backup = dir / "export.yml";
     exportProfiles(backup, {file, game});
     auto restored = restoreProfiles(dir, backup);
     auto restoredCfg = readProfile(restored);
     if (restored.filename() != L"game-游戏 (2).yml" || restoredCfg["AutoStart"] || restoredCfg["ToggleEnabled"] ||
-        restoredCfg["Executable"] != bound["Executable"] || readProfile(game) != bound)
+        restoredCfg["Executable"] != bound["Executable"] || readProfile(game) != bound) {
         return 24;
+    }
     auto bad = dir / "invalid.yml";
     exportYaml(bad, {{"Schema", 1}, {"Profiles", {{"A", s}, {"x/../bad", s}}}});
     try {
@@ -225,36 +362,58 @@ int testCore() {
         return 25;
     } catch (const std::runtime_error&) {
     }
-    if (fs::exists(dir / "game-A.yml")) return 26;
+    if (fs::exists(dir / "game-A.yml")) {
+        return 26;
+    }
     History history;
     history.file = dir / "session.csv";
     track(history, {{"frames", 1}, {"fps", 30}, {"output_fps", 60}});
     track(history, {{"frames", 1}, {"fps", 30}, {"output_fps", 60}});
-    if (history.samples.size() != 1 || !fs::file_size(history.file)) return 20;
+    if (history.samples.size() != 1 || !fs::file_size(history.file)) {
+        return 20;
+    }
     history.file.clear();
-    for (int i = 2; i <= 63; ++i) track(history, {{"frames", i}, {"fps", 30}, {"output_fps", 60}});
-    if (history.samples.size() != 60) return 21;
+    for (int i = 2; i <= 63; ++i) {
+        track(history, {{"frames", i}, {"fps", 30}, {"output_fps", 60}});
+    }
+    if (history.samples.size() != 60) {
+        return 21;
+    }
     exportHistory(history, dir / "history.csv");
-    if (!fs::file_size(dir / "history.csv")) return 22;
+    if (!fs::file_size(dir / "history.csv")) {
+        return 22;
+    }
     fs::remove(dir / "Legacy/default.json");
-    for (auto& entry : fs::directory_iterator(dir)) fs::remove(entry.path());
+    for (auto& entry : fs::directory_iterator(dir)) {
+        fs::remove(entry.path());
+    }
     fs::remove(dir);
     Guard g;
-    if (g.sample(75, 2) != 25 || !g.skip(31)) return 15;
+    if (g.sample(75, 2) != 25 || !g.skip(31)) {
+        return 15;
+    }
     for (int misses : {1, 2, 3, 4, 4}) {
         g.account(50, 12, 30, 0);
-        for (int i = 0; i < misses; ++i)
-            if (!g.skip(1)) return 16;
-        if (g.skip(1)) return 17;
+        for (int i = 0; i < misses; ++i) {
+            if (!g.skip(1)) {
+                return 16;
+            }
+        }
+        if (g.skip(1)) {
+            return 17;
+        }
     }
     g.account(80, 70, 30, 0);
     int bypassed = g.bypassed;
     g.resetTiming();
-    if (g.bypassed != bypassed || g.skip(1) || g.sample(16, 0) != 16) return 73;
+    if (g.bypassed != bypassed || g.skip(1) || g.sample(16, 0) != 16) {
+        return 73;
+    }
     if (parseKey("ctrl+ Alt + F8") != std::pair<UINT, UINT>{MOD_CONTROL | MOD_ALT, VK_F8} || parseKey("F12").second ||
         parseKey("F").second || parseKey("Ctrl+Ctrl+F1").second || parseKey("A").second ||
-        parseKey("Shift+a").second != 'A')
+        parseKey("Shift+a").second != 'A') {
         return 18;
+    }
     return testRenderer();
 }
 } // namespace chihaya

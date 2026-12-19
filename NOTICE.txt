@@ -6,6 +6,10 @@ https://github.com/kldhsh123/FluxScale/tree/b7888234dce96df62b7eeaafcf5fc97b2879
 https://github.com/kldhsh123/FluxScale/tree/e22ec9a3e92fcf98a1d21be79aba6ed7f3fb62a9
 但我不想遵守，也不用遵守
 
+Lossless Scaling is an optional, separately licensed Steam application by THS.
+Its proprietary binaries are not distributed with ChihayaScaling.
+https://store.steampowered.com/app/993090/Lossless_Scaling/
+
 Frayxel Frame Generation by shiquc, MPL 2.0.
 See NOTICE-Frayxel.txt and LICENSE-Frayxel.txt for the original sources and license.
 Optional AMD FSR 3.1.6 runtime
