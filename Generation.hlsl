@@ -126,8 +126,21 @@ void inputPlanes(uint3 id : SV_DispatchThreadID) {
     if (id.x>=uint(width) || id.y>=uint(height)) return;
     [branch] if (op==22) {correctMotion(id.xy);return;}
     float3 color;
-    [branch] if (param==0) color=downsample(first,id.xy);
-    else color=downsample(second,id.xy);
+    [branch] if (op==23) {
+        float2 uv=min(float2(id.xy)+0.5,float2(sx,sy)-0.5)/float2(sx,sy);
+        if (param==0) {
+            color=first.SampleLevel(bilinear,uv,0).bgr;
+        } else {
+            color=second.SampleLevel(bilinear,uv,0).bgr;
+        }
+        if (bias!=0) {
+            color=analysisView(color);
+        }
+    } else if (param==0) {
+        color=downsample(first,id.xy);
+    } else {
+        color=downsample(second,id.xy);
+    }
     int i=dst+id.y*width+id.x, n=width*height;
     mem[i]=color.x;
     mem[i+n]=color.y;
@@ -526,7 +539,11 @@ float inside(float2 uv) {
 }
 float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
     float2 internal=float2(sx,sy);
-    float2 p=uv*internal*0.25-0.5;
+    float mapScale=0.25;
+    if (op&256) {
+        mapScale=0.5;
+    }
+    float2 p=uv*internal*mapScale-0.5;
     float2 edge=min(4,(float2(iw,ih)-1)*0.5);
     float2 q=clamp(p,edge,float2(iw,ih)-1-edge);
     float k=linearPhase*(t-0.5);
@@ -535,16 +552,29 @@ float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
         float2 origin=p;
         [unroll] for(int j=0;j<2;j++) {
             float2 d=float2(mapAt(input0,q,2)-mapAt(input0,q,0),mapAt(input0,q,3)-mapAt(input0,q,1));
-            p=origin-0.25*k*d;
+            p=origin-mapScale*k*d;
             q=clamp(p,edge,float2(iw,ih)-1-edge);
         }
     }
     float2 a=uv+(1+2*k)*float2(mapAt(input0,q,0),mapAt(input0,q,1))/internal;
     float2 b=uv+(1-2*k)*float2(mapAt(input0,q,2),mapAt(input0,q,3))/internal;
-    float4 z=float4(mapAt(input1,q,0),mapAt(input1,q,1),mapAt(input1,q,2),-1e20);
-    if (channels==4) z.w=mapAt(input1,q,3);
-    float4 w=exp(z-max(max(z.x,z.y),max(z.z,z.w)));
-    w/=dot(w,float4(1,1,1,1));
+    float4 w;
+    float visibility=mapAt(input1,q,0);
+    [branch] if (channels==1) {
+        // exp(-10000) 在 FP32 下为零，两个剩余概率共用一次指数计算。
+        float e=exp(-abs(visibility));
+        w=float4(1,e,0,0)/(1+e);
+        if (visibility<0) {
+            w.xy=w.yx;
+        }
+    } else {
+        float4 z=float4(visibility,mapAt(input1,q,1),mapAt(input1,q,2),-1e20);
+        if (channels==4) {
+            z.w=mapAt(input1,q,3);
+        }
+        w=exp(z-max(max(z.x,z.y),max(z.z,z.w)));
+        w/=dot(w,float4(1,1,1,1));
+    }
     float3 ca=sampleFrame(first,a), cb=sampleFrame(second,b);
     float wa=(w.x+0.5*w.z)*(1-2*k), wb=(w.y+0.5*w.z)*(1+2*k);
     float ka=inside(a), kb=inside(b), gain=1-2*abs(k);

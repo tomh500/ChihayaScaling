@@ -21,7 +21,7 @@ struct Render12 {
     bool cut(Network&, double);
     void reset();
     void finish();
-    void generate(Network&, int, int, double&, double&);
+    void generate(Network&, int, int, double&, double&, double* extra = nullptr, bool sample = true);
     unsigned frayxel(double pts,bool reset,double& pair,double& mid);
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;

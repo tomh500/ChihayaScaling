@@ -19,7 +19,7 @@ static constexpr int columnWidth = 404;
 // 1: paired icons. 0: large badge above the license button.
 static constexpr int aboutLayout = 0;
 
-static ui::WidgetOptions choices(std::initializer_list<const char*> keys) {
+static ui::WidgetOptions choices(std::initializer_list<const char *> keys) {
     ui::WidgetOptions options;
     for (auto key : keys) {
         options.items.push_back(tr(key));
@@ -56,7 +56,7 @@ static std::vector<std::string> utf8Glyphs(std::string_view text) {
 }
 
 // A compact reading above the matching full-width run leaves the base text intact.
-static void readings(ui::Canvas& canvas, const std::string& face, const std::string& text, int x, int y, int width,
+static void readings(ui::Canvas &canvas, const std::string &face, const std::string &text, int x, int y, int width,
                      float font, ui::Color color) {
     auto line = wide(text);
     float position = 0;
@@ -99,7 +99,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         dir = profilesDir();
     }
     const auto preferences = dir.parent_path() / L"settings.yml";
-    constexpr const char* locales[] = {"system", "en-US", "zh-CN", "zh-TW", "ja-JP"};
+    constexpr const char *locales[] = {"system", "en-US", "zh-CN", "zh-TW", "ja-JP"};
     int locale = 0;
     Json appSettings = Json::object();
     if (!dir.empty() && !smoke) {
@@ -115,7 +115,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     }
                 }
             }
-        } catch (const std::exception&) {
+        } catch (const std::exception &) {
             // Keep the system language if the settings file cannot be decoded.
         }
     }
@@ -188,7 +188,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             win.backend(ui::GraphicsBackend::Direct2D);
         }
         form.backend(win.backend());
-    } catch (const ui::UIError&) { /* Outline only on GDI. */
+    } catch (const ui::UIError &) { /* Outline only on GDI. */
     }
     setIcon(win);
     titleTheme(win, dark);
@@ -199,7 +199,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         std::string path;
         try {
             path = ui::open_file(win);
-        } catch (const ui::UIError&) {
+        } catch (const ui::UIError &) {
             info = tr("badProfile");
         }
         picking = false;
@@ -221,15 +221,15 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         };
         return ui::Color{channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue)};
     };
-    auto style = [&](ui::Button& b, bool primary = false) {
+    auto style = [&](ui::Button &b, bool primary = false) {
         b.on_paint(
-            [&, primary, fade = Transition{}, press = Transition{}](ui::Canvas& c, const ui::ButtonPaint& s) mutable {
-            float over = float(s.enabled && s.hovered), down = float(s.enabled && s.pressed);
+            [&, primary, fade = Transition{}, press = Transition{}](ui::Canvas &c, const ui::ButtonPaint &s) mutable {
+                float over = float(s.enabled && s.hovered), down = float(s.enabled && s.pressed);
                 float hover = fade.sample(over), depth = press.sample(down, 90);
                 if (hover != over || down != depth) {
                     animate(b);
                 }
-            bool filled = primary && s.enabled;
+                bool filled = primary && s.enabled;
                 ui::Color fill;
                 if (filled) {
                     fill = mix(accent, ui::colors::white, hover * .12f);
@@ -278,9 +278,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button pause(form, tr("pause")), start(form, tr("start"));
     ui::ComboBox theme(form, choices({"system", "light", "dark"}));
     theme.value(themeIndex);
-    auto closeSetting=appSettings.value("CloseAction",Json(0));
-    int closeMode=closeSetting==1 ? 1 : closeSetting==2 ? 2 : 0;
-    ui::ComboBox closeAction(form,choices({"askClose","toTray","exitApp"}));
+    auto closeSetting = appSettings.value("CloseAction", Json(0));
+    int closeMode = 0;
+    if (closeSetting == 1 || closeSetting == 2) {
+        closeMode = closeSetting;
+    }
+    ui::ComboBox closeAction(form, choices({"askClose", "toTray", "exitApp"}));
     closeAction.value(closeMode).hide();
     ui::ComboBox language(form, choices({"system", "English", "简体中文", "中文（繁體）", "日本語"}));
     language.value(locale);
@@ -300,16 +303,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     // 预设收进一个下拉框，避免四个大按钮把主页面首屏切碎。
     ui::ComboBox presetChoice(form, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
     ui::CheckBox fg(form, tr("generation")), sr(form, tr("scaling")), fast(form, tr("fast"));
-    ui::ComboBox fxVersion(form,choices({"fxStandard","fxPerformance","AI"}));
-    ui::ComboBox fxMode(form,choices({"fixed2","fixed3","fixed4"}));
-    ui::CheckBox fxWide(form,tr("fxWide")), fxPixel(form,tr("fxPixel"));
+    ui::ComboBox fxVersion(form, choices({"fxStandard", "fxPerformance", "AI"}));
+    ui::ComboBox fxMode(form, choices({"fixed2", "fixed3", "fixed4"}));
+    ui::CheckBox fxWide(form, tr("fxWide")), fxPixel(form, tr("fxPixel"));
 
     bool hasLsfg = false, checkingLsfg = false;
+    // UI 中追加到可选的 AMD 之后；存档编号 2 已由早期 Frayxel 占用。
+    int fluxIndex = 2;
+#ifdef CHI_FSR3
+    ++fluxIndex;
+#endif
     auto frameChoices = [&] {
         auto items = choices({"FlyHigh", "Frayxel"});
 #ifdef CHI_FSR3
         items.items.push_back("AMD FSR");
 #endif
+        items.items.push_back(tr("fluxEngine"));
         if (hasLsfg) {
             items.items.push_back("LSFG");
         }
@@ -318,7 +327,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto filterChoices = [&] {
         auto list = choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"});
         if (hasLsfg) {
-            for (auto& item : lsFilters) {
+            for (auto &item : lsFilters) {
                 list.items.emplace_back(item.name);
             }
         }
@@ -329,7 +338,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     // 选项位置随其他插件改变，不持久化到 FrameModel 或 Filter。
 #ifdef CHI_FSR3
-    const int fsrModelIndex = int(frameChoices().items.size()) - 1;
+    const int fsrModelIndex = fluxIndex - 1;
     int fsrFilterIndex = int(filterChoices().items.size()) - 1;
 #else
     constexpr int fsrModelIndex = -2, fsrFilterIndex = -2;
@@ -338,11 +347,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox frameEngine(form, frameChoices());
     bool hasLsfg4 = false;
     ui::CheckBox lsEnabled(form, tr("lsSetting"));
-    const char* lsStatus = "lsDisabled";
+    const char *lsStatus = "lsDisabled";
     std::future<std::tuple<int, fs::path, bool>> lsCheck;
     std::stop_source cancelCheck;
     bool silentCheck = false;
     ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
+    ui::ComboBox fluxModel(form, choices({"FSFG Base R3"}));
+    fluxModel.hide();
     ui::ComboBox lsModel(form, choices({"LSFG 3.1", "LSFG 2"}));
     lsModel.hide();
     // 系列只影响界面。旧档仍用 FrameEngine=0 和模型编号区分 LSFG 与 FlyHigh。
@@ -390,12 +401,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     lsMode.hide();
     lsFixed.hide();
     ui::ComboBox motion(form, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800",
-                                       "motionNative"}));
+                                       "motionNative", "height288", "height240", "height192"}));
 
     ui::ComboBox quality(form, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
     ui::ComboBox filter(form, filterChoices());
-    auto amdFg = [&] { return fg.checked() && frameEngine.value() == fsrModelIndex; };
-    auto amdActive = [&] { return amdFg() || (sr.checked() && filter.value() == fsrFilterIndex); };
+    auto amdFg = [&] {
+        return fg.checked() && frameEngine.value() == fsrModelIndex;
+    };
+    auto amdActive = [&] {
+        return amdFg() || (sr.checked() && filter.value() == fsrFilterIndex);
+    };
     auto useLsScale = [&] {
         return hasLsfg && sr.checked() && lsFilter(filter.value());
     };
@@ -405,7 +420,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Slider strength(form);
 
     ui::ComboBox api(form, choices({"wgc", "desktop"})), full(form, choices({"preview", "fullscreen"}));
-    ui::ComboBox gdi(form,choices({"GDI"}));
+    ui::ComboBox gdi(form, choices({"GDI"}));
     gdi.value(0).enabled(false).hide();
     ui::ComboBox ratio(form, choices({"fit", "one", "half", "two", "integer"})),
         sync(form, choices({"vsync", "nosync", "vrr"}));
@@ -417,12 +432,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button cropStart(form, tr("cropStart")), cropClear(form, tr("cropClear"));
     ui::CheckBox staticHud(form, tr("staticHud")), pin(form, tr("hudPin"));
     ui::ComboBox blend(form, choices({"fhBlend", "softBlend", "decisiveBlend"}));
-    ui::Button* regionTools[] = {&reference, &undo, &redo, &clear, &revert};
+    ui::Button *regionTools[] = {&reference, &undo, &redo, &clear, &revert};
     reference.on_click([&] {
         auto path = pickFile();
         if (!path.empty()) {
             auto ext = fs::path(wide(path)).extension().wstring();
-            for (auto& c : ext) {
+            for (auto &c : ext) {
                 c = wchar_t(towlower(c));
             }
             if (ext == L".png" || ext == L".jpg" || ext == L".jpeg" || ext == L".bmp") {
@@ -460,30 +475,30 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     const std::string prefixes[] = {"Toggle", "Pause", "Osd"};
     auto displays = screens();
     auto names = choices({"gameDisplay"});
-    for (auto& display : displays) {
+    for (auto &display : displays) {
         names.items.push_back(display["title"]);
     }
     ui::ComboBox screen(form, names);
     auto devices = adapters();
     auto deviceNames = choices({"auto", "high", "low"});
-    for (auto& adapter : devices) {
+    for (auto &adapter : devices) {
         deviceNames.items.push_back(adapter["name"]);
     }
     ui::ComboBox gpu(form, deviceNames), captureGpu(form, choices({"auto", "sourceCard", "renderCard"}));
     ui::ComboBox transfer(form, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(form, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(form, choices({"auto", "0", "1", "2", "3"}));
-    ui::ComboBox anchor(form,choices({"auto","anchorHold","anchorContours","off"}));
-    ui::CheckBox tune(form,tr("Autotune")), crosswind(form,tr("Crosswind")), vernier(form,tr("Vernier"));
-    ui::CheckBox nativeHdr(form,tr("NativeHdr")), ladder(form,tr("Ladder")), warmup(form,tr("Warmup"));
-    ui::CheckBox slicePair(form,tr("SlicePair")), evenSource(form,tr("EvenSource")), halfFast(form,tr("HalfFast"));
-    ui::CheckBox autoSpread(form,tr("AutoSpread")), arrival(form,tr("Arrival"));
-    const std::pair<ui::CheckBox*,const char*> advanced[] = {
-        {&tune,"Autotune"},{&crosswind,"Crosswind"},{&vernier,"Vernier"},{&nativeHdr,"NativeHdr"},
-        {&ladder,"Ladder"},{&warmup,"Warmup"},{&slicePair,"SlicePair"},{&evenSource,"EvenSource"},
-        {&halfFast,"HalfFast"},{&autoSpread,"AutoSpread"},{&arrival,"Arrival"}};
+    ui::ComboBox anchor(form, choices({"auto", "anchorHold", "anchorContours", "off"}));
+    ui::CheckBox tune(form, tr("Autotune")), crosswind(form, tr("Crosswind")), vernier(form, tr("Vernier"));
+    ui::CheckBox nativeHdr(form, tr("NativeHdr")), ladder(form, tr("Ladder")), warmup(form, tr("Warmup"));
+    ui::CheckBox slicePair(form, tr("SlicePair")), evenSource(form, tr("EvenSource")), halfFast(form, tr("HalfFast"));
+    ui::CheckBox autoSpread(form, tr("AutoSpread")), arrival(form, tr("Arrival"));
+    const std::pair<ui::CheckBox *, const char *> advanced[] = {
+        {&tune, "Autotune"},     {&crosswind, "Crosswind"},   {&vernier, "Vernier"},     {&nativeHdr, "NativeHdr"},
+        {&ladder, "Ladder"},     {&warmup, "Warmup"},         {&slicePair, "SlicePair"}, {&evenSource, "EvenSource"},
+        {&halfFast, "HalfFast"}, {&autoSpread, "AutoSpread"}, {&arrival, "Arrival"}};
     auto engineChoices = choices({"DriectX11", "DriectX11 Enhanced", "DriectX12"});
-    std::vector<const char*> engines = {"dx11", "dx11-enhanced", "dx12"};
+    std::vector<const char *> engines = {"dx11", "dx11-enhanced", "dx12"};
 #ifdef CHI_VULKAN
     if (auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
         FreeLibrary(loader);
@@ -492,15 +507,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
 #endif
     ui::ComboBox renderer(form, engineChoices);
-    auto fxChoices=choices({"DirectX 12","DirectX 11"});
+    auto fxChoices = choices({"DirectX 12", "DirectX 11"});
     if (engines.size() == 4) {
         fxChoices.items.push_back("Vulkan");
     }
-    ui::ComboBox fxBackend(form,fxChoices);
-    for (ui::Widget* box : std::initializer_list<ui::Widget*>{&fxVersion, &fxBackend, &fxMode, &fxWide, &fxPixel}) {
+    ui::ComboBox fxBackend(form, fxChoices);
+    for (ui::Widget *box : std::initializer_list<ui::Widget *>{&fxVersion, &fxBackend, &fxMode, &fxWide, &fxPixel}) {
         box->hide();
     }
-    auto usingFx = [&] { return fg.checked() && frameEngine.value() == 1; };
+    auto usingFx = [&] {
+        return fg.checked() && frameEngine.value() == 1;
+    };
     auto usingVulkan = [&] {
         if (useLsfg() || useLsScale()) {
             return false;
@@ -521,6 +538,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     int initialRenderer = 1;
     ui::CheckBox fallback(form, tr("gpuFallback"));
+    ui::CheckBox priority(form, tr("gpuPriority"));
+    std::optional<int> originalPriority;
+    int previousPriority = -1;
+    std::future<DWORD> changingPriority;
+    std::string priorityNotice;
     ui::TextBox pointerScale(form), fontSize(form);
     ui::CheckBox smart(form, tr("smart")), scene(form, tr("sceneGuard")), autoStart(form, tr("autoStart"));
     ui::ComboBox series(form, choices({"rowFps", "timeChart", "loadChart"}));
@@ -593,25 +615,43 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         picking = false;
     };
-    auto showLicenses = [&](bool flux=false) {
-        if (picking) return;
+    auto showLicenses = [&](bool flux = false) {
+        if (picking) {
+            return;
+        }
         dismiss.reset();
         fullLicense.reset();
         licenses.reset();
-        shade.emplace(ui::WindowOptions{"",size,false});
-        int chartW=flux ? std::clamp((size.height-250)*22/10,0,880) : 0;
-        int chartH=chartW*10/22;
-        ui::Size bounds=flux ? ui::Size{928,236+chartH} : ui::Size{604,514};
-        licenses.emplace(ui::WindowOptions{flux ? "FluxScale" : tr("license"),bounds,false,win.backend()});
-        shade->on_paint([&](ui::Canvas& c) { c.fill_rect({{0,0},size},ui::colors::black); });
+        shade.emplace(ui::WindowOptions{"", size, false});
+        int chartW = 0;
+        if (flux) {
+            chartW = std::clamp((size.height - 250) * 22 / 10, 0, 880);
+        }
+        int chartH = chartW * 10 / 22;
+        ui::Size bounds{604, 514};
+        std::string title;
+        const char *dismissKey = "closeLicenses";
+        if (flux) {
+            bounds = {928, 236 + chartH};
+            title = "FluxScale";
+            dismissKey = "ack";
+        } else {
+            title = tr("license");
+        }
+        licenses.emplace(ui::WindowOptions{title, bounds, false, win.backend()});
+        shade->on_paint([&](ui::Canvas &c) {
+            c.fill_rect({{0, 0}, size}, ui::colors::black);
+        });
         shade->opacity(.32).enabled(false);
-        centerDialog(win,*shade,*licenses);
-        dismiss.emplace(*licenses,tr(flux ? "ack" : "closeLicenses"));
-        dismiss->position(bounds.width-224,bounds.height-54).size(200,36).on_click(closeLicenses);
+        centerDialog(win, *shade, *licenses);
+        dismiss.emplace(*licenses, tr(dismissKey));
+        dismiss->position(bounds.width - 224, bounds.height - 54).size(200, 36).on_click(closeLicenses);
         if (!flux) {
-            fullLicense.emplace(*licenses,tr("fullLicense"));
-            fullLicense->position(24,460).size(260,36).on_click([&] {
-                if (!openLicense(*licenses)) fullLicense->text(tr("licenseError"));
+            fullLicense.emplace(*licenses, tr("fullLicense"));
+            fullLicense->position(24, 460).size(260, 36).on_click([&] {
+                if (!openLicense(*licenses)) {
+                    fullLicense->text(tr("licenseError"));
+                }
             });
             style(*fullLicense);
         }
@@ -623,61 +663,73 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
         if (flux) {
             licenses->on_mouse_down([&](ui::Point p) {
-                if (p.x>=24 && p.x<=310 && p.y>=48 && p.y<=72) openFluxLink(*licenses);
-            });
-            bool chart=chartH && showComparison(*licenses,(bounds.width-chartW)/2,154,chartW,chartH);
-            licenses->on_paint([&,bounds,chart](ui::Canvas& c) {
-                c.fill_rect({{0,0},bounds},surface);
-                c.font({face,19,true}).draw_text({{24,12},{880,34}},
-                    "FluxScale    ·    kldhsh123    ·    GPL3（"+tr("fluxTerms")+"）",ink);
-                c.font({face,14}).draw_text({{24,48},{880,24}},fluxLink,accent);
-                for (int i=0;i<2;++i) {
-                    int y=76+i*22;
-                    c.draw_text({{24,y},{880,22}},fluxNotice[i],muted);
-                    c.draw_line({24,y+11},{i ? 743 : 612,y+11},muted);
+                if (p.x >= 24 && p.x <= 310 && p.y >= 48 && p.y <= 72) {
+                    openFluxLink(*licenses);
                 }
-                c.font({face,15,true}).draw_text({{24,123},{880,26}},tr("fluxTerms"),ink);
-                if (!chart) c.draw_text({{24,154},{880,30}},tr("reportError"),muted);
-                c.draw_line({0,bounds.height-72},{bounds.width,bounds.height-72},border);
             });
-        } else licenses->on_paint([&](ui::Canvas& c) {
-            c.fill_rect({{0,0},{604,514}},surface);
-            c.font({face,20,true}).draw_text({{24,16},{556,34}},PRODUCT_NAME " · Nina 1.0",ink);
-            c.font({face,14}).draw_text({{24,54},{556,124}},tr("licenseSummary"),ink);
-            c.font({face,17,true}).draw_text({{24,182},{556,30}},tr("thirdParty"),ink);
-            int y = 218;
-            auto row = [&](std::string name, const std::string& terms) {
-                c.font({face, 14}).draw_text({{24, y}, {302, 23}}, name, ink);
-                c.draw_text({{342, y}, {238, 23}}, terms, muted);
-                y += 23;
-            };
-            row("NinaUI","MIT");
-            row("nlohmann/json","MIT");
-            row("yaml-cpp","MIT");
-            row("AMD FidelityFX FSR","MIT");
-            row("NVIDIA Image Scaling","MIT");
-            row("FlyHigh Engine","Apache-2.0");
-            row(tr("weightsLicense"),"CC BY-NC 4.0");
-            row("Frayxel","MPL-2.0");
-            c.font({face,13}).draw_text({{24,406},{556,34}},tr("notices"),muted);
-            c.draw_line({0,442},{604,442},border);
-        });
+            bool chart = chartH && showComparison(*licenses, (bounds.width - chartW) / 2, 154, chartW, chartH);
+            licenses->on_paint([&, bounds, chart](ui::Canvas &c) {
+                c.fill_rect({{0, 0}, bounds}, surface);
+                c.font({face, 19, true})
+                    .draw_text({{24, 12}, {880, 34}},
+                               "FluxScale    ·    kldhsh123    ·    GPL3（" + tr("fluxTerms") + "）", ink);
+                c.font({face, 14}).draw_text({{24, 48}, {880, 24}}, fluxLink, accent);
+                for (int i = 0; i < 2; ++i) {
+                    int y = 76 + i * 22;
+                    c.draw_text({{24, y}, {880, 22}}, fluxNotice[i], muted);
+                    constexpr int lineEnds[] = {612, 743};
+                    c.draw_line({24, y + 11}, {lineEnds[i], y + 11}, muted);
+                }
+                c.font({face, 15, true}).draw_text({{24, 123}, {880, 26}}, tr("fluxTerms"), ink);
+                if (!chart) {
+                    c.draw_text({{24, 154}, {880, 30}}, tr("reportError"), muted);
+                }
+                c.draw_line({0, bounds.height - 72}, {bounds.width, bounds.height - 72}, border);
+            });
+        } else {
+            licenses->on_paint([&](ui::Canvas &c) {
+                c.fill_rect({{0, 0}, {604, 514}}, surface);
+                c.font({face, 20, true}).draw_text({{24, 16}, {556, 34}}, PRODUCT_NAME " · Nina 1.0", ink);
+                c.font({face, 14}).draw_text({{24, 54}, {556, 124}}, tr("licenseSummary"), ink);
+                c.font({face, 17, true}).draw_text({{24, 182}, {556, 30}}, tr("thirdParty"), ink);
+                int y = 218;
+                auto row = [&](std::string name, const std::string &terms) {
+                    c.font({face, 14}).draw_text({{24, y}, {302, 23}}, name, ink);
+                    c.draw_text({{342, y}, {238, 23}}, terms, muted);
+                    y += 23;
+                };
+                row("NinaUI", "MIT");
+                row("nlohmann/json", "MIT");
+                row("yaml-cpp", "MIT");
+                row("AMD FidelityFX FSR", "MIT");
+                row("NVIDIA Image Scaling", "MIT");
+                row("FlyHigh Engine", "Apache-2.0");
+                row(tr("weightsLicense"), "CC BY-NC 4.0");
+                row("Frayxel", "MPL-2.0");
+                c.font({face, 13}).draw_text({{24, 406}, {556, 34}}, tr("notices"), muted);
+                c.draw_line({0, 442}, {604, 442}, border);
+            });
+        }
         picking = true;
         win.enabled(false);
         shade->show();
         licenses->show();
     };
-    license.on_click([&]{showLicenses();});
-    std::function<void()> onBadge=[&]{showLicenses(true);};
+    license.on_click([&] {
+        showLicenses();
+    });
+    std::function<void()> onBadge = [&] {
+        showLicenses(true);
+    };
     fs::path confirmDelete;
     auto resetDelete = [&] {
         confirmDelete.clear();
         remove.text(tr("removeProfile"));
     };
-    constexpr const char* headings[] = {"allSettings", "inputPage", "gpuPage",  "monitor",
+    constexpr const char *headings[] = {"allSettings", "inputPage", "gpuPage",  "monitor",
                                         "cropHud",     "manage",    "settings", "displayPage"};
     constexpr int order[] = {0, 7, 1, 3, 2, 4, 5, 6};
-    constexpr const char* icons[] = {"\uE7FC", "\uE7F4", "\uE765", "\uE9D9", "\uE950", "\uE7A7", "\uE8B7", "\uE713"};
+    constexpr const char *icons[] = {"\uE7FC", "\uE7F4", "\uE765", "\uE9D9", "\uE950", "\uE7A7", "\uE8B7", "\uE713"};
     std::vector<ui::Button> nav;
     ui::Label endOfPage(form, "");
     endOfPage.hide();
@@ -690,8 +742,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     std::vector<Caption> captions;
     std::vector<ui::Rect> panels;
-    std::vector<ui::Widget*> visible;
-    std::vector<ui::Widget*> inputs;
+    std::vector<ui::Widget *> visible;
+    std::vector<ui::Widget *> inputs;
     bool expanded = false;
     int lsLayout = 0, engineLayout = -1;
     int iconY = -1;
@@ -737,7 +789,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (live) {
             width = 456;
         }
-        auto resizeTarget = [&](ui::ComboBox& box, bool visible) {
+        auto resizeTarget = [&](ui::ComboBox &box, bool visible) {
             if (box.size().width != width || box.position().y != 72) {
                 box.position(24, 72).size(width, 36);
                 styleInput(box, dark);
@@ -775,7 +827,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         inputs.clear();
         captions.clear();
         panels.clear();
-        auto place = [&](ui::Widget& item, int x, int y, int w, int h = 32) {
+        auto place = [&](ui::Widget &item, int x, int y, int w, int h = 32) {
             item.position(x, y).size(w, h).show();
             if (styleInput(item, dark)) {
                 inputs.push_back(&item);
@@ -787,18 +839,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         };
         constexpr int left = 24, right = 444, column = columnWidth, both = 824;
         int bottom = 0;
-        auto panel = [&](int x, int y, int h, const char* title, int w = columnWidth) {
+        auto panel = [&](int x, int y, int h, const char *title, int w = columnWidth) {
             panels.push_back({{x, y}, {w, h}});
             bottom = std::max(bottom, y + h);
             if (title) {
                 label(x + 16, y + 14, w - 80, tr(title), 18);
             }
         };
-        auto field = [&](int x, int y, const char* key, ui::Widget& item, int width = 216) {
+        auto field = [&](int x, int y, const char *key, ui::Widget &item, int width = 216) {
             label(x + 16, y + 5, column - 42 - width, tr(key));
             place(item, x + column - 16 - width, y, width);
         };
-        auto toggleRow = [&](int x, int y, ui::CheckBox& box) {
+        auto toggleRow = [&](int x, int y, ui::CheckBox &box) {
             label(x + 16, y + 5, column - 90, box.text());
             place(box, x + 340, y, 48);
         };
@@ -810,202 +862,227 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         toolbar();
         if (section == 0) {
-            label(578,25,108,tr("quick"));
+            label(578, 25, 108, tr("quick"));
             int lower = 368;
             if (expanded) {
                 lower = 452;
             }
-            panel(left,124,lower-140,"generation");
-            panel(right,124,lower-140,"scaling");
-            place(fg,364,134,48);
+            panel(left, 124, lower - 140, "generation");
+            panel(right, 124, lower - 140, "scaling");
+            place(fg, 364, 134, 48);
             constexpr int fieldLeft = left + column - 16 - 216;
-            place(frameEngine,fieldLeft,134,352-fieldLeft);
-            place(sr,784,134,48);
+            place(frameEngine, fieldLeft, 134, 352 - fieldLeft);
+            place(sr, 784, 134, 48);
             if (engineLayout == fsrModelIndex) {
                 // 固定参数直接展示，保留其他系列的隐藏选择，切回后仍可继续调整。
-                label(40,181,146,tr("modelLabel"));
-                label(fieldLeft,181,216,"FSR 3.1.6");
-                label(40,223,146,tr("modeLabel"));
-                label(fieldLeft,223,216,tr("fixed2"));
+                label(40, 181, 146, tr("modelLabel"));
+                label(fieldLeft, 181, 216, "FSR 3.1.6");
+                label(40, 223, 146, tr("modeLabel"));
+                label(fieldLeft, 223, 216, tr("fixed2"));
             } else if (engineLayout < 0) {
-                label(40,181,372,tr("engine.lsfgMissing"),13);
+                label(40, 181, 372, tr("engine.lsfgMissing"), 13);
             } else if (engineLayout == 1) {
-                field(left,176,"modelLabel",fxVersion);
+                field(left, 176, "modelLabel", fxVersion);
                 if (fxVersion.value() == 2) {
                     label(40, 225, 370, tr("fxAiHint"), 14);
                 } else {
-                    field(left,218,"fxBackend",fxBackend);
-                    field(left,260,"modeLabel",fxMode);
+                    field(left, 218, "fxBackend", fxBackend);
+                    field(left, 260, "modeLabel", fxMode);
                     if (expanded) {
-                        toggleRow(left,302,fxWide);
-                        toggleRow(left,344,fxPixel);
+                        toggleRow(left, 302, fxWide);
+                        toggleRow(left, 344, fxPixel);
                     }
                 }
-                label(40,lower-59,372,tr("fxHint"),13);
+                label(40, lower - 59, 372, tr("fxHint"), 13);
             } else {
                 if (engineLayout == lsEngineIndex) {
-                    field(left,176,"modelLabel",lsModel);
+                    field(left, 176, "modelLabel", lsModel);
                     if (lsLayout == lsfg2Index) {
-                        field(left,218,"modeLabel",lsFixed);
+                        field(left, 218, "modeLabel", lsFixed);
                     } else {
-                        field(left,218,"modeLabel",lsMode);
+                        field(left, 218, "modeLabel", lsMode);
                     }
                 } else {
-                    field(left,176,"modelLabel",model);
-                    field(left,218,"modeLabel",mode);
-                    field(left,260,"motionLabel",motion);
+                    if (engineLayout == fluxIndex) {
+                        field(left, 176, "modelLabel", fluxModel);
+                    } else {
+                        field(left, 176, "modelLabel", model);
+                    }
+                    field(left, 218, "modeLabel", mode);
+                    field(left, 260, "motionLabel", motion);
                 }
                 if (expanded) {
-                    field(left,302,"target",targetFps);
-                    toggleRow(left,344,follow);
+                    field(left, 302, "target", targetFps);
+                    toggleRow(left, 344, follow);
                 }
-                toggleRow(left,lower-66,fast);
+                toggleRow(left, lower - 66, fast);
             }
-            field(right,176,"qualityLabel",quality,244);
-            field(right,218,"filterLabel",filter,244);
-            place(strength,628,260,204);
-            panel(left,lower,234,"captureLabel");
-            panel(right,lower,234,"renderLabel");
+            field(right, 176, "qualityLabel", quality, 244);
+            field(right, 218, "filterLabel", filter, 244);
+            place(strength, 628, 260, 204);
+            panel(left, lower, 234, "captureLabel");
+            panel(right, lower, 234, "renderLabel");
             if (usingVulkan()) {
-                field(left,lower+52,"api",gdi);
+                field(left, lower + 52, "api", gdi);
             } else {
-                field(left,lower+52,"api",api);
+                field(left, lower + 52, "api", api);
             }
-            field(left,lower+94,"depth",depth);
-            toggleRow(left,lower+136,cursor);
+            field(left, lower + 94, "depth", depth);
+            toggleRow(left, lower + 136, cursor);
             if (usingFx()) {
-                label(460,lower+57,150,tr("renderer"));
-                const char* backend = "DirectX 12";
+                label(460, lower + 57, 150, tr("renderer"));
+                const char *backend = "DirectX 12";
                 if (usingVulkan()) {
                     backend = "Vulkan";
                 }
-                label(616,lower+57,212,backend);
+                label(616, lower + 57, 212, backend);
             } else {
-                field(right,lower+52,"renderer",renderer);
+                field(right, lower + 52, "renderer", renderer);
             }
-            field(right,lower+94,"sync",sync);
-            field(right,lower+136,"ratio",ratio);
+            field(right, lower + 94, "sync", sync);
+            field(right, lower + 136, "ratio", ratio);
         } else if (section == 7) {
-            panel(left,124,192,"outputSettings",both);
-            field(left,176,"outputMode",full);
-            field(left,218,"latency",latency);
-            field(left,260,"present",pacing);
-            field(right,176,"screen",screen);
-            toggleRow(right,218,hdr);
-            toggleRow(right,260,fps);
-            panel(left,332,190,"pacer",both);
-            toggleRow(left,384,slicePair);
-            toggleRow(left,426,evenSource);
-            toggleRow(left,468,halfFast);
-            toggleRow(right,384,autoSpread);
-            toggleRow(right,426,arrival);
+            panel(left, 124, 192, "outputSettings", both);
+            field(left, 176, "outputMode", full);
+            field(left, 218, "latency", latency);
+            field(left, 260, "present", pacing);
+            field(right, 176, "screen", screen);
+            toggleRow(right, 218, hdr);
+            toggleRow(right, 260, fps);
+            panel(left, 332, 190, "pacer", both);
+            toggleRow(left, 384, slicePair);
+            toggleRow(left, 426, evenSource);
+            toggleRow(left, 468, halfFast);
+            toggleRow(right, 384, autoSpread);
+            toggleRow(right, 426, arrival);
         } else if (section == 1) {
-            panel(left,124,192,"keys");
-            panel(right,124,192,"pointer");
-            for (int i=0; i<3; ++i) {
-                int y = 176+42*i;
-                label(40,y+5,166,keys[i].text());
-                place(keys[i],210,y,48);
-                place(shortcuts[i],270,y,142);
+            panel(left, 124, 192, "keys");
+            panel(right, 124, 192, "pointer");
+            for (int i = 0; i < 3; ++i) {
+                int y = 176 + 42 * i;
+                label(40, y + 5, 166, keys[i].text());
+                place(keys[i], 210, y, 48);
+                place(shortcuts[i], 270, y, 142);
             }
-            toggleRow(right,176,clip);
-            toggleRow(right,218,independent);
-            field(right,260,"cursorScale",pointerScale);
+            toggleRow(right, 176, clip);
+            toggleRow(right, 218, independent);
+            field(right, 260, "cursorScale", pointerScale);
         } else if (section == 2) {
-            panel(left,124,192,"gpuPage",both);
-            field(left,176,"renderGpu",gpu,250);
-            field(left,218,"captureCard",captureGpu,250);
-            toggleRow(left,260,fallback);
-            field(right,176,"transfer",transfer);
-            field(right,218,"transferLimit",limit);
-            toggleRow(right,260,tune);
-            panel(left,332,276,"generation",both);
-            toggleRow(left,384,smart);
-            toggleRow(left,426,scene);
-            field(right,384,"motionPasses",passes);
-            field(right,426,"anchorMode",anchor);
-            toggleRow(left,468,crosswind);
-            toggleRow(left,510,vernier);
-            toggleRow(right,468,ladder);
-            toggleRow(right,510,warmup);
-            toggleRow(left,552,nativeHdr);
-        } else if (section == 3) {
-            panel(left,124,272,"curve",both);
-            place(series,214,137,284);
-            place(freeze,612,137,100);
-            place(exportFile,724,137,108);
-            panel(left,412,264,"osdRows");
-            panel(right,412,264,"osd");
-            for (int i=0; i<4; ++i) {
-                label(40,463+i*40,116,tr("row")+std::to_string(i+1)+tr("rowEnd"));
-                place(rows[i],172,458+i*40,240);
+            panel(left, 124, 192, "gpuPage", both);
+            field(left, 176, "renderGpu", gpu, 250);
+            field(left, 218, "captureCard", captureGpu, 250);
+            toggleRow(left, 260, fallback);
+            field(right, 176, "transfer", transfer);
+            field(right, 218, "transferLimit", limit);
+            toggleRow(right, 260, tune);
+            panel(left, 332, 276, "generation", both);
+            toggleRow(left, 384, smart);
+            toggleRow(left, 426, scene);
+            field(right, 384, "motionPasses", passes);
+            field(right, 426, "anchorMode", anchor);
+            toggleRow(left, 468, crosswind);
+            toggleRow(left, 510, vernier);
+            toggleRow(right, 468, ladder);
+            toggleRow(right, 510, warmup);
+            toggleRow(left, 552, nativeHdr);
+            panel(left, 624, 96, nullptr, both);
+            toggleRow(left, 636, priority);
+            int level = gpuPriority();
+            constexpr const char *levels[]{"gpuIdle", "gpuBelow", "gpuNormal", "gpuAbove", "gpuHigh", "gpuRealtime"};
+            if (level >= 0 && level < 6) {
+                label(460, 641, 372, "GPU: " + tr(levels[level]));
             }
-            toggleRow(left,618,csv);
-            field(right,458,"osd",osd);
-            field(right,498,"corner",corner);
-            field(right,538,"color",color);
-            field(right,578,"font",fontSize);
-            place(alpha,628,618,204);
+            if (priorityNotice.empty()) {
+                label(40, 680, 792, tr("gpuPriorityHelp"), 13);
+            } else {
+                label(40, 680, 792, priorityNotice, 13);
+            }
+        } else if (section == 3) {
+            panel(left, 124, 272, "curve", both);
+            place(series, 214, 137, 284);
+            place(freeze, 612, 137, 100);
+            place(exportFile, 724, 137, 108);
+            panel(left, 412, 264, "osdRows");
+            panel(right, 412, 264, "osd");
+            for (int i = 0; i < 4; ++i) {
+                label(40, 463 + i * 40, 116, tr("row") + std::to_string(i + 1) + tr("rowEnd"));
+                place(rows[i], 172, 458 + i * 40, 240);
+            }
+            toggleRow(left, 618, csv);
+            field(right, 458, "osd", osd);
+            field(right, 498, "corner", corner);
+            field(right, 538, "color", color);
+            field(right, 578, "font", fontSize);
+            place(alpha, 628, 618, 204);
         } else if (section == 4) {
-            panel(left,124,64,"crop",both);
-            place(cropStart,576,140,132);
-            place(cropClear,720,140,112);
-            panel(left,202,382,"regionTitle",both);
-            place(reference,540,256,292);
-            place(undo,540,298,140);
-            place(redo,692,298,140);
-            place(clear,540,340,292);
-            place(revert,540,382,292);
-            label(540,433,224,staticHud.text());
-            place(staticHud,784,428,48);
-            label(540,475,224,pin.text());
-            place(pin,784,470,48);
-            label(540,517,90,tr("blend"));
-            place(blend,632,512,200);
-            label(40,536,478,tr("regionHint"),13);
+            panel(left, 124, 64, "crop", both);
+            place(cropStart, 576, 140, 132);
+            place(cropClear, 720, 140, 112);
+            panel(left, 202, 382, "regionTitle", both);
+            place(reference, 540, 256, 292);
+            place(undo, 540, 298, 140);
+            place(redo, 692, 298, 140);
+            place(clear, 540, 340, 292);
+            place(revert, 540, 382, 292);
+            label(540, 433, 224, staticHud.text());
+            place(staticHud, 784, 428, 48);
+            label(540, 475, 224, pin.text());
+            place(pin, 784, 470, 48);
+            label(540, 517, 90, tr("blend"));
+            place(blend, 632, 512, 200);
+            label(40, 536, 478, tr("regionHint"), 13);
         } else if (section == 5) {
-            panel(left,124,274,"profiles");
-            field(left,176,"nameLabel",profileName,234);
-            place(create,40,218,180);
-            place(copy,232,218,180);
-            place(rename,40,260,180);
-            place(remove,232,260,180);
-            place(reset,40,302,372);
-            place(save,40,344,372);
-            panel(right,124,274,"profileFiles");
-            place(importFile,460,176,372);
-            place(share,460,218,372);
-            place(backup,460,260,372);
-            place(restore,460,302,372);
-            place(add,460,344,372);
-            panel(left,414,166,"bindExe",both);
-            place(useTarget,40,466,256);
-            place(bindExe,308,466,256);
-            place(unbind,576,466,256);
-            toggleRow(left,516,autoStart);
+            panel(left, 124, 274, "profiles");
+            field(left, 176, "nameLabel", profileName, 234);
+            place(create, 40, 218, 180);
+            place(copy, 232, 218, 180);
+            place(rename, 40, 260, 180);
+            place(remove, 232, 260, 180);
+            place(reset, 40, 302, 372);
+            place(save, 40, 344, 372);
+            panel(right, 124, 274, "profileFiles");
+            place(importFile, 460, 176, 372);
+            place(share, 460, 218, 372);
+            place(backup, 460, 260, 372);
+            place(restore, 460, 302, 372);
+            place(add, 460, 344, 372);
+            panel(left, 414, 166, "bindExe", both);
+            place(useTarget, 40, 466, 256);
+            place(bindExe, 308, 466, 256);
+            place(unbind, 576, 466, 256);
+            toggleRow(left, 516, autoStart);
         } else {
-            int dy = badge && !aboutLayout ? 64 : 0;
-            panel(left,72,152+dy,nullptr,both);
-            int mid = iconTop()+iconSize()/2;
-            label(aboutX(),mid-32,280,PRODUCT_NAME,22);
-            label(aboutX(),mid+9,280,DISPLAY_VERSION,17);
-            place(license,654,dy ? 242 : mid-16,178);
-            panel(left,240+dy,236,"appearance");
-            panel(right,240+dy,236,"startBehavior");
-            field(left,292+dy,"language",language);
-            field(left,334+dy,"theme",theme);
-            if (chinese || activeLocale == Locale::ja) toggleRow(left,376+dy,terminology);
-            toggleRow(right,292+dy,focusStart);
-            toggleRow(right,334+dy,autoCrop);
-            field(right,376+dy,"countdown",countdown,108);
-            field(right,418+dy,"closeAction",closeAction,204);
-            panel(left,492+dy,254,"experimental",both);
-            label(40,545+dy,720,plus.text());
-            place(plus,784,540+dy,48);
-            label(40,582+dy,792,tr("algorithmHint"),13);
-            label(40,636+dy,710,tr("lsSetting"),16);
-            place(lsEnabled,784,632+dy,48);
-            label(40,672+dy,792,tr(lsStatus),13);
+            int dy = 0;
+            if (badge && !aboutLayout) {
+                dy = 64;
+            }
+            panel(left, 72, 152 + dy, nullptr, both);
+            int mid = iconTop() + iconSize() / 2;
+            label(aboutX(), mid - 32, 280, PRODUCT_NAME, 22);
+            label(aboutX(), mid + 9, 280, DISPLAY_VERSION, 17);
+            int licenseY = mid - 16;
+            if (dy) {
+                licenseY = 242;
+            }
+            place(license, 654, licenseY, 178);
+            panel(left, 240 + dy, 236, "appearance");
+            panel(right, 240 + dy, 236, "startBehavior");
+            field(left, 292 + dy, "language", language);
+            field(left, 334 + dy, "theme", theme);
+            if (chinese || activeLocale == Locale::ja) {
+                toggleRow(left, 376 + dy, terminology);
+            }
+            toggleRow(right, 292 + dy, focusStart);
+            toggleRow(right, 334 + dy, autoCrop);
+            field(right, 376 + dy, "countdown", countdown, 108);
+            field(right, 418 + dy, "closeAction", closeAction, 204);
+            panel(left, 492 + dy, 254, "experimental", both);
+            label(40, 545 + dy, 720, plus.text());
+            place(plus, 784, 540 + dy, 48);
+            label(40, 582 + dy, 792, tr("algorithmHint"), 13);
+            label(40, 636 + dy, 710, tr("lsSetting"), 16);
+            place(lsEnabled, 784, 632 + dy, 48);
+            label(40, 672 + dy, 792, tr(lsStatus), 13);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form, {ui::fixed(endOfPage, bottom + 16)}, {0, 0});
@@ -1017,18 +1094,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.active = show == 4 && !running && !useLsfg() && !useLsScale();
         resetDelete();
         form.scroll_to(0);
-        badge = showBadge(form,show == 6 && !probePid,aboutLayout,0,dark,onBadge);
+        badge = showBadge(form, show == 6 && !probePid, aboutLayout, 0, dark, onBadge);
         iconY = iconTop();
         showAppIcon(form, show == 6, appIconX(), iconY, iconSize(), dark);
         layout();
-        for (auto& b : nav) {
+        for (auto &b : nav) {
             b.redraw();
         }
     };
     nav.reserve(8);
     for (int i = 0; i < 8; ++i) {
         int id = order[i];
-        auto& b = nav.emplace_back(win, tr(headings[id]));
+        auto &b = nav.emplace_back(win, tr(headings[id]));
         int buttonY = 66 + i * 44;
         if (i == 7) {
             buttonY = size.height - 54;
@@ -1038,8 +1115,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             page(id);
         });
         b.on_paint(
-            [&, id, i, slide = Transition{}, fade = Transition{}](ui::Canvas& c, const ui::ButtonPaint& state) mutable {
-            bool active = section == id;
+            [&, id, i, slide = Transition{}, fade = Transition{}](ui::Canvas &c, const ui::ButtonPaint &state) mutable {
+                bool active = section == id;
                 float highlight = 0.f;
                 if (state.pressed) {
                     highlight = 1.f;
@@ -1084,10 +1161,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     auto update = [&] {
         bool edit = !running;
-        bool fx=usingFx();
+        bool fx = usingFx();
         bool ls = useLsfg() || useLsScale();
         bool local = edit && !ls;
-        bool fly = local && fg.checked() && frameEngine.value() == 0;
+        bool flux = frameEngine.value() == fluxIndex;
+        bool fly = local && fg.checked() && (frameEngine.value() == 0 || flux);
+        fluxModel.enabled(fly && flux);
         int selectedModel = 0;
         if (frameEngine.value() == lsEngineIndex) {
             selectedModel = modelId();
@@ -1106,7 +1185,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         lsFixed.enabled(edit && useLsfg() && selectedModel == lsfg2Index);
         lsEnabled.enabled(edit && !checkingLsfg);
         plus.enabled(!ls || edit);
-        bool fsr=amdActive();
+        bool fsr = amdActive();
         if (fsr && !fx) {
             if (renderer.value() != 2) {
                 renderer.value(2);
@@ -1127,16 +1206,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fxPixel.enabled(edit && fx);
         staticHud.enabled(fly);
         pin.enabled(fly);
-        blend.enabled(fly);
+        blend.enabled(fly && !flux);
         // Assign each dependent control once. Toggling it on and back off
         // during one notification can repaint it and discard keyboard focus.
-        for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
+        for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) {
+            item->enabled(edit);
+        }
         autoCrop.enabled(edit);
         focusStart.enabled(edit);
         countdown.enabled(edit && !focusStart.checked());
-        for (auto& key : keys) key.enabled(edit);
-        for (auto& shortcut : shortcuts) shortcut.enabled(edit);
-        bool vulkan=usingVulkan();
+        for (auto &key : keys) {
+            key.enabled(edit);
+        }
+        for (auto &shortcut : shortcuts) {
+            shortcut.enabled(edit);
+        }
+        bool vulkan = usingVulkan();
         gpu.enabled(edit && !vulkan);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
         renderer.enabled(local && !fx && !fsr);
@@ -1144,29 +1229,31 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         limit.enabled(!vulkan && canTransfer);
         fallback.enabled(edit && !vulkan);
         fontSize.enabled(edit);
-        for (auto& row : rows) row.enabled(edit);
+        for (auto &row : rows) {
+            row.enabled(edit);
+        }
         csv.enabled(edit);
         alpha.enabled(edit);
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
         bool advancedFg = fly && !vulkan;
         scene.enabled(advancedFg);
-        bool quick = cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
+        bool quick = flux || cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
         bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
-        bool usingLadder = model.value() == 1 && ladder.checked() && !vulkan;
+        bool usingLadder = !flux && model.value() == 1 && ladder.checked() && !vulkan;
         tune.enabled(local && !vulkan && !fx && !amdFg());
-        ladder.enabled(advancedFg && model.value() == 1);
-        passes.enabled(fly && !usingLadder);
+        ladder.enabled(advancedFg && !flux && model.value() == 1);
+        passes.enabled(fly && !flux && !usingLadder);
         warmup.enabled(advancedFg && !usingLadder);
         anchor.enabled(advancedFg && quick && staticHud.checked());
-        crosswind.enabled(advancedFg && quick && linear);
-        vernier.enabled(advancedFg && quick && linear);
-        nativeHdr.enabled(advancedFg && quick && api.value()==0 && hdr.checked() && cfg["Warp"]!=true);
+        crosswind.enabled(advancedFg && !flux && quick && linear);
+        vernier.enabled(advancedFg && !flux && quick && linear);
+        nativeHdr.enabled(advancedFg && quick && api.value() == 0 && hdr.checked() && cfg["Warp"] != true);
         for (auto box : {&slicePair, &evenSource, &halfFast, &autoSpread, &arrival}) {
             box->enabled(advancedFg && mode.value() == 4);
         }
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
-        bool canMap = local && !vulkan && (api.value()==0 || full.value()==1);
+        bool canMap = local && !vulkan && (api.value() == 0 || full.value() == 1);
         pointerScale.enabled(canMap && independent.checked());
         bool variable = (fly || useLsfg()) && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
@@ -1190,7 +1277,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         motion.enabled(fly && !smart.checked());
         // LSFG 直接把 Fast 交给 DLL，不受 FlyHigh 智能调节的限制。
         fast.enabled((edit && useLsfg()) || (fly && !smart.checked()));
-        for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
+        for (auto b : {&api, &full, &ratio, &sync}) {
+            b->enabled(edit);
+        }
         cursor.enabled(edit && !vulkan && api.value() == 0);
         if (vulkan) {
             depth.enabled(false);
@@ -1226,11 +1315,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
-        auto shown = [&](ui::Widget* box) { return std::find(visible.begin(), visible.end(), box) != visible.end(); };
-        if (section == 0 && (engineLayout != frameEngine.value() || lsLayout != selectedModel ||
-                             expanded != expandGeneration() || shown(&gdi) != vulkan ||
-                             shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
-                             shown(&renderer) == fx)) {
+        auto shown = [&](ui::Widget *box) {
+            return std::find(visible.begin(), visible.end(), box) != visible.end();
+        };
+        if (section == 0 &&
+            (engineLayout != frameEngine.value() || lsLayout != selectedModel || expanded != expandGeneration() ||
+             shown(&gdi) != vulkan || shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
+             shown(&renderer) == fx)) {
             layout();
         } else {
             toolbar();
@@ -1248,7 +1339,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     };
     auto snapshot = [&](bool normalize) {
-        auto number = [normalize](ui::TextBox& box, int lo, int hi, int fallback) {
+        auto number = [normalize](ui::TextBox &box, int lo, int hi, int fallback) {
             auto text = box.text();
             int v = fallback;
             auto end = text.data() + text.size();
@@ -1269,6 +1360,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #endif
         if (frameEngine.value() == lsEngineIndex) {
             next["FrameEngine"] = 0;
+        } else if (frameEngine.value() == fluxIndex) {
+            next["FrameEngine"] = 3;
+            next["FluxModel"] = fluxModel.value();
         } else if (frameEngine.value() >= 0 && frameEngine.value() != fsrModelIndex) {
             next["FrameEngine"] = frameEngine.value();
         }
@@ -1277,10 +1371,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         int device = gpu.value();
         next.update({{"Smart", smart.checked()},
-                    {"SceneGuard", scene.checked()},
-                    {"Csv", csv.checked()},
-                    {"Alpha", alpha.value()},
-                    {"AutoStart", autoStart.enabled() && autoStart.checked()}});
+                     {"SceneGuard", scene.checked()},
+                     {"Csv", csv.checked()},
+                     {"Alpha", alpha.value()},
+                     {"AutoStart", autoStart.enabled() && autoStart.checked()}});
         int gpuIndex = device;
         Json gpuId = nullptr;
         if (device >= 3) {
@@ -1289,50 +1383,52 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         next.update({{"Gpu", gpuIndex},
                      {"GpuId", gpuId},
-                    {"CaptureCard", captureGpu.value()},
-                    {"Renderer", engines[renderer.value()]},
-                    {"Backend", int(renderer.value() == 3)},
-                    {"Transfer", transfer.value()},
-                    {"TransferLimit", limit.value()},
-                    {"FallbackEnabled", fallback.checked()},
-                    {"MotionPasses", passes.value()},
-                    {"PointerScale", number(pointerScale, 50, 300, 100)},
-                    {"Font", number(fontSize, 12, 36, 18)}});
+                     {"CaptureCard", captureGpu.value()},
+                     {"Renderer", engines[renderer.value()]},
+                     {"Backend", int(renderer.value() == 3)},
+                     {"Transfer", transfer.value()},
+                     {"TransferLimit", limit.value()},
+                     {"FallbackEnabled", fallback.checked()},
+                     {"MotionPasses", passes.value()},
+                     {"PointerScale", number(pointerScale, 50, 300, 100)},
+                     {"Font", number(fontSize, 12, 36, 18)}});
         Json selectedScreen = nullptr;
         if (screen.value() > 0) {
             selectedScreen = displays.at(screen.value() - 1).at("key");
         }
         next.update({{"Generate", fg.checked()},
-                    {"FxVersion",fxVersion.value()},
-                    {"FxMode",fxMode.value()},{"FxBackend",fxBackend.value()},
-                    {"FxWide",fxWide.checked()},{"FxPixel",fxPixel.checked()},
-                    {"FrameModel", modelId()},
-                    {"MotionSize", motion.value()},
-                    {"Mode", mode.value()},
-                    {"Fast", fast.checked()},
-                    {"SuperResolutionEnabled", sr.checked()},
-                    {"Strength", strength.value()},
-                    {"Dxgi", api.value() == 1},
-                    {"Full", full.value() == 1},
-                    {"Ratio", ratio.value()},
-                    {"Sync", sync.value()},
-                    {"Cursor", cursor.checked()},
-                    {"Independent", independent.checked()},
-                    {"Show", fps.checked()},
+                     {"FxVersion", fxVersion.value()},
+                     {"FxMode", fxMode.value()},
+                     {"FxBackend", fxBackend.value()},
+                     {"FxWide", fxWide.checked()},
+                     {"FxPixel", fxPixel.checked()},
+                     {"FrameModel", modelId()},
+                     {"MotionSize", motion.value()},
+                     {"Mode", mode.value()},
+                     {"Fast", fast.checked()},
+                     {"SuperResolutionEnabled", sr.checked()},
+                     {"Strength", strength.value()},
+                     {"Dxgi", api.value() == 1},
+                     {"Full", full.value() == 1},
+                     {"Ratio", ratio.value()},
+                     {"Sync", sync.value()},
+                     {"Cursor", cursor.checked()},
+                     {"Independent", independent.checked()},
+                     {"Show", fps.checked()},
                      {"Screen", selectedScreen},
-                    {"Target", number(targetFps, 24, 360, 120)},
-                    {"Countdown", number(countdown, 0, 15, 0)},
-                    {"FollowRefresh", follow.checked()},
-                    {"Latency", latency.value() + 1},
-                    {"Depth", depth.value() + 1},
-                    {"Responsive", pacing.value() == 1},
-                    {"Clip", clip.checked()},
-                    {"Hdr", hdr.checked()},
-                    {"Osd", osd.value()},
-                    {"Corner", corner.value()},
-                    {"Color", color.value()}});
+                     {"Target", number(targetFps, 24, 360, 120)},
+                     {"Countdown", number(countdown, 0, 15, 0)},
+                     {"FollowRefresh", follow.checked()},
+                     {"Latency", latency.value() + 1},
+                     {"Depth", depth.value() + 1},
+                     {"Responsive", pacing.value() == 1},
+                     {"Clip", clip.checked()},
+                     {"Hdr", hdr.checked()},
+                     {"Osd", osd.value()},
+                     {"Corner", corner.value()},
+                     {"Color", color.value()}});
         Json order = Json::array();
-        for (auto& row : rows) {
+        for (auto &row : rows) {
             int value = row.value();
             if (value >= 0 && std::find(order.begin(), order.end(), value) == order.end()) {
                 order.push_back(value);
@@ -1386,8 +1482,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else {
             model.value(savedModel);
         }
+        fluxModel.value(cfg["FluxModel"]);
         if (fsrModelIndex >= 0 && cfg["Fsr3Generate"] == true) {
             frameEngine.value(fsrModelIndex);
+        } else if (cfg["FrameEngine"] == 3) {
+            frameEngine.value(fluxIndex);
         } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
             selectLsEngine();
         } else {
@@ -1471,7 +1570,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         pointerScale.text(cfg["PointerScale"].dump());
         fontSize.text(cfg["Font"].dump());
         for (int i = 0; i < 4; ++i) {
-            auto& values = cfg["Rows"];
+            auto &values = cfg["Rows"];
             int row = -1;
             if (values.is_null()) {
                 row = i;
@@ -1486,7 +1585,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         autoStart.checked(cfg["AutoStart"]);
         for (int i = 0; i < 3; ++i) {
             keys[i].checked(cfg[prefixes[i] + "Enabled"]);
-            auto& key = cfg[prefixes[i] + "Key"];
+            auto &key = cfg[prefixes[i] + "Key"];
             if (key.is_string()) {
                 shortcuts[i].text(key.get<std::string>());
             } else {
@@ -1507,7 +1606,27 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         info = std::move(message);
         win.redraw();
     };
-    auto savePreference = [&](const char* key, Json value, std::optional<bool> reading = std::nullopt) {
+    priority.on_click([&] {
+        priority.checked(originalPriority.has_value());
+        if (changingPriority.valid()) {
+            return;
+        }
+        previousPriority = gpuPriority();
+        if (previousPriority < 0 || (!originalPriority && previousPriority >= 5)) {
+            priorityNotice = tr("gpuPriorityUnavailable");
+        } else {
+            try {
+                changingPriority = std::async(std::launch::async, setGpuPriority, originalPriority.value_or(5));
+                priority.enabled(false);
+                priorityNotice.clear();
+            } catch (...) {
+                priorityNotice = tr("gpuPriorityFailed");
+            }
+        }
+        layout();
+        form.redraw();
+    });
+    auto savePreference = [&](const char *key, Json value, std::optional<bool> reading = std::nullopt) {
         try {
             if (dir.empty() || smoke) {
                 throw std::runtime_error("saveFailed");
@@ -1520,7 +1639,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             saveDocument(preferences, next);
             appSettings = std::move(next);
             return true;
-        } catch (const std::exception&) {
+        } catch (const std::exception &) {
             showInfo(tr("saveFailed"));
             return false;
         }
@@ -1548,8 +1667,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         try {
-            command(host, {{"command","set_plus_optimizations"},{"plus_optimizations",plus.checked()}});
-        } catch (const std::exception& e) {
+            command(host, {{"command", "set_plus_optimizations"}, {"plus_optimizations", plus.checked()}});
+        } catch (const std::exception &e) {
             showInfo(tr(e.what()));
         }
     });
@@ -1564,6 +1683,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         theme.value(index);
         palette();
         titleTheme(win, dark);
+        if (editor) {
+            themeCrop(*editor, dark);
+        }
         styleInput(*target, dark);
         styleInput(*profiles, dark);
         styleInput(presetChoice, dark);
@@ -1571,16 +1693,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         refresh.redraw();
         pause.redraw();
         start.redraw();
-        for (auto& b : nav) {
+        for (auto &b : nav) {
             b.redraw();
         }
         page(section);
         win.redraw();
     };
     closeAction.on_change([&] {
-        if (closeAction.value()==closeMode) return;
-        if (savePreference("CloseAction",closeAction.value())) closeMode=closeAction.value();
-        else closeAction.value(closeMode);
+        if (closeAction.value() == closeMode) {
+            return;
+        }
+        if (savePreference("CloseAction", closeAction.value())) {
+            closeMode = closeAction.value();
+        } else {
+            closeAction.value(closeMode);
+        }
     });
     theme.on_change([&] {
         if (savePreference("Theme", theme.value())) {
@@ -1606,61 +1733,115 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (int i = 0; i < 8; ++i) {
             nav[i].text(tr(headings[order[i]]));
         }
+        const char *pauseKey = "pause";
+        const char *startKey = "start";
+        const char *freezeKey = "pause";
+        if (host.pause) {
+            pauseKey = "resume";
+        }
+        if (running) {
+            startKey = "stop";
+        }
+        if (history.paused) {
+            freezeKey = "resume";
+        }
         // Only application-defined labels change. Keep live values and callbacks intact.
-        for (auto [widget,key] : std::initializer_list<std::pair<ui::Widget*,const char*>>{
-                 {&refresh,"refresh"},{&add,"add"},{&save,"save"},{&create,"newProfile"},{&license,"license"},
-                 {&reset,"reset"},{&importFile,"import"},{&pause,host.pause ? "resume" : "pause"},
-                 {&start,running ? "stop" : "start"},{&autoCrop,"cropAuto"},{&focusStart,"focusStart"},
-                 {&plus,"plusAcceleration"},{&fg,"generation"},{&sr,"scaling"},{&fast,"fast"},
-                 {&fxWide,"fxWide"},{&fxPixel,"fxPixel"},
-                 {&cursor,"captureCursor"},{&independent,"independentCursor"},{&fps,"showFps"},
-                 {&reference,"reference"},{&undo,"undo"},{&redo,"redo"},{&clear,"clearRegions"},{&revert,"revertRegions"},
-                 {&cropStart,"cropStart"},{&cropClear,"cropClear"},{&staticHud,"staticHud"},{&pin,"hudPin"},
-                 {&follow,"followRefresh"},{&clip,"clip"},{&hdr,"hdr"},{&keys[0],"toggle"},{&keys[1],"pause"},
-                 {&keys[2],"osdKey"},{&fallback,"gpuFallback"},{&smart,"smart"},{&scene,"sceneGuard"},
-                 {&autoStart,"autoStart"},{&freeze,history.paused ? "resume" : "pause"},{&exportFile,"export"},
-                 {&csv,"log"},{&copy,"copyProfile"},{&rename,"renameProfile"},{&share,"share"},{&backup,"backupAll"},
-                 {&restore,"restoreAll"},{&useTarget,"useTarget"},{&bindExe,"bindExe"},{&unbind,"unbind"}})
+        for (auto [widget, key] :
+             std::initializer_list<std::pair<ui::Widget *, const char *>>{{&refresh, "refresh"},
+                                                                          {&add, "add"},
+                                                                          {&save, "save"},
+                                                                          {&create, "newProfile"},
+                                                                          {&license, "license"},
+                                                                          {&reset, "reset"},
+                                                                          {&importFile, "import"},
+                                                                          {&pause, pauseKey},
+                                                                          {&start, startKey},
+                                                                          {&autoCrop, "cropAuto"},
+                                                                          {&focusStart, "focusStart"},
+                                                                          {&plus, "plusAcceleration"},
+                                                                          {&fg, "generation"},
+                                                                          {&sr, "scaling"},
+                                                                          {&fast, "fast"},
+                                                                          {&fxWide, "fxWide"},
+                                                                          {&fxPixel, "fxPixel"},
+                                                                          {&cursor, "captureCursor"},
+                                                                          {&independent, "independentCursor"},
+                                                                          {&fps, "showFps"},
+                                                                          {&reference, "reference"},
+                                                                          {&undo, "undo"},
+                                                                          {&redo, "redo"},
+                                                                          {&clear, "clearRegions"},
+                                                                          {&revert, "revertRegions"},
+                                                                          {&cropStart, "cropStart"},
+                                                                          {&cropClear, "cropClear"},
+                                                                          {&staticHud, "staticHud"},
+                                                                          {&pin, "hudPin"},
+                                                                          {&follow, "followRefresh"},
+                                                                          {&clip, "clip"},
+                                                                          {&hdr, "hdr"},
+                                                                          {&keys[0], "toggle"},
+                                                                          {&keys[1], "pause"},
+                                                                          {&priority, "gpuPriority"},
+                                                                          {&keys[2], "osdKey"},
+                                                                          {&fallback, "gpuFallback"},
+                                                                          {&smart, "smart"},
+                                                                          {&scene, "sceneGuard"},
+                                                                          {&autoStart, "autoStart"},
+                                                                          {&freeze, freezeKey},
+                                                                          {&exportFile, "export"},
+                                                                          {&csv, "log"},
+                                                                          {&copy, "copyProfile"},
+                                                                          {&rename, "renameProfile"},
+                                                                          {&share, "share"},
+                                                                          {&backup, "backupAll"},
+                                                                          {&restore, "restoreAll"},
+                                                                          {&useTarget, "useTarget"},
+                                                                          {&bindExe, "bindExe"},
+                                                                          {&unbind, "unbind"}}) {
             widget->text(tr(key));
-        replaceLabels(*profiles,choices({"default"}));
-        replaceLabels(*target,choices({"window"}));
-        replaceLabels(foreground,choices({"focusTarget"}));
-        replaceLabels(language,choices({"system"}));
-        replaceLabels(theme,choices({"system","light","dark"}));
-        replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
-        replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
-        replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
-        replaceLabels(frameEngine,frameChoices());
-        replaceLabels(lsMode,choices({"fixed2","lsAdaptive","fixed3","fixed4"}));
-        replaceLabels(lsFixed,choices({"fixed2","fixed3","fixed4"}));
-        replaceLabels(fxVersion,choices({"fxStandard","fxPerformance","AI"}));
-        replaceLabels(fxMode,choices({"fixed2","fixed3","fixed4"}));
-        replaceLabels(anchor,choices({"auto","anchorHold","anchorContours","off"}));
+        }
+        replaceLabels(*profiles, choices({"default"}));
+        replaceLabels(*target, choices({"window"}));
+        replaceLabels(foreground, choices({"focusTarget"}));
+        replaceLabels(language, choices({"system"}));
+        replaceLabels(theme, choices({"system", "light", "dark"}));
+        replaceLabels(closeAction, choices({"askClose", "toTray", "exitApp"}));
+        replaceLabels(presetChoice, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
+        replaceLabels(model, choices({"classicModel", "fullModel", "lightModel"}));
+        replaceLabels(frameEngine, frameChoices());
+        replaceLabels(lsMode, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
+        replaceLabels(lsFixed, choices({"fixed2", "fixed3", "fixed4"}));
+        replaceLabels(fxVersion, choices({"fxStandard", "fxPerformance", "AI"}));
+        replaceLabels(fxMode, choices({"fixed2", "fixed3", "fixed4"}));
+        replaceLabels(anchor, choices({"auto", "anchorHold", "anchorContours", "off"}));
         for (auto [box, key] : advanced) {
             box->text(tr(key));
         }
-        replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
-        replaceLabels(motion,choices({"followFast","motionAuto","height360","height480","height600","height800","motionNative"}));
-        replaceLabels(quality,choices({"srCustom","srQuality","srBalanced","srFast"}));
-        replaceLabels(filter,filterChoices());
-        replaceLabels(api,choices({"wgc","desktop"}));
-        replaceLabels(full,choices({"preview","fullscreen"}));
-        replaceLabels(ratio,choices({"fit","one","half","two","integer"}));
-        replaceLabels(sync,choices({"vsync","nosync","vrr"}));
-        replaceLabels(blend,choices({"fhBlend","softBlend","decisiveBlend"}));
-        replaceLabels(pacing,choices({"uniform","responsive"}));
-        replaceLabels(osd,choices({"off","compact","detail"}));
-        replaceLabels(corner,choices({"tl","tr","bl","br"}));
-        replaceLabels(color,choices({"white","mint","amber"}));
-        replaceLabels(screen,choices({"gameDisplay"}));
-        replaceLabels(gpu,choices({"auto","high","low"}));
-        replaceLabels(captureGpu,choices({"auto","sourceCard","renderCard"}));
-        replaceLabels(transfer,choices({"auto","compatTransfer","directTransfer"}));
-        replaceLabels(limit,choices({"nativeTransfer","limit1440","limit1080"}));
-        replaceLabels(passes,choices({"auto"}));
-        replaceLabels(series,choices({"rowFps","timeChart","loadChart"}));
-        for (auto& row : rows)
-            replaceLabels(row,choices({"osdFps","osdCapture","osdLow","osdPresent","osdLoad","osdMemory","osdLatency","osdGenerated"}));
+        replaceLabels(mode, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
+        replaceLabels(motion, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800",
+                                       "motionNative", "height288", "height240", "height192"}));
+        replaceLabels(quality, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
+        replaceLabels(filter, filterChoices());
+        replaceLabels(api, choices({"wgc", "desktop"}));
+        replaceLabels(full, choices({"preview", "fullscreen"}));
+        replaceLabels(ratio, choices({"fit", "one", "half", "two", "integer"}));
+        replaceLabels(sync, choices({"vsync", "nosync", "vrr"}));
+        replaceLabels(blend, choices({"fhBlend", "softBlend", "decisiveBlend"}));
+        replaceLabels(pacing, choices({"uniform", "responsive"}));
+        replaceLabels(osd, choices({"off", "compact", "detail"}));
+        replaceLabels(corner, choices({"tl", "tr", "bl", "br"}));
+        replaceLabels(color, choices({"white", "mint", "amber"}));
+        replaceLabels(screen, choices({"gameDisplay"}));
+        replaceLabels(gpu, choices({"auto", "high", "low"}));
+        replaceLabels(captureGpu, choices({"auto", "sourceCard", "renderCard"}));
+        replaceLabels(transfer, choices({"auto", "compatTransfer", "directTransfer"}));
+        replaceLabels(limit, choices({"nativeTransfer", "limit1440", "limit1080"}));
+        replaceLabels(passes, choices({"auto"}));
+        replaceLabels(series, choices({"rowFps", "timeChart", "loadChart"}));
+        for (auto &row : rows) {
+            replaceLabels(row, choices({"osdFps", "osdCapture", "osdLow", "osdPresent", "osdLoad", "osdMemory",
+                                        "osdLatency", "osdGenerated"}));
+        }
         page(section);
         if (!running) {
             auto message = tr("ready");
@@ -1727,7 +1908,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         prompt.reset();
         shade.emplace(ui::WindowOptions{"", size, false});
         prompt.emplace(ui::WindowOptions{japanesePrompt, {604, 148}, false, win.backend()});
-        shade->on_paint([&](ui::Canvas& c) {
+        shade->on_paint([&](ui::Canvas &c) {
             c.fill_rect({{0, 0}, size}, ui::colors::black);
         });
         shade->opacity(.32).enabled(false);
@@ -1758,7 +1939,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 closePrompt();
             }
         });
-        prompt->on_paint([&](ui::Canvas& c) {
+        prompt->on_paint([&](ui::Canvas &c) {
             c.fill_rect({{0, 0}, {604, 148}}, surface);
             c.font({face, 17, true}).draw_text({{20, 20}, {564, 42}}, japanesePrompt, ink);
             c.draw_line({0, 70}, {604, 70}, border);
@@ -1772,7 +1953,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto list = windows();
         if (probePid) {
             list.erase(std::remove_if(list.begin(), list.end(),
-                                      [&](const Json& item) {
+                                      [&](const Json &item) {
                                           return item.at("pid") != probePid ||
                                                  item.at("title") != "ChihayaScaling UI test";
                                       }),
@@ -1792,11 +1973,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         targets = listTargets();
         auto items = choices({"window"});
         int current = 0;
-        for (auto& t : targets) {
+        for (auto &t : targets) {
             items.items.push_back(t.at("title").get<std::string>());
             if (!previous.is_null() && t["hwnd"] == previous["hwnd"] && t["pid"] == previous["pid"]) {
                 current = int(items.items.size()) - 1;
-        }
+            }
         }
         // NinaUI 1.0 creates list items in WidgetOptions.
         target.emplace(form, items);
@@ -1834,67 +2015,96 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     std::optional<ui::Window> closeBox;
     std::optional<ui::CheckBox> remember;
-    std::optional<ui::Button> minimize,exitButton;
+    std::optional<ui::Button> minimize, exitButton;
     Tray tray;
-    tray.quit=[&] {
+    tray.quit = [&] {
         saveDefault(true);
         host.worker.request_stop();
         app.quit();
     };
-    auto cancelClose=[&] {
+    auto cancelClose = [&] {
         win.enabled(true);
-        if (closeBox && closeBox->valid()) closeBox->hide();
-        if (shade && shade->valid()) shade->hide();
-        picking=false;
+        if (closeBox && closeBox->valid()) {
+            closeBox->hide();
+        }
+        if (shade && shade->valid()) {
+            shade->hide();
+        }
+        picking = false;
     };
-    auto chooseClose=[&](int action) {
-        bool persist=remember->checked();
+    auto chooseClose = [&](int action) {
+        bool persist = remember->checked();
         cancelClose();
-        if (action==1 && !tray.hide()) {showInfo(tr("trayFailed")); return;}
-        if (persist && savePreference("CloseAction",action)) {
-            closeMode=action;
+        if (action == 1 && !tray.hide()) {
+            showInfo(tr("trayFailed"));
+            return;
+        }
+        if (persist && savePreference("CloseAction", action)) {
+            closeMode = action;
             closeAction.value(action);
         }
-        if (action==2) tray.quit();
+        if (action == 2) {
+            tray.quit();
+        }
     };
-    tray.close=[&] {
-        if (picking) return;
-        if (closeMode==2) {tray.quit(); return;}
-        if (closeMode==1 && tray.hide()) return;
+    tray.close = [&] {
+        if (picking) {
+            return;
+        }
+        if (closeMode == 2) {
+            tray.quit();
+            return;
+        }
+        if (closeMode == 1 && tray.hide()) {
+            return;
+        }
         remember.reset();
         minimize.reset();
         exitButton.reset();
         closeBox.reset();
-        shade.emplace(ui::WindowOptions{"",size,false});
-        closeBox.emplace(ui::WindowOptions{tr("closeTitle"),{460,184},false,win.backend()});
-        shade->on_paint([&](ui::Canvas& c){c.fill_rect({{0,0},size},ui::colors::black);});
-        shade->opacity(.32).enabled(false);
-        centerDialog(win,*shade,*closeBox);
-        styleToggleParent(*closeBox,dark);
-        remember.emplace(*closeBox,tr("rememberClose"));
-        remember->position(388,60).size(48,32);
-        styleInput(*remember,dark);
-        minimize.emplace(*closeBox,tr("toTray"));
-        exitButton.emplace(*closeBox,tr("exitApp"));
-        minimize->position(22,128).size(202,36).on_click([&]{chooseClose(1);});
-        exitButton->position(236,128).size(202,36).on_click([&]{chooseClose(2);});
-        style(*minimize,true);
-        style(*exitButton);
-        closeBox->on_close(cancelClose).on_key_down([&](unsigned key) {
-            if (key==VK_ESCAPE) cancelClose();
-        }).on_paint([&](ui::Canvas& c) {
-            c.fill_rect({{0,0},{460,184}},surface);
-            c.font({face,18,true}).draw_text({{22,16},{416,34}},tr("closeTitle"),ink);
-            c.font({face,14}).draw_text({{22,64},{354,26}},tr("rememberClose"),ink);
-            c.draw_line({0,110},{460,110},border);
+        shade.emplace(ui::WindowOptions{"", size, false});
+        closeBox.emplace(ui::WindowOptions{tr("closeTitle"), {460, 184}, false, win.backend()});
+        shade->on_paint([&](ui::Canvas &c) {
+            c.fill_rect({{0, 0}, size}, ui::colors::black);
         });
-        picking=true;
+        shade->opacity(.32).enabled(false);
+        centerDialog(win, *shade, *closeBox);
+        styleToggleParent(*closeBox, dark);
+        remember.emplace(*closeBox, tr("rememberClose"));
+        remember->position(388, 60).size(48, 32);
+        styleInput(*remember, dark);
+        minimize.emplace(*closeBox, tr("toTray"));
+        exitButton.emplace(*closeBox, tr("exitApp"));
+        minimize->position(22, 128).size(202, 36).on_click([&] {
+            chooseClose(1);
+        });
+        exitButton->position(236, 128).size(202, 36).on_click([&] {
+            chooseClose(2);
+        });
+        style(*minimize, true);
+        style(*exitButton);
+        closeBox->on_close(cancelClose)
+            .on_key_down([&](unsigned key) {
+                if (key == VK_ESCAPE) {
+                    cancelClose();
+                }
+            })
+            .on_paint([&](ui::Canvas &c) {
+                c.fill_rect({{0, 0}, {460, 184}}, surface);
+                c.font({face, 18, true}).draw_text({{22, 16}, {416, 34}}, tr("closeTitle"), ink);
+                c.font({face, 14}).draw_text({{22, 64}, {354, 26}}, tr("rememberClose"), ink);
+                c.draw_line({0, 110}, {460, 110}, border);
+            });
+        picking = true;
         win.enabled(false);
         shade->show();
         closeBox->show();
     };
-    if (!smoke && !probePid) tray.attach(win);
-    else win.on_close(tray.quit);
+    if (!smoke && !probePid) {
+        tray.attach(win);
+    } else {
+        win.on_close(tray.quit);
+    }
     auto load = [&] {
         int i = profiles->value();
         if (i < 0) {
@@ -1956,12 +2166,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr("badProfile"));
         }
     };
-    auto listProfiles = [&](const fs::path& current) {
+    auto listProfiles = [&](const fs::path &current) {
         editingDefault = false;
         files = {dir / "default.yml"};
         std::error_code ec;
         if (!dir.empty() && fs::exists(dir, ec)) {
-            for (auto& entry : fs::directory_iterator(dir, ec)) {
+            for (auto &entry : fs::directory_iterator(dir, ec)) {
                 auto p = entry.path();
                 if (p.extension() == L".yml" && p.stem().wstring().starts_with(L"game-")) {
                     files.push_back(p);
@@ -1992,7 +2202,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     refresh.on_click(reload);
     auto bindTarget = [&] {
-        auto& item = targets.at(target->value() - 1);
+        auto &item = targets.at(target->value() - 1);
         auto path = program(item.at("pid"));
         if (path.empty() ||
             !alive(reinterpret_cast<HWND>(std::stoull(item.at("hwnd").get<std::string>())), item.at("pid"))) {
@@ -2139,7 +2349,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                         }
                         if (_wcsicmp(fs::path(wide(path)).extension().c_str(), L".exe")) {
                             throw std::runtime_error("badExe");
-                    }
+                        }
                     }
                     if (path.empty()) {
                         cfg["Executable"] = nullptr;
@@ -2157,7 +2367,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 load();
             }
             showInfo(tr("saved"));
-        } catch (const std::exception& e) {
+        } catch (const std::exception &e) {
             auto message = tr(e.what());
             if (message != e.what()) {
                 showInfo(message);
@@ -2298,7 +2508,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         changed();
         layout();
     };
-    auto saveLsfg = [&](bool enabled, const fs::path& library) {
+    auto saveLsfg = [&](bool enabled, const fs::path &library) {
         auto old = appSettings;
         if (enabled) {
             appSettings["LosslessLibrary"] = utf8(library.native());
@@ -2330,7 +2540,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 int result = verifyLossless(path, supports4, stop);
                 return std::tuple(result, std::move(path), supports4);
             });
-        } catch (const std::system_error&) {
+        } catch (const std::system_error &) {
             checkingLsfg = false;
             lsEnabled.checked(silent).enabled(true);
             lsStatus = "lsWorkerFailed";
@@ -2403,7 +2613,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto askLsfg = [&] {
         shade.emplace(ui::WindowOptions{"", size, false});
         lsPrompt.emplace(ui::WindowOptions{"Lossless Scaling", {548, 240}, false, win.backend()});
-        shade->on_paint([&](ui::Canvas& c) {
+        shade->on_paint([&](ui::Canvas &c) {
             c.fill_rect({{0, 0}, size}, ui::colors::black);
         });
         shade->opacity(.32).enabled(false);
@@ -2427,7 +2637,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     answerLsfg(false);
                 }
             });
-        lsPrompt->on_paint([&](ui::Canvas& c) {
+        lsPrompt->on_paint([&](ui::Canvas &c) {
             c.fill_rect({{0, 0}, {548, 240}}, surface);
             c.font({face, 21, true}).draw_text({{26, 20}, {496, 34}}, tr("lsTitle"), ink);
             c.font({face, 16, true}).draw_text({{26, 64}, {496, 27}}, tr("lsGenuine"), accent);
@@ -2452,7 +2662,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             changed();
         });
     }
-    for (auto box : {&full,&filter,&mode,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend}) {
+    for (auto box : {&full, &filter, &mode, &motion, &ratio, &sync, &passes, &latency, &depth, &pacing, &blend}) {
         box->on_change(changed);
     }
     for (auto box : {&follow, &fg, &smart, &sr, &fast, &scene, &pin, &hdr, &staticHud}) {
@@ -2484,10 +2694,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         form.redraw();
     });
     api.on_change(changed);
-    for (auto& key : keys) {
+    for (auto &key : keys) {
         key.on_click(bind);
     }
-    for (auto& key : shortcuts) {
+    for (auto &key : shortcuts) {
         key.on_change(bind);
     }
     strength.on_change([&] {
@@ -2508,7 +2718,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         try {
-            editor = openCrop(host, targets.at(target->value() - 1), api.value() == 1, cfg["Crop"]);
+            editor = openCrop(host, targets.at(target->value() - 1), api.value() == 1, cfg["Crop"], dark);
             win.enabled(false);
             showInfo(tr("cropWait"));
         } catch (...) {
@@ -2523,7 +2733,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 throw std::runtime_error("focusMissing");
             }
             reload();
-            auto found = std::find_if(targets.begin(), targets.end(), [&](const Json& item) {
+            auto found = std::find_if(targets.begin(), targets.end(), [&](const Json &item) {
                 return item.at("hwnd") == hwnd;
             });
             if (found == targets.end()) {
@@ -2534,7 +2744,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto r = request(cfg);
         r["auto_crop"] = autoCrop.checked() && !r["dxgi"].get<bool>() && r["crop"].is_null();
         r["plus_optimizations"] = plus.checked();
-        auto& item = targets.at(target->value() - 1);
+        auto &item = targets.at(target->value() - 1);
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
         history.frame = -1;
@@ -2555,7 +2765,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (deadline) {
             auto now = GetTickCount64();
             if (now < deadline) {
-                const char* countdownKey = "startingIn";
+                const char *countdownKey = "startingIn";
                 if (pendingFocus) {
                     countdownKey = "focusIn";
                 }
@@ -2574,7 +2784,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             start.text(tr("stop"));
             try {
                 launch();
-            } catch (const std::exception& e) {
+            } catch (const std::exception &e) {
                 publish(host, {{"state", "error"}, {"message", e.what()}});
             }
             update();
@@ -2689,7 +2899,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 update();
             }
             tick();
-        } catch (const std::exception& e) {
+        } catch (const std::exception &e) {
             showInfo(tr(e.what()));
         }
     };
@@ -2713,7 +2923,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     pause.on_click(pauseResume);
 
-    win.on_paint([&](ui::Canvas& c) {
+    win.on_paint([&](ui::Canvas &c) {
         size = win.size();
         c.fill_rect({{0, 0}, size}, background);
         c.fill_rect({{0, 0}, {192, size.height}}, sidebar);
@@ -2727,11 +2937,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         c.fill_circle({222, size.height - 20}, 5, statusColor);
         c.font({face, 14}).draw_text({{238, size.height - 31}, {size.width - 252, 28}}, info, ink);
     });
-    form.on_paint([&](ui::Canvas& c) {
+    form.on_paint([&](ui::Canvas &c) {
         int offset = form.scroll_offset();
         c.fill_rect({{0, 0}, {888, win.size().height}}, background);
         c.translate(0, -float(offset));
-        auto text = [&](int x, int y, int w, const std::string& value, float font = 14) {
+        auto text = [&](int x, int y, int w, const std::string &value, float font = 14) {
             int height = 34;
             auto textColor = ink;
             if (font < 14) {
@@ -2748,7 +2958,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             c.fill_rounded_rect(rect, 8, surface);
             c.draw_rounded_rect(rect, 8, border);
         }
-        auto frame = [&](ui::Widget& item) {
+        auto frame = [&](ui::Widget &item) {
             if (!item.visible()) {
                 return;
             }
@@ -2768,13 +2978,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto item : inputs) {
             frame(*item);
         }
-        for (auto& caption : captions) {
+        for (auto &caption : captions) {
             text(caption.x, caption.y, caption.width, caption.text, caption.font);
         }
         if (section == 0) {
-            int lower = expanded ? 452 : 368;
-            text(460,265,166,tr("strength")+"  "+std::to_string(strength.value()));
-            const char* srHint = "srOff";
+            int lower = 368;
+            if (expanded) {
+                lower = 452;
+            }
+            text(460, 265, 166, tr("strength") + "  " + std::to_string(strength.value()));
+            const char *srHint = "srOff";
             if (mixed()) {
                 srHint = "engine.lsMix";
             } else if (useLsfg() && !useLsScale()) {
@@ -2784,14 +2997,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             } else if (sr.checked()) {
                 srHint = "srHelp";
             }
-            text(460,309,370,tr(srHint),13);
-            const char* captureHint = "hint";
+            text(460, 309, 370, tr(srHint), 13);
+            const char *captureHint = "hint";
             if (usingVulkan()) {
                 captureHint = "gdiHint";
             } else if (api.value()) {
                 captureHint = "desktopHelp";
             }
-            text(40,lower+174,372,tr(captureHint),13);
+            text(40, lower + 174, 372, tr(captureHint), 13);
         } else if (section == 6) {
             if (badge && aboutLayout) {
                 if (chinese) {
@@ -2799,8 +3012,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     auto title = utf8Glyphs(tr("about"));
                     for (int i = 0; i < static_cast<int>(title.size()); ++i) {
                         c.draw_text({{34, 112 + i * 24}, {28, 24}}, title[i], ink);
-                }
-            } else {
+                    }
+                } else {
                     c.font({face, 17, true, ui::TextAlign::Start}).draw_text({{34, 82}, {180, 30}}, tr("about"), ink);
                 }
                 {
@@ -2843,17 +3056,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             text(450, 220, 70, std::to_string(editHud.areas.size()) + " / 16");
         } else if (section == 3) {
             text(460, 623, 166, tr("opacity") + "  " + std::to_string(alpha.value()));
-            auto* sampleSource = &history.samples;
+            auto *sampleSource = &history.samples;
             if (history.paused) {
                 sampleSource = &history.frozen;
             }
-            auto& samples = *sampleSource;
+            auto &samples = *sampleSource;
             int first = 2 * std::max(0, series.value());
             double maximum = 1;
             if (first == 4) {
                 maximum = 100;
             }
-            for (auto& s : samples) {
+            for (auto &s : samples) {
                 for (int i = 0; i < 2; ++i) {
                     maximum = std::max(maximum, std::ceil(s.values[first + i]));
                 }
@@ -2866,7 +3079,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             } else {
                 for (int i = 0; i < 2; ++i) {
                     std::optional<ui::Point> previous;
-                    for (auto& s : samples) {
+                    for (auto &s : samples) {
                         double v = s.values[first + i];
                         if (!std::isfinite(v)) {
                             previous.reset();
@@ -2946,7 +3159,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 if (list.is_null()) {
                     list = listTargets();
                 }
-                for (auto& item : list) {
+                for (auto &item : list) {
                     DWORD pid = item.at("pid");
                     if (!matchesProgram(profile, program(pid))) {
                         continue;
@@ -2993,6 +3206,32 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         finishLsfg();
+        if (changingPriority.valid() &&
+            changingPriority.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            DWORD code = ERROR_GEN_FAILURE;
+            try {
+                code = changingPriority.get();
+            } catch (...) {
+                code = ERROR_GEN_FAILURE;
+            }
+            if (code == ERROR_CANCELLED) {
+                priorityNotice = tr("gpuPriorityCancelled");
+            } else if (code) {
+                priorityNotice = tr("gpuPriorityFailed") + std::format(" (0x{:08X})", code);
+            } else if (originalPriority) {
+                originalPriority.reset();
+            } else {
+                originalPriority = previousPriority;
+            }
+            priority.checked(originalPriority.has_value()).enabled(true);
+            if (section == 2) {
+                layout();
+                form.redraw();
+            }
+        }
+        if (!themeIndex && dark != ui::dark_theme()) {
+            applyTheme(0);
+        }
         if (editor) {
             hotkeys.pending = 0;
             std::string error;
@@ -3033,7 +3272,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             state["hidden"] = host.hide.load();
             state["active"] = running;
             if (!running && profiles->value() >= 0) {
-                auto& path = files.at(profiles->value());
+                auto &path = files.at(profiles->value());
                 try {
                     if (fs::exists(path)) {
                         state["saved"] = readProfile(path);
@@ -3088,9 +3327,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 }
                 page(6);
             } else if (step == 7) {
-                if (GetEnvironmentVariableW(L"CHIHAYA_TEST_BADGE",nullptr,0)) onBadge();
-                else showLicenses();
-                if (!licenses || !licenses->visible()) throw std::runtime_error("licenses");
+                if (GetEnvironmentVariableW(L"CHIHAYA_TEST_BADGE", nullptr, 0)) {
+                    onBadge();
+                } else {
+                    showLicenses();
+                }
+                if (!licenses || !licenses->visible()) {
+                    throw std::runtime_error("licenses");
+                }
             } else if (step == 8) {
                 closeLicenses();
                 applyTheme(1);
@@ -3133,6 +3377,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     }
     using namespace chihaya;
     std::wstring_view mode(args);
+    constexpr std::wstring_view boostPrefix = L"--boost-renderer ";
+    if (mode.starts_with(boostPrefix)) {
+        return boostRenderer(mode.substr(boostPrefix.size()));
+    }
+    if (mode == L"--boost-renderer") {
+        return 1;
+    }
     if (mode.starts_with(lsPrefix)) {
         return lsfgHost(mode.substr(lsPrefix.size()));
     }
@@ -3184,7 +3435,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             return testFsr3(mode.ends_with(L"-low"));
         }
         return mainWindow(mode == L"--smoke");
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
         if (mode == L"--smoke" || mode.starts_with(L"--fsr3-test")) {
             fprintf(stderr, "%s\n", e.what());
