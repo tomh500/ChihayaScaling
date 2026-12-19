@@ -96,6 +96,7 @@ foreach ($entry in @{"models"=$spec.sourceModelsTree;"shaders"=$spec.sourceShade
 }
 $results=[ordered]@{}
 $notes=[ordered]@{}
+$criticalFailures=[Collections.Concurrent.ConcurrentQueue[string]]::new()
 function Add-Case([string]$key) { $results.Add($key,"untested") }
 function Set-Verdict([string]$key,[bool]$ok) {
     if ($results[$key] -ne "untested") { throw "Unknown or duplicate case $key" }
@@ -246,7 +247,8 @@ foreach ($m in $Capture) {
         continue
     }
     try {
-        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations | ConvertFrom-Json)
+        $b=@(& "$PSScriptRoot/Smoke.ps1" @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+                -CriticalFailures $criticalFailures -CaseName $key | ConvertFrom-Json)
         if ($b.Count -ne $expectedCount -or !(Test-PathUsed $b[0] $m $false)) { throw "Candidate route not confirmed" }
     } catch {
         $notes[$key]="Candidate incomplete. $($_.Exception.Message)"
@@ -271,7 +273,8 @@ if ($Images) {
         $referenceSamples.images=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -ReferenceEngine $ReferenceEngine -Images)
     }
     $a=$referenceSamples.images
-    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations -Images)
+    $b=@(& "$PSScriptRoot/Smoke.ps1" -Configuration $Configuration -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+            -CriticalFailures $criticalFailures -CaseName image -Images)
     if ($a.Count -ne 11 -or $b.Count -ne 11) { throw "Incomplete image sample set" }
     function Compare-Preview($key,$index,$tile) {
         $r=$a[$index]
@@ -357,7 +360,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                 $a=$referenceSamples[$key]
                 $notes[$key]=@{reference=$a}
                 if ([math]::Abs($a.points[1]-$a.points[0]-0.7*$a.width/0.97) -gt 2) {throw 'Reference warp displacement mismatch'}
-                $b=& $smoke @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations
+                $b=& $smoke @options -Renderer $Renderer -PlusOptimizations:$PlusOptimizations `
+                    -CriticalFailures $criticalFailures -CaseName $key
                 $notes[$key].candidate=$b
                 Set-Verdict $key ($a.width -eq $b.width -and [math]::Abs($a.points[0]-$b.points[0]) -le 2 -and
                     [math]::Abs($a.points[1]-$b.points[1]) -le 2)
@@ -383,7 +387,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                         }
                         $sample.original+=$cache[$key]
                         $clipOptions.PlusOptimizations=$using:PlusOptimizations
-                        $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer)
+                        $sample.candidate+=@(& $using:smoke @clipOptions -Renderer $using:Renderer `
+                            -CriticalFailures $using:criticalFailures -CaseName "generation/$model/scenes-$mode")
                     } catch {
                         $sample.errors[$mode]=$_.Exception.Message
                     }
@@ -398,7 +403,8 @@ if ($Motion -or $Scenes -or $CursorWarp) {
                 $sample.a=$cache["$model/motion"]
                 Write-Host "Measuring $model on the C++ engine"
                 $options.PlusOptimizations=$using:PlusOptimizations
-                $sample.b=@(& $using:smoke @options -Renderer $using:Renderer)
+                $sample.b=@(& $using:smoke @options -Renderer $using:Renderer `
+                    -CriticalFailures $using:criticalFailures -CaseName "generation/$model/motion")
             }
         } catch { $sample.error=$_.Exception.Message }
         $sample
@@ -446,9 +452,7 @@ $failed=@($results.Values -eq "fail").Count
 $eligible=$behavior=$player=$null
 if (!$PlusOptimizations -and !$RetryPrefix) {
     $behavior=Get-BehaviorVerdict $results
-    $critical=@(foreach ($key in $notes.Keys) {
-        if ($notes[$key] -is [string] -and $notes[$key] -match 'Candidate critical:') {$key}
-    })
+    $critical=$criticalFailures.ToArray()
     $evidence=if ($PlayerEvidence) {Get-Content -LiteralPath $PlayerEvidence -Raw | ConvertFrom-Json -AsHashtable}
     $player=Get-PlayerVerdict $evidence $candidateHash $Renderer $critical
     $eligible=$behavior.pass -and $player.status -ne 'failed'

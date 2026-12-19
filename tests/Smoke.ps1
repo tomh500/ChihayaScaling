@@ -2,16 +2,22 @@ param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11","vulkan")][string]$Renderer="dx12", [switch]$PlusOptimizations,
-    [switch]$SkipCore, [switch]$Fsr3Upscale)
+    [switch]$SkipCore, [switch]$Fsr3Upscale,
+    [Collections.Concurrent.ConcurrentQueue[string]]$CriticalFailures, [string]$CaseName)
 $ErrorActionPreference="Stop"
+. "$PSScriptRoot/Acceptance.ps1"
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $sampler=$exe
 if($ReferenceEngine){
+    $CriticalFailures=$null
     if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne (Get-Content -Raw "$PSScriptRoot/Parity.json"|ConvertFrom-Json).referenceSha256) { throw "Unexpected reference binary" }
     $exe=$ReferenceEngine
 }elseif (!$FocusedRetry -and !$SkipCore){
     $test=Start-Process $exe -ArgumentList "--self-test" -WindowStyle Hidden -PassThru -Wait
-    if ($test.ExitCode) { throw "Core test failed $($test.ExitCode)" }
+    if ($test.ExitCode) {
+        Add-EngineFailure $CriticalFailures "$CaseName self-test" $test $false
+        throw "Core test failed $($test.ExitCode)"
+    }
 }
 
 # A synthetic, animated window owned by this test. Never select a user's window.
@@ -102,12 +108,14 @@ $p.StartInfo.RedirectStandardOutput=$true
 $p.StartInfo.RedirectStandardError=$true
 $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 
+$transport=@{pending=$false}
 function Read-EngineLine {
+    $transport.pending=$true
     $line=$p.StandardOutput.ReadLineAsync()
     if (!$line.Wait(10000) -or !$line.Result) {
-        if (!$ReferenceEngine) {throw 'Candidate critical: engine timed out or quit'}
         throw "Engine timed out or quit"
     }
+    $transport.pending=$false
     return $line.Result | ConvertFrom-Json
 }
 function Invoke-EngineRequest($request) {
@@ -118,7 +126,9 @@ function Invoke-EngineRequest($request) {
         if ($Fsr3Upscale) { $request.fsr3_upscale=$true }
         if ($Model -eq 'fsr3') { $request.fsr3_generate=$true }
     }
-    $p.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
+    $json=$request | ConvertTo-Json -Compress
+    $transport.pending=$true
+    $p.StandardInput.WriteLine($json)
     $reply=Read-EngineLine
     if (!$reply.ok) { throw $reply.error.message }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running' -and
@@ -269,14 +279,18 @@ try {
         if ((Invoke-EngineRequest @{command="stop"}).state -ne "idle") { throw "Stop failed" }
     }
     $null=Invoke-EngineRequest @{command="shutdown"}
+    $transport.pending=$true
     if (!$p.WaitForExit(10000)) {
-        if (!$ReferenceEngine) {throw 'Candidate critical: engine shutdown timed out'}
         throw "Engine shutdown timed out"
     }
     if ($p.ExitCode) {
-        if (!$ReferenceEngine) {throw "Candidate critical: engine exited with code $($p.ExitCode)"}
         throw "Engine exited with code $($p.ExitCode)"
     }
+} catch {
+    if ($started) {
+        Add-EngineFailure $CriticalFailures $CaseName $p $transport.pending
+    }
+    throw
 } finally {
     if ($placedCursor -and [Windows.Forms.Cursor]::Position -eq $placedCursor) { [Windows.Forms.Cursor]::Position=$savedCursor }
     if ($Motion -or $Scenes) { foreach ($bmp in $patterns) { $bmp.Dispose() } }
@@ -284,7 +298,11 @@ try {
     $form.Dispose()
     if ($oldDpi) { $null=[CursorTarget]::SetThreadDpiAwarenessContext($oldDpi) }
     if ($started -and !$p.HasExited) {
-        $p.StandardInput.Close()
+        try {
+            $p.StandardInput.Close()
+        } catch {
+            Add-EngineFailure $CriticalFailures $CaseName $p $true
+        }
         if (!$p.WaitForExit(5000)) { $p.Kill() }
     }
     if ($started -and $log -and $log.Wait(2000) -and $log.Result) { Write-Verbose $log.Result }

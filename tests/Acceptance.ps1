@@ -1,4 +1,14 @@
 #requires -Version 7.4
+# 采样器与被测引擎是不同进程。采样失败时先检查引擎，再由调用方关闭管道。
+function Add-EngineFailure($Failures,$CaseName,$Engine,[bool]$ContactLost) {
+    if ($null -eq $Failures) {return}
+    if ($Engine.WaitForExit(250)) {
+        $Failures.Enqueue("$CaseName engine exited with code $($Engine.ExitCode)")
+    } elseif ($ContactLost) {
+        $Failures.Enqueue("$CaseName engine communication failed")
+    }
+}
+
 # 一个样本来自一对独立启动的进程。单进程内反复读取的状态只用于计算该进程的统计量。
 function Measure-PairedRatio([object[]]$Ratios) {
     $n=$Ratios.Count

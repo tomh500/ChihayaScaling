@@ -52,4 +52,49 @@ $player.presentP95.candidateMs=11.01
 if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'failed') {throw 'P95 regression'}
 $player.presentP95.candidateMs=0
 if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'pending') {throw 'Invalid P95'}
+
+# 采样引擎失联时即使其余 57 个插帧项目通过，也必须否决。复现并行任务与主线程间的传递。
+foreach ($i in 54..56) {$cases["generation/$i"]='pass'}
+$behavior=Get-BehaviorVerdict $cases
+if (!$behavior.pass -or $behavior.groups.generation.passed -ne 57) {throw 'Invalid crash fixture'}
+$failures=[Collections.Concurrent.ConcurrentQueue[string]]::new()
+$scriptPath="$PSScriptRoot/Acceptance.ps1"
+'motion','write' | ForEach-Object -Parallel {
+    $ErrorActionPreference='Stop'
+    . $using:scriptPath
+    $stage=$_
+    $child=[Diagnostics.Process]::new()
+    $child.StartInfo.FileName=(Get-Process -Id $PID).Path
+    $child.StartInfo.UseShellExecute=$false
+    $child.StartInfo.CreateNoWindow=$true
+    $child.StartInfo.RedirectStandardInput=$true
+    $child.StartInfo.Arguments='-NoProfile -NonInteractive -Command "exit 43"'
+    try {
+        $null=$child.Start()
+        if (!$child.WaitForExit(10000) -or $child.ExitCode -ne 43) {throw 'Child exit fixture failed'}
+        try {
+            if ($stage -eq 'motion') {throw 'Motion sampler exited with 1'}
+            $child.StandardInput.WriteLine('status')
+            $child.StandardInput.Flush()
+        } catch {
+            Add-EngineFailure $using:failures $stage $child ($stage -eq 'write')
+        }
+    } finally {
+        $child.Dispose()
+    }
+}
+if ($failures.Count -ne 2) {throw 'Lost worker failure'}
+$player.presentP95.candidateMs=10
+$crash=Get-PlayerVerdict $data 'test' dx12 $failures.ToArray()
+if ($crash.status -ne 'failed' -or $crash.blocked.Count -ne 2) {throw 'Candidate crash was ignored'}
+$current=[Diagnostics.Process]::GetCurrentProcess()
+try {
+    Add-EngineFailure $failures 'sampler only' $current $false
+    Add-EngineFailure $null 'reference' $current $true
+    if ($failures.Count -ne 2) {throw 'Sampler or reference failure attributed to candidate'}
+    Add-EngineFailure $failures 'broken pipe' $current $true
+    if ($failures.Count -ne 3) {throw 'Lost contact with a live process was ignored'}
+} finally {
+    $current.Dispose()
+}
 'Acceptance checks passed'
