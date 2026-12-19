@@ -241,7 +241,7 @@ struct Channel {
     int scaling{}, subtype{}, sharpness{};
     float target{}, ratio{};
     bool supports4{}, fast{}, adaptive{}, clip{}, nosync{}, vrr{}, hdr{}, dxgi{}, followRefresh{};
-    std::atomic<bool> stop{}, pause{}, hide{};
+    std::atomic<bool> stop{}, hide{};
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
 };
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
@@ -318,7 +318,7 @@ int hostSession(Channel& c) {
         return WorkerFailed;
     }
     HWND hwnd = c.hwnd;
-    bool paused = true, hidden = c.hide;
+    bool started = false, hidden = c.hide;
     bool arrangeBackdrop = false;
     Report previous;
     ULONGLONG deadline = 0;
@@ -331,8 +331,7 @@ int hostSession(Channel& c) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        bool pause = c.pause;
-        if (!pause && (paused || hidden != c.hide)) {
+        if (!started || hidden != c.hide) {
             hidden = c.hide;
             float target = c.target;
             if (c.followRefresh) {
@@ -372,7 +371,7 @@ int hostSession(Channel& c) {
                   float(c.factor), target, c.flowScale, c.clip, false, false, false, sync, c.latency, c.vrr, c.hdr,
                   capture, c.queue, c.osd && !hidden, 0, 0, 0, 0, 0, 0, false, 0);
         }
-        if (pause != paused) {
+        if (!started) {
             {
                 std::lock_guard lock(reportMutex);
                 lastReport = {};
@@ -380,24 +379,24 @@ int hostSession(Channel& c) {
             if (!alive(hwnd, c.pid) || c.stop) {
                 return Ok;
             }
-            if (!activate(hwnd) && !pause) {
+            if (!activate(hwnd)) {
                 return InitFailed;
             }
-            arrangeBackdrop = modern && c.dxgi && !pause;
+            arrangeBackdrop = modern && c.dxgi;
             if (arrangeBackdrop) {
                 waitForDxgiOutput(c, parent.get());
             }
-            paused = pause;
+            started = true;
             previous = {};
             deadline = GetTickCount64() + 8000;
-            c.state = int(paused);
+            c.state = 0;
         }
         Report r;
         {
             std::lock_guard lock(reportMutex);
             r = lastReport;
         }
-        if (!paused) {
+        {
             if (r.error || (r.status < 0 && GetTickCount64() > deadline)) {
                 return InitFailed;
             }
@@ -423,6 +422,26 @@ int hostSession(Channel& c) {
             }
         }
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+    }
+    // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
+    // 只在本子进程中泵消息，等待有上限，父进程仍保留超时回收。
+    if (started && c.stop && alive(hwnd, c.pid) && previous.status == 2) {
+        activate(hwnd);
+        auto until = GetTickCount64() + 900;
+        while (GetTickCount64() < until) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            {
+                std::lock_guard lock(reportMutex);
+                if (lastReport.status <= 0) {
+                    break;
+                }
+            }
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
+        }
     }
     return Ok;
 }
@@ -559,7 +578,7 @@ void waitForDxgiOutput(Channel& c, HANDLE parent) {
     auto adapters = gpuAdapters(c.hwnd);
     auto process = GetCurrentProcess();
     auto initial = presentCount(adapters, process);
-    while (!c.stop && !c.pause && GetTickCount64() < deadline) {
+    while (!c.stop && GetTickCount64() < deadline) {
         if (WaitForSingleObject(parent, 20) != WAIT_TIMEOUT || !alive(c.hwnd, c.pid)) {
             break;
         }
@@ -569,6 +588,8 @@ void waitForDxgiOutput(Channel& c, HANDLE parent) {
     }
 }
 
+// 仅供父进程区分手动暂停和正常退出，不是子进程的退出码。
+constexpr int manualPause = -2;
 int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr, HWND hwnd = nullptr, DWORD pid = 0,
              const Config* cfg = nullptr, bool* supports4 = nullptr) {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
@@ -586,6 +607,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         wcscpy_s(c.library, library.c_str());
     }
     c.parent = GetCurrentProcessId();
+    if (host) {
+        c.hide = host->hide.load();
+    }
     if (cfg) {
         c.hwnd = hwnd;
         c.pid = pid;
@@ -645,8 +669,10 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
     std::optional<std::vector<GpuAdapter>> adapters;
     ULONGLONG lastSample = 0, lastProgress = 0;
     int64_t lastGpu = -1, lastFrames = -1;
+    bool pausing = false;
     while (WaitForSingleObject(child.get(), 25) == WAIT_TIMEOUT) {
-        if (stop.stop_requested() && !c.stop) {
+        if (!c.stop && (stop.stop_requested() || (host && host->pause))) {
+            pausing = !stop.stop_requested();
             c.stop = true;
             deadline = GetTickCount64() + 500;
             if (host) {
@@ -661,7 +687,6 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (!host || c.stop) {
             continue;
         }
-        c.pause = host->pause.load();
         c.hide = host->hide.load();
         Report r{c.state, c.width, c.height, c.outWidth, c.outHeight};
         auto now = GetTickCount64();
@@ -706,12 +731,15 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                         {"height", r.height},
                         {"output_width", r.outWidth},
                         {"output_height", r.outHeight},
-                        {"generation", {{"model", model}}}});
+                        {"generation", {{"model", model}, {"fast", c.fast}}}});
     }
     DWORD code{};
     // An unexpected process exit can have the same exit code as a successful probe.
     if (!GetExitCodeProcess(child.get(), &code) || code >= std::size(messages) || c.result != int(code)) {
         return WorkerFailed;
+    }
+    if (!code && pausing) {
+        return manualPause;
     }
     if (!code && !host) {
         library = c.library;
@@ -817,9 +845,23 @@ void runLsfg(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, const Confi
     if (library.empty()) {
         throw std::runtime_error("engine.lsfgMissing");
     }
-    int code = isolated(library, stop, &host, hwnd, pid, &cfg);
-    if (code) {
-        throw std::runtime_error(lsfgMessage(code));
+    // Activate 是异步切换，旧会话的结束回调没有代次，快速恢复时可能被当成新会话失败。
+    // 等旧进程完成 UnInit 后再报告暂停。恢复时重新核对安装，停止和目标关闭优先。
+    while (!stop.stop_requested() && alive(hwnd, pid)) {
+        int code = isolated(library, stop, &host, hwnd, pid, &cfg);
+        if (stop.stop_requested() || code == Ok) {
+            return;
+        }
+        if (code != manualPause) {
+            throw std::runtime_error(lsfgMessage(code));
+        }
+        publish(host, {{"state", "paused"}, {"renderer", "lsfg"}});
+        while (host.pause && !stop.stop_requested() && alive(hwnd, pid)) {
+            Sleep(25);
+        }
+        if (!stop.stop_requested() && alive(hwnd, pid)) {
+            publish(host, {{"state", "resuming"}, {"renderer", "lsfg"}});
+        }
     }
 }
 } // namespace chihaya

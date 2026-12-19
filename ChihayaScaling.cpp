@@ -1165,7 +1165,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         mode.enabled(fly);
         smart.enabled(advancedFg);
         motion.enabled(fly && !smart.checked());
-        fast.enabled(fly && !smart.checked());
+        // LSFG 直接把 Fast 交给 DLL，不受 FlyHigh 智能调节的限制。
+        fast.enabled((edit && useLsfg()) || (fly && !smart.checked()));
         for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
         cursor.enabled(edit && !vulkan && api.value() == 0);
         if (vulkan) {

@@ -392,19 +392,22 @@ try {
     if ($Lsfg) {
         [ChihayaControls]::Select(280,190,3)
         if ([ChihayaControls]::Count(280,230) -ne 4 -or [ChihayaControls]::Enabled(280,272)) {throw "LSFG controls"}
+        if (![ChihayaControls]::Enabled(386,316)) {throw 'LSFG Fast disabled'}
+        if (![ChihayaControls]::Checked(386,316)) {[ChihayaControls]::Click(386,316)}
         [ChihayaControls]::Select(280,230,1)
         [ChihayaControls]::Select(720,230,7)
         [ChihayaControls]::Page(7)
         [ChihayaControls]::Click(804,308)
         [ChihayaControls]::Select(280,304,1)
         [ChihayaControls]::Page(0)
-        $null=Wait-UiEvent {param($s) $s.saved.FrameModel -eq 3 -and $s.saved.Mode -eq 1 -and $s.saved.Filter -eq 7} "LSFG save"
+        $null=Wait-UiEvent {param($s) $s.saved.FrameModel -eq 3 -and $s.saved.Mode -eq 1 -and $s.saved.Filter -eq 7 -and $s.saved.Fast} "LSFG save"
         $process.Refresh()
         if ($process.Modules.ModuleName -contains 'Lossless.dll') {throw "Loaded before start"}
         Stop-TestUi
         $process=Start-TestUi
         Wait-Lsfg
         if ([ChihayaControls]::Index(280,190) -ne 3 -or [ChihayaControls]::Index(280,230) -ne 1 -or
+            ![ChihayaControls]::Checked(386,400) -or
             [ChihayaControls]::Index(720,230) -ne 7 -or $process.Modules.ModuleName -contains 'Lossless.dll') {throw "LSFG restore"}
         Stop-TestUi
         $prefs=Get-Content -Raw "$root/settings.yml"
@@ -428,6 +431,7 @@ try {
             if ($index -eq 4) {
                 [ChihayaControls]::Select(280,230,1)
                 [ChihayaControls]::Select(720,230,0)
+                [ChihayaControls]::Click(386,316)
             }
             [ChihayaControls]::Click(760,88)
             $request=(Wait-UiEvent {param($s) $s.request} "$name launch").request
@@ -435,6 +439,8 @@ try {
             $live=Wait-UiEvent {param($s) $s.state -eq 'running'} "$name session"
             $process.Refresh()
             $child=Get-Process -Id $live.worker_pid
+            $expectedFast=$index -in 3,5
+            if ($request.fast -ne $expectedFast -or $live.generation.fast -ne $expectedFast) {throw "$name Fast dispatch"}
             if (($index -ne 0 -and $request.model -ne $name) -or ($index -eq 3 -and !$request.adaptive) -or
                 ($index -eq 4 -and $request.factor -ne 3) -or $request.fg -ne ($index -ne 0) -or
                 $live.scaling -ne [int]($index -ne 4) -or $live.output_width -le 0 -or
@@ -443,10 +449,17 @@ try {
                 $child.Modules.ModuleName -notcontains 'Lossless.dll') {throw "$name dispatch"}
             if ($index -eq 3) {
                 [ChihayaControls]::Click(640,88)
-                $null=Wait-UiEvent {param($s) $s.state -eq 'paused'} "LSFG pause"
+                $null=Wait-UiEvent {param($s) $s.state -eq 'paused' -and !$s.worker_pid} "LSFG pause"
+                if (!$child.WaitForExit(2000)) {throw 'LSFG pause did not release the previous worker'}
+                $child.Dispose()
                 [ChihayaControls]::Click(640,88)
                 $form.Activate()
-                $null=Wait-UiEvent {param($s) $s.state -eq 'running'} "LSFG resume"
+                $resumed=Wait-UiEvent {param($s) $s.state -eq 'running'} "LSFG resume"
+                $child=Get-Process -Id $resumed.worker_pid
+                if ($resumed.generation.model -ne $name -or !$resumed.generation.fast -or $child.Modules.ModuleName -notcontains 'Lossless.dll') {
+                    throw 'LSFG resume did not restore the selected model'
+                }
+                $result['pauseAndResume']=$true
             }
             [ChihayaControls]::Click(760,88)
             $null=Wait-UiEvent {param($s) !$s.active} "$name stop"
@@ -455,6 +468,7 @@ try {
             $caseName=@{3='LS1andLSFG31Dispatch';5='LS1andLSFG4Dispatch';4='LSFG2Dispatch';0='LS1Dispatch'}[$index]
             $result[$caseName]=$true
         }
+        $result['lsfgFast']=$true
         [ChihayaControls]::Select(720,230,0)
         [ChihayaControls]::Click(386,150)
         [ChihayaControls]::Select(280,190,2)
