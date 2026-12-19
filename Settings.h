@@ -58,6 +58,7 @@ struct Config {
     bool evenSource, halfFast, autoSpread, arrival;
     std::string anchor, tuneCache;
     int filter, factor, queue, latency, lsFlowScale;
+    bool lsFill{};
     const LosslessFilter* scaling{};
     bool lossless() const {
         return scaling || (fg && isLsfg(model));

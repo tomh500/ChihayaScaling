@@ -539,6 +539,8 @@ Config::Config(const Json& j) {
         automaticRenderer=cursorWarp=autotune=smart=followRefresh=false;
         regions=Json::array();
     }
+    // full 控制项目的预览和全屏输出。旧配置未指定 DLL 适配方式时继续保持宽高比。
+    lsFill = j.value("ls_fill", false);
     queue = std::clamp(j.value("queue", 3), 1, 3);
     latency = std::clamp(j.value("latency", 2), 1, 3);
     target = std::clamp(j.value("target", 120.), 24., 360.);
