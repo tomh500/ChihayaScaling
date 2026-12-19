@@ -489,7 +489,7 @@ static bool updateMode(Host& host, std::stop_token stop, Config& c, Network& net
         return false;
     }
     commit(next);
-    if (c.fg && !c.frayxel) {
+    if (c.fg && !c.frayxel && !c.fsrGenerate) {
         selectKernel(net, convolutionMode(next));
     }
     c.plusOptimizations = next.plusOptimizations;
@@ -1004,7 +1004,7 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
         } catch (const std::exception&) {}
     }
-    if (c.fg && !c.frayxel) {
+    if (c.fg && !c.frayxel && !c.fsrGenerate) {
         loadGraph();
         auto format = bgra;
         if (c.nativeHdr) {
@@ -1171,6 +1171,12 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     double displayMs = 0, lastArrival = 0, lastPointer = 0;
     DXGI_FRAME_STATISTICS previousStats{};
     const bool direct = native && c.fg && !c.frayxel && !cross && !c.dxgi && !c.hdr && !c.pacer;
+    auto scaleName = [&]() -> const char* {
+        if (c.fsrUpscale) {
+            return "fsr3-3.1.6";
+        }
+        return c.scaleShader();
+    };
     Render12* captureOutput = nullptr;
     if (direct) {
         captureOutput = output12.get();
@@ -1210,7 +1216,8 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 visible = false;
                 manual = host.pause.load();
                 publish(host, {{"state", "paused"}, {"manual", manual}, {"frames", frames},
-                               {"plus_optimizations",c.plusOptimizations},{"scale_shader",c.scaleShader()}});
+                               {"plus_optimizations",c.plusOptimizations},
+                               {"scale_shader",scaleName()}});
             }
             // 暂停期间直接归还池里的旧帧，恢复后的第一秒不累计这段丢帧。
             if (cap.pending) {
@@ -1320,6 +1327,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
         double slept = 0;
         int before = generated;
         surface = 0;
+        // FlyHigh 有帧对时需要先判切镜，Frayxel 独立插帧时只对真实帧执行一次重建。
+        if (c.fsr3() && (c.frayxel || !c.fg || !havePair)) {
+            output12->temporal(dt);
+        }
         if (c.frayxel) {
             auto mask=output12->frayxel(cap.pts,!havePair,meter.pair,meter.mid);
             slept = presentFrayxel(
@@ -1386,16 +1397,41 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 factor = 1;
                 late = true;
             }
-            if (gov.shed) factor = frames % 2 ? std::min(factor, 2) : 1;
+            if (gov.shed) {
+                if (frames % 2) {
+                    factor = std::min(factor, 2);
+                } else {
+                    factor = 1;
+                }
+            }
             double sceneBudget = std::clamp((period * 1.1 - age) * 0.15, 0., 1.5);
-            if (factor > 1 && (native ? output12->cut(net, sceneBudget) :
-                               sceneCut(ctx.get(), net, previous.view.get(), a.view.get(), sceneBudget))) {
+            bool cut = false;
+            if (factor > 1 && !c.fsrGenerate) {
+                if (native) {
+                    cut = output12->cut(net, sceneBudget);
+                } else {
+                    cut = sceneCut(ctx.get(), net, previous.view.get(), a.view.get(), sceneBudget);
+                }
+            }
+            if (cut) {
                 ++cuts;
                 resetHistory();
                 factor = 1;
             }
-            double interval = std::min(40., dropped ? std::min(dt, period) : dt);
-            double spread = c.responsive ? (c.pacer ? 0.65 : 0.55) : 1.;
+            if (c.fsr3()) {
+                output12->temporal(dt);
+            }
+            double interval = std::min(40., dt);
+            if (dropped) {
+                interval = std::min(interval, period);
+            }
+            double spread = 1.;
+            if (c.responsive) {
+                spread = 0.55;
+                if (c.pacer) {
+                    spread = 0.65;
+                }
+            }
             if (c.evenSource) {
                 interval = std::clamp(cadence.budgetMs(), 1., 40.);
             }
@@ -1410,12 +1446,20 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                     if (generated == before) ++guard.bypassed;
                     break;
                 }
-                auto query = !native && i == 1 ? sampleGpu(meter, d.get(), ctx.get()) : nullptr;
-                if (native)
+                FrameTime* query = nullptr;
+                ID3D11Query* split = nullptr;
+                if (!native && i == 1) {
+                    query = sampleGpu(meter, d.get(), ctx.get());
+                    if (query) {
+                        split = query->split.get();
+                    }
+                }
+                if (native && !c.fsrGenerate) {
                     output12->generate(net, i, factor, meter.pair, meter.mid);
-                else
+                } else if (!native) {
                     interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(), middle.target.get(),
-                            a.w, a.h, i, factor, query ? query->split.get() : nullptr);
+                                a.w, a.h, i, factor, split);
+                }
                 if (query) {
                     ctx->End(query->end.get());
                     ctx->End(query->clock.get());
@@ -1428,7 +1472,10 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 }
                 ++generated;
                 // Space phases within the source interval without accumulating delay.
-                auto deadline = now + std::chrono::duration<double, std::milli>(due - (c.responsive ? age : 0));
+                if (c.responsive) {
+                    due -= age;
+                }
+                auto deadline = now + std::chrono::duration<double, std::milli>(due);
                 double wait = milliseconds();
                 waitMs(timer.get(), std::chrono::duration<double, std::milli>(deadline - Clock::now()).count());
                 slept += milliseconds() - wait;
@@ -1573,7 +1620,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                            {"output_height", dst.h},
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
-            report["scale_shader"] = c.scaleShader();
+            report["scale_shader"] = scaleName();
+            if (c.fsr3()) {
+                report["fsr3"] = {{"version","3.1.6"},{"upscale",c.fsrUpscale},{"generate",c.fsrGenerate},
+                                  {"motion","block-sad"},{"depth","plane"},{"jitter",false}};
+            }
             report["pacer"] = nullptr;
             if (c.fg && c.pacer) {
                 report["pacer"] = {{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
@@ -1581,6 +1632,8 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
             if (c.frayxel) {
                 report["generation"] = c.frayxelStats(a.w,a.h,output12->frayxelBytes());
+            } else if (c.fsrGenerate) {
+                report["generation"] = {{"model","fsr3"},{"width",a.w},{"height",a.h},{"factor",2}};
             } else if (c.fg) {
                 Json warmup = nullptr;
                 if (warmupMs > 0) {

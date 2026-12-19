@@ -17,7 +17,7 @@ const Json defaults = Json::parse(R"({
     "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
     "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
     "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":1, "Corner":0, "Color":0,
-    "CustomPreset":false,
+    "CustomPreset":false, "Fsr3Upscale":false, "Fsr3Generate":false,
     "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
     "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
@@ -137,6 +137,7 @@ Json preset(Json s, int index) {
     require(index >= 0 && index < 4);
     auto p = options[index];
     s.update({{"FrameModel", p.model},
+              {"Fsr3Upscale", false}, {"Fsr3Generate", false},
               {"MotionSize", p.size},
               {"Mode", p.mode},
               {"Target", p.target},
@@ -155,7 +156,7 @@ Json preset(Json s, int index) {
 Json request(const Json& profile) {
     auto s = settings(profile);
     // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
-    bool fx=s["Generate"]==true && s["FrameEngine"]==1;
+    bool fx=s["Generate"]==true && s["FrameEngine"]==1 && s["Fsr3Generate"]!=true;
     bool ai=fx && s["FxVersion"]==2;
     bool dx11=fx && (ai || s["FxBackend"]==1);
     const char* engine = "flyhigh";
@@ -192,7 +193,7 @@ Json request(const Json& profile) {
     auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
     Json gpu = s["GpuId"];
     if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
-    return {{"command", "start"},
+    Json result = {{"command", "start"},
             {"renderer", s["Renderer"]},
             {"backend", pick("Backend", {"dx12", "vulkan"})},
             {"autotune", s["Autotune"]},
@@ -259,6 +260,14 @@ Json request(const Json& profile) {
             {"clip", s["Clip"]},
             {"cursor", s["Cursor"]},
             {"show", s["Show"]}};
+    // 独立字段保留已有滤镜与模型编号，旧配置的协议结果不增加新键。
+    if (s["SuperResolutionEnabled"] == true && s["Fsr3Upscale"] == true) {
+        result["fsr3_upscale"] = true;
+    }
+    if (s["Generate"] == true && s["Fsr3Generate"] == true) {
+        result["fsr3_generate"] = true;
+    }
+    return result;
 }
 
 namespace {
@@ -511,6 +520,27 @@ Config::Config(const Json& j) {
     target = std::clamp(j.value("target", 120.), 24., 360.);
     strength = std::clamp(j.value("strength", 0.85f), 0.f, 1.5f);
     ratio = j.value("ratio", 0.f);
+    fsrUpscale = j.value("fsr3_upscale", false);
+    fsrGenerate = fg && j.value("fsr3_generate", false);
+    if (fsr3()) {
+        if (automaticRenderer) {
+            renderer = "dx12";
+        }
+        if (renderer != "dx12" || hdr || captureOnly || (fsrGenerate && frayxel)) {
+            throw std::runtime_error("engine.fsrMode");
+        }
+    }
+    if (fsrUpscale) {
+        filter = 1;
+        sharp = nearest = false;
+    }
+    if (fsrGenerate) {
+        // AMD 3.x 每对真实帧只生成一个中间帧，不运行 FlyHigh 档位搜索或调优。
+        factor = 2;
+        model = "fsr3";
+        ladder = warmup = autotune = smart = pacer = adaptive = false;
+        staticHud = cursorWarp = contrail = false;
+    }
 }
 
 Json Config::frayxelStats(int w,int h,uint64_t bytes) const {

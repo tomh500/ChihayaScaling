@@ -40,7 +40,7 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                     break;
                 }
                 std::string_view key = e.what();
-                if (!cfg.frayxel && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
+                if (!cfg.frayxel && !cfg.fsr3() && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
                     key == "engine.dx12") {
                     cfg.renderer = "dx11";
                     cfg.transfer = 1;

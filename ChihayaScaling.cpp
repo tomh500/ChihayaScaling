@@ -199,17 +199,35 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     // 预设收进一个下拉框，避免四个大按钮把主页面首屏切碎。
     ui::ComboBox presetChoice(form, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
     ui::CheckBox fg(form, tr("generation")), sr(form, tr("scaling")), fast(form, tr("fast"));
-    ui::ComboBox frameEngine(form,choices({"FlyHigh","Frayxel"}));
     ui::ComboBox fxVersion(form,choices({"fxStandard","fxPerformance","AI"}));
     ui::ComboBox fxMode(form,choices({"fixed2","fixed3","fixed4"}));
     ui::CheckBox fxWide(form,tr("fxWide")), fxPixel(form,tr("fxPixel"));
     ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
+    auto temporalChoices = [](std::initializer_list<const char*> keys, [[maybe_unused]] const char* name) {
+        auto items = choices(keys);
+#ifdef CHI_FSR3
+        items.items.push_back(tr(name));
+#endif
+        return items;
+    };
+    auto modelChoices = [&] { return temporalChoices({"FlyHigh", "Frayxel"}, "fsr3Fg"); };
+    auto filterChoices = [&] { return temporalChoices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}, "fsr3Sr"); };
+    // 选项位置随其他插件改变，不持久化到 FrameModel 或 Filter。
+#ifdef CHI_FSR3
+    const int fsrModelIndex = int(modelChoices().items.size()) - 1;
+    const int fsrFilterIndex = int(filterChoices().items.size()) - 1;
+#else
+    constexpr int fsrModelIndex = -2, fsrFilterIndex = -2;
+#endif
+    ui::ComboBox frameEngine(form, modelChoices());
     ui::ComboBox mode(form, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
     ui::ComboBox motion(
         form, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800", "motionNative"}));
 
     ui::ComboBox quality(form, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
-    ui::ComboBox filter(form, choices({"sharp", "linear", "nearest", "lanczos", "fsr", "nis", "bicubic"}));
+    ui::ComboBox filter(form, filterChoices());
+    auto amdFg = [&] { return fg.checked() && frameEngine.value() == fsrModelIndex; };
+    auto amdActive = [&] { return amdFg() || (sr.checked() && filter.value() == fsrFilterIndex); };
     ui::Slider strength(form);
 
     ui::ComboBox api(form, choices({"wgc", "desktop"})), full(form, choices({"preview", "fullscreen"}));
@@ -752,7 +770,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto update = [&] {
         bool edit = !running;
         bool fx=usingFx();
-        bool fly=edit && fg.checked() && !fx;
+        bool fly=edit && fg.checked() && !fx && !amdFg();
+        bool fsr=amdActive();
+        if (fsr && !fx) {
+            if (renderer.value() != 2) {
+                renderer.value(2);
+            }
+            if (hdr.checked()) {
+                hdr.checked(false);
+            }
+        }
         editHud.active = section == 4 && edit;
         for (auto b : regionTools) b->enabled(edit);
         frameEngine.enabled(edit && fg.checked());
@@ -775,7 +802,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool vulkan=usingVulkan();
         gpu.enabled(edit && !vulkan);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
-        renderer.enabled(edit && !fx);
+        renderer.enabled(edit && !fx && !fsr);
         transfer.enabled(!vulkan && canTransfer && (fx || renderer.value() != 0));
         limit.enabled(!vulkan && canTransfer);
         fallback.enabled(edit && !vulkan);
@@ -790,7 +817,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool quick = cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
         bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
         bool usingLadder = model.value() == 1 && ladder.checked() && !vulkan;
-        tune.enabled(edit && !vulkan && !fx);
+        tune.enabled(edit && !vulkan && !fx && !amdFg());
         ladder.enabled(advancedFg && model.value() == 1);
         passes.enabled(fly && !usingLadder);
         warmup.enabled(advancedFg && !usingLadder);
@@ -804,10 +831,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
         bool canMap = edit && !vulkan && (api.value()==0 || full.value()==1);
         pointerScale.enabled(canMap && independent.checked());
-        bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
+        bool variable = fly && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx);
+        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx && !fsr);
         clip.enabled(edit && full.value() == 1);
         screen.enabled(edit && full.value() == 1);
         independent.enabled(canMap);
@@ -815,11 +842,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         updateQuality();
         quality.enabled(edit && sr.checked());
         filter.enabled(edit && sr.checked());
-        strength.enabled(edit && sr.checked() && (f == 0 || f == 4 || f == 5));
-        for (auto b : {&model, &mode}) b->enabled(edit && fg.checked());
+        strength.enabled(edit && sr.checked() && (f == 0 || f == 4 || f == 5 || f == fsrFilterIndex));
+        model.enabled(fly);
+        mode.enabled(fly);
         smart.enabled(advancedFg);
-        motion.enabled(edit && fg.checked() && !smart.checked());
-        fast.enabled(edit && fg.checked() && !smart.checked());
+        motion.enabled(fly && !smart.checked());
+        fast.enabled(fly && !smart.checked());
         for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
         cursor.enabled(edit && !vulkan && api.value() == 0);
         if (vulkan) {
@@ -878,6 +906,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return v;
         };
         Json next = cfg;
+#ifdef CHI_FSR3
+        next["Fsr3Generate"] = frameEngine.value() == fsrModelIndex;
+        next["Fsr3Upscale"] = filter.value() == fsrFilterIndex;
+#endif
+        if (frameEngine.value() != fsrModelIndex) {
+            next["FrameEngine"] = frameEngine.value();
+        }
+        if (filter.value() != fsrFilterIndex) {
+            next["Filter"] = filter.value();
+        }
         int device = gpu.value();
         next.update({{"Smart", smart.checked()},
                     {"SceneGuard", scene.checked()},
@@ -896,7 +934,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"PointerScale", number(pointerScale, 50, 300, 100)},
                     {"Font", number(fontSize, 12, 36, 18)}});
         next.update({{"Generate", fg.checked()},
-                    {"FrameEngine",frameEngine.value()},{"FxVersion",fxVersion.value()},
+                    {"FxVersion",fxVersion.value()},
                     {"FxMode",fxMode.value()},{"FxBackend",fxBackend.value()},
                     {"FxWide",fxWide.checked()},{"FxPixel",fxPixel.checked()},
                     {"FrameModel", model.value()},
@@ -904,7 +942,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"Mode", mode.value()},
                     {"Fast", fast.checked()},
                     {"SuperResolutionEnabled", sr.checked()},
-                    {"Filter", filter.value()},
                     {"Strength", strength.value()},
                     {"Dxgi", api.value() == 1},
                     {"Full", full.value() == 1},
@@ -956,7 +993,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.past.clear();
         editHud.future.clear();
         fg.checked(cfg["Generate"]);
-        frameEngine.value(cfg["FrameEngine"]);
+        if (fsrModelIndex >= 0 && cfg["Fsr3Generate"] == true) {
+            frameEngine.value(fsrModelIndex);
+        } else {
+            frameEngine.value(cfg["FrameEngine"]);
+        }
         fxMode.value(cfg["FxMode"]);
         fxVersion.value(cfg["FxVersion"]);
         int fxApi = cfg["FxBackend"];
@@ -979,7 +1020,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fast.checked(cfg["Fast"]);
         smart.checked(cfg["Smart"]);
         sr.checked(cfg["SuperResolutionEnabled"]);
-        filter.value(cfg["Filter"]);
+        if (fsrFilterIndex >= 0 && cfg["Fsr3Upscale"] == true) {
+            filter.value(fsrFilterIndex);
+        } else {
+            filter.value(cfg["Filter"]);
+        }
         strength.value(cfg["Strength"]);
         api.value(cfg["Dxgi"] == true);
         full.value(cfg["Full"] == true);
@@ -1143,6 +1188,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
         replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
+        replaceLabels(frameEngine,modelChoices());
         replaceLabels(fxVersion,choices({"fxStandard","fxPerformance","AI"}));
         replaceLabels(fxMode,choices({"fixed2","fixed3","fixed4"}));
         replaceLabels(anchor,choices({"auto","anchorHold","anchorContours","off"}));
@@ -1152,7 +1198,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
         replaceLabels(motion,choices({"followFast","motionAuto","height360","height480","height600","height800","motionNative"}));
         replaceLabels(quality,choices({"srCustom","srQuality","srBalanced","srFast"}));
-        replaceLabels(filter,choices({"sharp","linear","nearest","lanczos","fsr","nis","bicubic"}));
+        replaceLabels(filter,filterChoices());
         replaceLabels(api,choices({"wgc","desktop"}));
         replaceLabels(full,choices({"preview","fullscreen"}));
         replaceLabels(ratio,choices({"fit","one","half","two","integer"}));
@@ -1839,7 +1885,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (section == 0) {
             int lower = expanded ? 452 : 368;
             text(460,265,166,tr("strength")+"  "+std::to_string(strength.value()));
-            text(460,309,370,tr(sr.checked() ? "srHelp" : "srOff"),13);
+            const char* srHint = "srOff";
+            if (amdActive()) {
+                srHint = "fsr3Hint";
+            } else if (sr.checked()) {
+                srHint = "srHelp";
+            }
+            text(460,309,370,tr(srHint),13);
             const char* captureHint = "hint";
             if (usingVulkan()) {
                 captureHint = "gdiHint";
@@ -2094,11 +2146,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--sample-preview") return samplePreview();
         if (mode == L"--self-test") return testCore();
         if (mode == L"--model-test") return testModels();
+        if (mode == L"--fsr3-test" || mode == L"--fsr3-test-low") return testFsr3(mode.ends_with(L"-low"));
         if (mode!=L"--smoke" && !firstInstance()) return 0;
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception& e) {
         OutputDebugStringA(e.what());
-        if (mode == L"--smoke") fprintf(stderr, "%s\n", e.what());
+        if (mode == L"--smoke" || mode.starts_with(L"--fsr3-test")) fprintf(stderr, "%s\n", e.what());
         return 1;
     }
 }

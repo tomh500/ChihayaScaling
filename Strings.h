@@ -203,6 +203,16 @@ inline constexpr Translation dictionary[] = {
     {"nearest", "Nearest neighbor", "最近邻 · 像素画"},
     {"lanczos", "Lanczos 2", "Lanczos 2"},
     {"fsr", "AMD FSR 1 · EASU + RCAS", "AMD FSR 1 · 边缘重建与锐化"},
+    {"fsr3Sr", "AMD FSR 3.1.6 · Temporal", "AMD FSR 3.1.6 · 时域超分"},
+    {"fsr3Fg", "AMD FSR 3.1.6 · 2×", "AMD FSR 3.1.6 · 2 倍"},
+#ifdef CHI_FSR3
+    {"fsr3Hint", "Experimental · Estimated motion, flat depth · DX12 SDR", "实验性 · 估算运动向量、平面深度 · DX12 SDR"},
+#else
+    {"fsr3Hint", "FSR 3 unavailable in this build", "当前构建未包含 FSR 3"},
+#endif
+    {"engine.fsrMode", "FSR 3 needs DX12 and SDR output", "FSR 3 需要 DX12 和 SDR 输出"},
+    {"engine.fsrMissing", "AMD FSR 3.1.6 runtime unavailable", "无法加载 AMD FSR 3.1.6 运行库"},
+    {"engine.fsrFailed", "AMD FSR 3 initialization or dispatch failed", "AMD FSR 3 初始化或调度失败"},
     {"nis", "NVIDIA NIS · directional scaling", "NVIDIA NIS · 方向缩放"},
     {"bicubic", "Bicubic · Catmull-Rom", "双三次 · Catmull-Rom"},
     {"sync", "Sync mode", "同步模式"},

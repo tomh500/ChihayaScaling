@@ -4,7 +4,8 @@ param(
     [ValidateRange(2,100)][int]$Cycles=4,
     [ValidateRange(0,300)][int]$IdleSeconds=0,
     [string]$Candidate,
-    [switch]$Autotune
+    [switch]$Autotune,
+    [switch]$Fsr3
 )
 $ErrorActionPreference='Stop'
 if (!$Candidate) {$Candidate=& "$PSScriptRoot/Product.ps1"}
@@ -60,7 +61,7 @@ function Get-Sample($stage,$state) {
 }
 function Wait-Mode([bool]$mode,$stage,[bool]$paused=$false,[int]$minWidth=0) {
     $watch=[Diagnostics.Stopwatch]::StartNew()
-    $shader=if ($mode) {'lanczosPlus'} else {'lanczos'}
+    $shader=if ($Fsr3) {'fsr3-3.1.6'} elseif ($mode) {'lanczosPlus'} else {'lanczos'}
     for ($i=0;$watch.Elapsed.TotalSeconds -lt 40;$i++) {
         $form.BackColor=if ($i%2) {'DarkSeaGreen'} else {'SteelBlue'}
         [Windows.Forms.Application]::DoEvents()
@@ -71,6 +72,13 @@ function Wait-Mode([bool]$mode,$stage,[bool]$paused=$false,[int]$minWidth=0) {
         if ($minWidth -and $s.width -lt $minWidth) {continue}
         if ($paused -and $s.state -eq 'paused' -and $s.manual) {return Get-Sample $stage $s}
         if ($paused -or $s.state -ne 'running' -or $s.generated -lt 1) {continue}
+        if ($Fsr3) {
+            if ($s.renderer -ne 'dx12' -or $s.recovered -or $s.generation.model -ne 'fsr3' -or
+                !$s.fsr3.upscale -or !$s.fsr3.generate -or $s.autotune -or $s.tune_cache_hit) {
+                throw ($s | ConvertTo-Json -Compress)
+            }
+            return Get-Sample $stage $s
+        }
         if ($s.renderer -ne $Renderer -or $s.recovered -or $null -eq $s.generation.plus_nodes -or
             ($s.generation.plus_nodes -gt 0) -ne $mode) {throw ($s | ConvertTo-Json -Compress)}
         if ($Autotune -and !$mode -and $s.tune_cache_hit -ne ($stage -like 'restart-*')) {throw "Unexpected cache state $stage"}
@@ -84,6 +92,10 @@ try {
     $start=@{command='start';renderer=$Renderer;gpu_fallback=$false;hwnd="$($form.Handle)";pid=$PID
         fg=$true;model='flyhighfg2s';fast=$true;internal=1;filter=3;scene=$false;factor=2
         autotune=$Autotune.IsPresent;tune_cache=$cache}
+    if ($Fsr3) {
+        $start.fsr3_upscale=$true
+        $start.fsr3_generate=$true
+    }
     $null=Send-Command @{command='set_plus_optimizations';plus_optimizations=$true} 'engine.inactive'
     $null=Send-Command $start
     Wait-Mode $false 'start'

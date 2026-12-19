@@ -72,6 +72,15 @@ static const Words japanese = {
     {"two","最大 2×"},{"integer","整数倍"},{"filter","拡大方式"},{"sharp","輪郭適応拡大＋鮮鋭化"},
     {"linear","バイリニア"},{"nearest","最近傍 · ドット絵"},{"lanczos","Lanczos 2"},
     {"fsr","AMD FSR 1 · 輪郭再構成＋鮮鋭化"},{"nis","NVIDIA NIS · 方向別拡大"},{"bicubic","バイキュービック"},
+    {"fsr3Sr","AMD FSR 3.1.6 · 時間超解像"},{"fsr3Fg","AMD FSR 3.1.6 · 2 倍"},
+#ifdef CHI_FSR3
+    {"fsr3Hint","実験版 · 推定動きベクトルと平面深度 · DX12 SDR"},
+#else
+    {"fsr3Hint","このビルドでは FSR 3 は利用できません"},
+#endif
+    {"engine.fsrMode","FSR 3 には DX12 と SDR 出力が必要です"},
+    {"engine.fsrMissing","AMD FSR 3.1.6 ランタイムを読み込めません"},
+    {"engine.fsrFailed","AMD FSR 3 の初期化または実行に失敗しました"},
     {"sync","同期モード"},{"vsync","垂直同期"},{"nosync","低遅延 · ティアリング可"},{"vrr","VRR · ティアリング可"},
     {"start","開始"},{"stop","停止"},{"pause","一時停止"},{"resume","再開"},{"starting","GPU と映像取得を初期化中…"},
     {"paused","一時停止中 · ゲームに戻ると再開します"},{"saved","保存しました"},{"ready","準備完了 · {0} 件のウィンドウ"},
