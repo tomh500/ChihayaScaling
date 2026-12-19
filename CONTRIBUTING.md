@@ -144,7 +144,27 @@ $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 
 
 `-Ui` 启动独立的窗口和临时配置，使用 `--ui-probe` 限定目标窗口，验证选窗、预设、显卡、HUD 区域、启停、暂停恢复、热键和重启后的自动绑定。测试会在拖选时短暂移动并恢复鼠标，检查 F23、F24 的系统注册，向测试主窗直接发送热键通知。已被占用的热键保持未测。
 
-`-Capture` 仅执行指定模式。跨卡需要 `-Gpu` 提供另一块显卡的标识。`-Images` 用 WGC 读取两个测试进程的预览客户区，比较 8 位颜色通道绝对误差，平均值不超过 1，P99 不超过 4，同时核对缩放和尺寸。报告只保留数值。`base` 的验收线为原版行为一致率至少 98%，即同一轮至少通过 196/200 项。未测项保留在分母。`-RequireBase` 在未达标时报错，脚本不会修改 Git 分支。
+`-Capture` 仅执行指定模式。跨卡需要 `-Gpu` 提供另一块显卡的标识。`-Images` 用 WGC 读取两个测试进程的预览客户区，比较 8 位颜色通道绝对误差，平均值不超过 1，P99 不超过 4，同时核对缩放和尺寸。报告只保留数值。
+
+关闭 Plus 时按同一轮、同一后端分别验收。捕获至少 36/40、画面至少 36/40、插帧至少 54/60、协议至少 16/20、配置至少 24/30。未测保留在各自分母。UI 10 项和总计 200 项只作统计。`behavior.groups` 记录各组结果，旧字段 `requiredPasses` 为空。Plus 与局部重试仍只用于诊断。以上规则是项目的体验评估约定。
+
+`-PlayerEvidence` 可提供同一候选二进制的实测 JSON。每个后端独立填报，`source` 记录场景、硬件、证据文件，`pass` 表示已验证没有该问题，`fail` 表示发现该问题。黑屏、卡死、输入丢失、崩溃任一失败均否决，脚本捕获到候选进程失联或异常退出也会阻止通过。使用相同环境和场景下真实呈现帧间隔的 P95，候选最多比原版增加 10%。不要用采集帧龄或 GPU 计时替代。缺少玩家实测或有效帧时间时 `player.status` 为 `pending`，自动化功能测试可独立运行。`eligible` 表示分组达标且无已知否决项，最终玩家验证还需 `player.status` 为 `passed`。
+
+```json
+{
+  "candidateSha256": "替换为程序的 SHA-256",
+  "plusOptimizations": false,
+  "renderers": {
+    "dx12": {
+      "source": "替换为实测记录路径",
+      "blackScreen": "pending", "hang": "pending", "inputLoss": "pending", "crash": "pending",
+      "imageCorruption": "pending", "recovery": "pending", "startStop": "pending",
+      "inputResponse": "pending", "longSession": "pending",
+      "presentP95": {"source": "", "referenceMs": null, "candidateMs": null}
+    }
+  }
+}
+```
 
 `-Motion` 先按 FlyHigh 提交校验两端模型的权重、参数布局和计算图，再逐个运行 2×、3×、4×。每次使用 256×160 的同一组合成画面，色块左右移动 16 像素，开启快速模式，运动分辨率和输出比例都设为原生。通过 WGC 连续六秒采集预览中央的 48 行，只记录色块重心和实色宽度。每个相位连同两个端点至少观测到三次，重心误差不超过 1.5 像素，实色宽度在 54 至 68 像素之间，状态计数至少覆盖 15 个输入间隔，实际生成量达到理论值的 90%。参考端未达到这些条件时保留未测。原版可能每次启动都需一分钟以上，九组对照可能超过十分钟。
 
@@ -152,7 +172,11 @@ $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 
 
 `-ModelWorkers` 默认为 1，可设为 2 或 3，让不同模型的 `-Motion` 和 `-Scenes` 各自捕获独立测试窗口。其他组仍串行运行。并发会影响 GPU 计时和调度，性能比较请使用串行测试。
 
-将上例的 `-Report .\_work\parity.json` 换成 `-AllRenderers -Performance -ComparePlus -Report .\_work\round`，即可先串行测量 GPU 耗时，再分别对普通版和实验版执行三种后端的行为对照。`-BasedCandidate` 可额外指定一份对照程序参与性能测试。性能按 FluxScale 的 GPU 耗时中位数除以对应程序的中位数计算，不能据此推算端到端延迟。`-RequireBase` 仅检查普通版三种后端各自的行为通过数，实验版保留所有失败和未测项供诊断。
+将上例的 `-Report .\_work\parity.json` 换成 `-AllRenderers -Performance -ComparePlus -Report .\_work\round`，即可先串行测量性能，再分别对普通版和实验版执行三种后端的行为对照。`-BasedCandidate` 可额外指定一份对照程序。`-RequireBase` 检查普通版各 DirectX 后端的分组和已知否决项，指定 `-Performance` 时同时检查各后端 `performancePass`。每轮使用新的报告前缀。
+
+`Performance.ps1` 保留原始首轮 GPU 耗时比 `percent` 和 Plus 门槛。关闭 Plus 时，每条 DirectX 路径另采 `-PerformancePairs` 对，单独运行该脚本用 `-Pairs`。默认 5 对，最多 12 对。每对依次重启原版和候选进程，交替先后，使用同一显卡、WGC、720p 和 FG2s 2 倍插帧。每进程预热 3 秒后统计至少 15 秒。只把进程级统计量作为样本。GPU 指标取原版耗时中位数除以候选耗时中位数，输出 FPS 取候选均值除以原版均值。内部 `reportedDelayMs` 不代表玩家操作延迟。Vulkan 使用 GDI，单列诊断。
+
+`pairedRuns` 保留原始配对，`equivalence` 分别报告两项指标的几何均值比及双侧 90% 置信区间。对正值比取自然对数，以自由度 `n-1` 的 Student t 分布求均值区间后取指数。两项区间都完整落在含边界的 0.80 到 1.25 才判等效。整个区间高于 1.25 时单列 `superior`，低于 0.80 时为 `inferior`，跨界为 `inconclusive`。少于 5 对或无效数据均不能通过。此方法要求配对样本近似独立，测量时请关闭其他 GPU 负载。运行 `pwsh -File tests/Acceptance.Tests.ps1` 可复核边界，不需要显卡和参照程序。
 
 日常跟进以 `-ComparePlusPerformance` 代替 `-ComparePlus`，在同轮对比开关性能并只用关闭状态执行完整行为对照。可附加 `-IncludeVulkan` 记录 Windows Vulkan 性能。`tests/Switch.ps1 -Renderer dx12 -Autotune` 另测连续切换、暂停、恢复、最小化、停止和重启，并记录私有内存、句柄、GDI 与 USER 对象。其余后端可换用 `dx11-enhanced`、`dx11` 和 `vulkan`，Vulkan 不支持 `-Autotune`。
 
