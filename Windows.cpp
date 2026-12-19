@@ -331,6 +331,10 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
     ScreenToClient(h,&pt);
     bool enabled = IsWindowEnabled(h);
     bool active = enabled && (PtInRect(&r,pt) || GetFocus()==h);
+    // 下拉框用边框表示焦点，鼠标离开后底色仍要淡出。
+    if (kind == 1) {
+        active = enabled && trackingInputs.contains(h) && PtInRect(&r,pt);
+    }
     float hover = transitions[h].sample(float(active));
     if (hover != float(active)) {
         queueFrame(h);
@@ -382,6 +386,12 @@ static LRESULT CALLBACK inputProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR kin
             Gdiplus::SolidBrush brush(fill);
             Gdiplus::Pen pen(edge,1.f);
             g.FillPath(&brush,&path);
+            // 与普通按钮相同，悬停时逐渐叠加 9% 强调色。
+            if (hover > 0.f) {
+                Gdiplus::SolidBrush tint(Gdiplus::Color(
+                    static_cast<BYTE>(23.f * hover + .5f), focus.GetR(), focus.GetG(), focus.GetB()));
+                g.FillPath(&tint,&path);
+            }
             g.DrawPath(&pen,&path);
         }
         SetTextColor(dc,fg);
