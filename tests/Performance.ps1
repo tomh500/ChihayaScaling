@@ -6,6 +6,9 @@ param(
     [switch]$PlusOptimizations,
     [switch]$ComparePlus,
     [switch]$IncludeVulkan,
+    [switch]$Quick,
+    [ValidateSet(0,192,240,288)][int]$FsfgHeight=0,
+    [ValidateRange(2,4)][int]$Multiplier=2,
     [string]$BasedCandidate="",
     [ValidateRange(1,12)][int]$Pairs=5,
     [guid]$RoundId=[guid]::NewGuid()
@@ -14,6 +17,7 @@ $ErrorActionPreference="Stop"
 . "$PSScriptRoot/Acceptance.ps1"
 if ($PlusOptimizations -and $ComparePlus) {throw 'Select either a Plus-only run or a paired comparison'}
 if (!$Candidate) { $Candidate=& "$PSScriptRoot/Product.ps1" }
+if (!$FsfgHeight -and $Multiplier -ne 2) {throw 'Select an FSFG height for 3x or 4x'}
 Add-Type -AssemblyName System.Windows.Forms
 $spec=Get-Content "$PSScriptRoot/Parity.json" -Raw | ConvertFrom-Json
 if ((Get-FileHash $ReferenceEngine).Hash -ne $spec.referenceSha256) {throw 'Reference hash mismatch'}
@@ -26,6 +30,14 @@ if ($ComparePlus -or $PlusOptimizations) {$runs.plus=$Candidate}
 $hashes=@{}
 foreach ($path in ($runs.Values | Select-Object -Unique)) {
     $hashes[$path]=(Get-FileHash $path).Hash
+    if ($FsfgHeight) {
+        foreach ($file in 'graph.json','manifest.json','motion.bin') {
+            $src=Join-Path (Split-Path $ReferenceEngine) "models/fsfg-base/$file"
+            $dst=Join-Path (Split-Path $path) "models/fsfg-base/$file"
+            if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) {throw "FSFG mismatch $file"}
+        }
+        continue
+    }
     foreach ($f in 'graph.json','flyhighfg.json','flyhighfg.bin') {
         $a=Join-Path (Split-Path $ReferenceEngine) "models/flyhighfg2s/$f"
         $b=Join-Path (Split-Path $path) "models/flyhighfg2s/$f"
@@ -64,6 +76,12 @@ function Measure-Preview($exe,$name,$variant) {
         if (!$target) {throw 'Missing test window'}
         $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
             fg=$true;model="flyhighfg2s";fast=$true;internal=1;factor=2;osd=0;blend="soft";contrail="on";smart=$false}
+        if ($FsfgHeight) {
+            $options.model='fsfg-base'
+            $options.fg_engine='fluxscale'
+            $options.internal=$FsfgHeight
+            $options.factor=$Multiplier
+        }
         if ($name -ne 'FluxScale') {
             $options.renderer=$name
             $options.gpu_fallback=$false
@@ -79,6 +97,9 @@ function Measure-Preview($exe,$name,$variant) {
             [Windows.Forms.Application]::DoEvents()
             if ($i%6 -eq 0) {
                 $s=Send-Request @{command="status"}
+                if ($i % 450 -eq 0) {
+                    Write-Host "$variant $name $($s.state) frames=$($s.frames) generated=$($s.generated)"
+                }
                 if ($s.state -eq 'error') {throw ($s | ConvertTo-Json -Compress)}
                 if ($s.state -eq 'running' -and $s.generated -gt 0) {
                     if ($null -eq $ready) {
@@ -86,19 +107,24 @@ function Measure-Preview($exe,$name,$variant) {
                         Write-Host "$variant $name first reported generation at $ready s, $($s.gpu), $($s.width)x$($s.height)"
                     }
                     if (($timer.Elapsed.TotalSeconds-$ready) -ge 3 -and $s.frames -ne $prev) {
-                        if ($s.width -ne 1280 -or $s.height -ne 720 -or $s.generation.width -ne 1280 -or
-                            $s.generation.height -ne 720 -or $s.generation.model -ne 'flyhighfg2s' -or
-                            $s.generation.blend -ne 'soft' -or $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
+                        $wrongModel=$s.generation.model -ne $options.model
+                        if ($FsfgHeight) {
+                            $wrongModel=$wrongModel -or $s.generation.height -ne $FsfgHeight
+                        } else {
+                            $wrongModel=$wrongModel -or $s.generation.width -ne 1280 -or $s.generation.height -ne 720 -or $s.generation.blend -ne 'soft'
+                        }
+                        if ($s.width -ne 1280 -or $s.height -ne 720 -or $wrongModel -or
+                            $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
                             ($name -ne 'FluxScale' -and $s.renderer -ne $name) -or
                             ($variant -in 'base','plus' -and ($s.plus_optimizations -ne ($variant -eq 'plus') -or
-                                $null -eq $s.generation.plus_nodes -or ($s.generation.plus_nodes -gt 0) -ne ($variant -eq 'plus')))) {
+                                (!$FsfgHeight -and ($null -eq $s.generation.plus_nodes -or ($s.generation.plus_nodes -gt 0) -ne ($variant -eq 'plus')))))) {
                             throw ($s | ConvertTo-Json -Compress)
                         }
                         $prev=$s.frames
                         if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
-                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,output_fps,fps,skipped,capture_ms,capture_p95_ms,capture_valid,capture_invalid,capture_min_negative_ms,fetch_ms,fetch_p95_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
-                        if ($timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
+                        $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,gpu_extra_ms,output_fps,fps,skipped,capture_ms,capture_p95_ms,capture_valid,capture_invalid,capture_min_negative_ms,fetch_ms,fetch_p95_ms,invalid_capture_samples,invalid_delay_samples,work_ms,max_work_ms,copy_ms,queue_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
+                        if (($Quick -and $samples.Count -ge 5) -or $timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
                     }
                 }
             }
@@ -106,19 +132,25 @@ function Measure-Preview($exe,$name,$variant) {
             $sleep=$next-$timer.Elapsed.TotalMilliseconds
             if ($sleep -gt 0) {Start-Sleep -Milliseconds ([int]$sleep)} else {$next=$timer.Elapsed.TotalMilliseconds}
         }
-        if ($samples.Count -lt 15 -or $timer.Elapsed.TotalSeconds -ge 270) {throw "Incomplete $name measurement"}
+        if ($samples.Count -lt $(if ($Quick) {5} else {15}) -or $timer.Elapsed.TotalSeconds -ge 270) {throw "Incomplete $name measurement"}
         $null=Send-Request @{command="stop"}
         $null=Send-Request @{command="shutdown"}
-        $total=@($samples | ForEach-Object {$_.gpu_pair_ms+$_.gpu_mid_ms} | Sort-Object)
+        $total=@($samples | ForEach-Object {
+            if ($Multiplier -gt 2 -and ($null -eq $_.gpu_extra_ms -or $_.gpu_extra_ms -lt 0)) {
+                throw 'Missing cost of additional intermediate frames'
+            }
+            $_.gpu_pair_ms+$_.gpu_mid_ms+($Multiplier-2)*[double]$_.gpu_extra_ms
+        } | Sort-Object)
         $median=($total[[math]::Floor(($total.Count-1)/2)]+$total[[math]::Floor($total.Count/2)])/2
         $frames=$s.frames-$first.frames
         $generated=$s.generated-$first.generated
         if ($frames -le 0 -or $generated -le 0) {throw "No useful frames from $variant $name"}
         [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
             variant=$variant;round=$RoundId.ToString();plusOptimizations=$s.plus_optimizations
+            quick=[bool]$Quick;motionHeight=$FsfgHeight;multiplier=$Multiplier
             computeApi=$s.compute_api;presentApi=$s.present_api
             frames=$frames;generated=$generated;generatedPerInput=$generated/$frames;cuts=$s.cuts-$first.cuts
-            reportedDelayMs=($samples | Measure-Object delay_ms -Average).Average
+            reportedDelayMs=($samples | Where-Object {$null -ne $_.delay_ms} | Measure-Object delay_ms -Average).Average
             medianGpuMs=$median;outputFps=($samples | Measure-Object output_fps -Average).Average;samples=$samples}
     } finally {
         if ($started -and !$engine.HasExited) {
@@ -155,6 +187,7 @@ try {
     $rows=@($baseline)
     $backends=@('dx12','dx11-enhanced','dx11')
     if ($IncludeVulkan) {$backends+='vulkan'}
+    if ($Quick -or $FsfgHeight) {$backends=@('dx12')}
     foreach ($name in $backends) {
         foreach ($variant in $runs.Keys) {
             $path=$runs[$variant]
@@ -174,7 +207,7 @@ try {
     foreach ($row in $rows) {
         $required=$null
         $ok=$null
-        if ($row.variant -in 'based','base' -and $row.name -ne 'vulkan') {
+        if (!$Quick -and !$FsfgHeight -and $row.variant -in 'based','base' -and $row.name -ne 'vulkan') {
             $path=$runs[$row.variant]
             $paired=for ($i=1;$i -le $Pairs;$i++) {
                 if ($i%2) {
@@ -203,7 +236,7 @@ try {
             $ok=$gpuRatio.equivalent -and $fpsRatio.equivalent
             Write-Host "$($row.variant) $($row.name) GPU $($gpuRatio.verdict), FPS $($fpsRatio.verdict)"
         }
-        if ($row.variant -eq 'plus') {
+        if ($row.variant -eq 'plus' -and !$Quick -and !$FsfgHeight) {
             if ($row.name -eq 'dx11') {$required=101}
             if ($ComparePlus -and $row.name -eq 'dx11-enhanced') {
                 $required=[Math]::Max(108.0,1.01*($base | Where-Object name -eq 'dx11-enhanced').percent)
