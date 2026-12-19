@@ -216,9 +216,23 @@ struct Report {
 };
 std::mutex reportMutex;
 Report lastReport;
+std::atomic<bool> reportChanged{};
 void __cdecl onStatus(int state, HWND, int w, int h, int ow, int oh, bool, float, int error) {
     std::lock_guard lock(reportMutex);
-    lastReport = {state, w, h, ow, oh, error};
+    Report next{state, w, h, ow, oh, error};
+    if (next != lastReport) {
+        lastReport = next;
+        reportChanged.store(true, std::memory_order_release);
+    }
+}
+
+// 只有消息线程读取快照。读写双方都在锁内更新标志，避免清掉刚到的回调。
+void readReport(Report& snapshot) {
+    if (reportChanged.load(std::memory_order_acquire)) {
+        std::lock_guard lock(reportMutex);
+        snapshot = lastReport;
+        reportChanged.store(false, std::memory_order_relaxed);
+    }
 }
 
 template <class F> F entry(HMODULE module, const char* name) {
@@ -321,9 +335,13 @@ int hostSession(Channel& c) {
     HWND hwnd = c.hwnd;
     bool started = false, hidden = c.hide;
     bool arrangeBackdrop = false;
-    Report previous;
+    Report previous, r;
     ULONGLONG deadline = 0;
-    while (!c.stop && alive(hwnd, c.pid) && WaitForSingleObject(parent.get(), 0) == WAIT_TIMEOUT) {
+    HANDLE parentHandle = parent.get();
+    if (WaitForSingleObject(parentHandle, 0) != WAIT_TIMEOUT) {
+        return Ok;
+    }
+    while (!c.stop && alive(hwnd, c.pid)) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
@@ -381,6 +399,7 @@ int hostSession(Channel& c) {
             {
                 std::lock_guard lock(reportMutex);
                 lastReport = {};
+                reportChanged.store(false, std::memory_order_relaxed);
             }
             if (!alive(hwnd, c.pid) || c.stop) {
                 return Ok;
@@ -397,11 +416,7 @@ int hostSession(Channel& c) {
             deadline = GetTickCount64() + 8000;
             c.state = 0;
         }
-        Report r;
-        {
-            std::lock_guard lock(reportMutex);
-            r = lastReport;
-        }
+        readReport(r);
         {
             if (r.error || (r.status < 0 && GetTickCount64() > deadline)) {
                 return InitFailed;
@@ -427,7 +442,11 @@ int hostSession(Channel& c) {
                 c.state = r.status;
             }
         }
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+        // 父进程退出和窗口消息共用一次等待，保留轮询停止请求的超时上限。
+        DWORD wake = MsgWaitForMultipleObjects(1, &parentHandle, FALSE, 30, QS_ALLINPUT);
+        if (wake != WAIT_TIMEOUT && wake != WAIT_OBJECT_0 + 1) {
+            break;
+        }
     }
     // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
     // 只在本子进程中泵消息，等待有上限，父进程仍保留超时回收。
@@ -440,11 +459,9 @@ int hostSession(Channel& c) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            {
-                std::lock_guard lock(reportMutex);
-                if (lastReport.status <= 0) {
-                    break;
-                }
+            readReport(r);
+            if (r.status <= 0) {
+                break;
             }
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
         }
@@ -613,8 +630,10 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         wcscpy_s(c.library, library.c_str());
     }
     c.parent = GetCurrentProcessId();
+    bool hidden = false;
     if (host) {
-        c.hide = host->hide.load();
+        hidden = host->hide.load();
+        c.hide = hidden;
     }
     if (cfg) {
         c.hwnd = hwnd;
@@ -671,6 +690,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             }
         }
     } guard{child.get(), c};
+    const DWORD workerPid = GetProcessId(child.get());
     auto deadline = GetTickCount64() + 12000;
     Report previous;
     std::optional<std::vector<GpuAdapter>> adapters;
@@ -694,7 +714,12 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (!host || c.stop) {
             continue;
         }
-        c.hide = host->hide.load();
+        // 只有父进程写入 hide。重复写入会使子进程读取的共享缓存行失效。
+        bool requested = host->hide.load();
+        if (requested != hidden) {
+            hidden = requested;
+            c.hide = hidden;
+        }
         Report r{c.state, c.width, c.height, c.outWidth, c.outHeight};
         auto now = GetTickCount64();
         if (r.status < 0 || (r == previous && (r.status == 0 || now - lastSample < 500))) {
@@ -726,19 +751,24 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (cfg->fg) {
             model = cfg->model.c_str();
         }
-        publish(*host, {{"state", state},
-                        {"gpu_ticks", gpu},
-                        {"present_count", frames},
-                        {"output_idle", r.status == 2 && gpu >= 0 && now - lastProgress >= 3000},
-                        {"scaling", c.scaling},
-                        {"scaling_subtype", c.subtype},
-                        {"renderer", "lsfg"},
-                        {"worker_pid", GetProcessId(child.get())},
-                        {"width", r.width},
-                        {"height", r.height},
-                        {"output_width", r.outWidth},
-                        {"output_height", r.outHeight},
-                        {"generation", {{"model", model}, {"fast", c.fast}}}});
+        // 直接填充对象，避免初始化列表为每对键值构造临时 JSON 数组。
+        Json sample = Json::object();
+        sample["state"] = state;
+        sample["gpu_ticks"] = gpu;
+        sample["present_count"] = frames;
+        sample["output_idle"] = r.status == 2 && gpu >= 0 && now - lastProgress >= 3000;
+        sample["scaling"] = c.scaling;
+        sample["scaling_subtype"] = c.subtype;
+        sample["renderer"] = "lsfg";
+        sample["worker_pid"] = workerPid;
+        sample["width"] = r.width;
+        sample["height"] = r.height;
+        sample["output_width"] = r.outWidth;
+        sample["output_height"] = r.outHeight;
+        auto& generation = sample["generation"];
+        generation["model"] = model;
+        generation["fast"] = c.fast;
+        publish(*host, std::move(sample));
     }
     DWORD code{};
     // An unexpected process exit can have the same exit code as a successful probe.
