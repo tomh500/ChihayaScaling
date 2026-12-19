@@ -206,7 +206,19 @@ Json request(const Json& profile) {
     auto pick = [&](const char* key, Json choices) { return choices.at(s[key].get<size_t>()); };
     auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
     Json gpu = s["GpuId"];
-    if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    if (gpu.is_null()) {
+        gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    }
+    // DLL 自行捕获和呈现。仅在请求副本中解除本地 Vulkan 限制，保留切回时的偏好。
+    auto model = pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"});
+    if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
+        s["Renderer"] = "auto";
+        s["Backend"] = 0;
+    }
+    Json captureGpu = s["CaptureCard"];
+    if (dxgi) {
+        captureGpu = 1;
+    }
     Json result = {{"command", "start"},
             {"renderer", s["Renderer"]},
             {"backend", pick("Backend", {"dx12", "vulkan"})},
@@ -238,7 +250,7 @@ Json request(const Json& profile) {
             {"fx_pixel",dx11 && !ai && s["FxPixel"]==true},
             {"full", s["Full"]},
             {"adaptive", mode == 1},
-            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"})},
+            {"model", model},
             {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1})},
             {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
             {"fast_render", flag("RenderPath")},
@@ -265,7 +277,7 @@ Json request(const Json& profile) {
             {"latency", s["Latency"]},
             {"queue", s["Depth"]},
             {"gpu", gpu},
-            {"capture_gpu", dxgi ? Json(1) : s["CaptureCard"]},
+            {"capture_gpu", captureGpu},
             {"transfer", s["Transfer"]},
             {"transfer_size", s["TransferLimit"]},
             {"gpu_fallback", s["FallbackEnabled"]},

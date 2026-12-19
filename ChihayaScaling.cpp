@@ -1300,7 +1300,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"Depth", depth.value() + 1},
                     {"Responsive", pacing.value() == 1},
                     {"Clip", clip.checked()},
-                    {"Hdr", renderer.value() != 3 && hdr.checked()},
+                    {"Hdr", hdr.checked()},
                     {"Osd", osd.value()},
                     {"Corner", corner.value()},
                     {"Color", color.value()}});
@@ -1424,9 +1424,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 renderer.value(i);
             }
         }
-        if (renderer.value() == 3) {
-            hdr.checked(false);
-        }
+        // LS 探测在载入配置后才完成，不能凭本地渲染器偏好清空 DLL 的 HDR 选择。
         if (renderer.value() == 0) {
             transfer.value(1);
         } else {
@@ -2433,9 +2431,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     renderer.on_change([&] {
         if (renderer.value() == 0) {
             transfer.value(1);
-        }
-        if (renderer.value() == 3) {
-            hdr.checked(false);
         }
         update();
         form.redraw();

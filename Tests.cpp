@@ -291,6 +291,24 @@ int testCore() {
             return 120;
         }
     }
+    for (bool generate : {false, true}) {
+        Json profile = settings({{"Renderer", "vulkan"}, {"Hdr", true}, {"Generate", generate},
+                                 {"FrameModel", firstLsfg}, {"SuperResolutionEnabled", !generate},
+                                 {"Filter", firstLsFilter}});
+        Config wgc(request(profile));
+        if (!wgc.lossless() || !wgc.hdr || profile["Renderer"] != "vulkan" || profile["Backend"] != 1) {
+            return 121;
+        }
+        profile["Dxgi"] = true;
+        if (Config(request(profile)).hdr) {
+            return 122;
+        }
+        profile.update({{"Dxgi", false}, {"Generate", false}, {"SuperResolutionEnabled", false}});
+        auto local = request(profile);
+        if (local["renderer"] != "vulkan" || local["hdr"] != false) {
+            return 123;
+        }
+    }
     for (int i = firstLsFilter; i <= lastLsFilter; ++i) {
         Config only(request({{"Filter", i}, {"Generate", false}}));
         Config both(request({{"Filter", i}, {"FrameModel", firstLsfg}}));
