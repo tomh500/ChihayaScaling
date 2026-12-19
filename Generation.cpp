@@ -104,6 +104,10 @@ int convolutionMode(const Config &cfg) {
     if (cfg.plusOptimizations) {
         return plusKernel;
     }
+    // R3 的解码层在 DX12 上复用固定步长卷积，保留逐行累加顺序。下采样仍走通用核。
+    if (!cfg.autotune && cfg.model == "fsfg-base" && cfg.renderer == "dx12") {
+        return unitStrideKernel;
+    }
     // 自动调优只在计算次序、边缘处理相同的两种兼容核之间选线程分组。
     if ((cfg.autotune && cfg.tunedUnit) || (!cfg.autotune && cfg.renderer == "dx11")) {
         return unitStrideKernel;

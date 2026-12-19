@@ -2293,12 +2293,14 @@ int testModels() {
     com_ptr<ID3D11Texture2D> staging;
     check(d->CreateTexture2D(&desc, nullptr, staging.put()));
     int id = 0;
-    std::vector<const char *> models{"flyhighfg", "flyhighfg2", "flyhighfg2s"};
+    std::vector<std::pair<const char *, bool>> models{
+        {"flyhighfg", false}, {"flyhighfg2", false}, {"flyhighfg2s", false}};
     wchar_t exe[32768];
     if (GetModuleFileNameW(nullptr, exe, 32768) && fs::exists(fs::path(exe).parent_path() / "models/fsfg-base")) {
-        models.push_back("fsfg-base");
+        models.emplace_back("fsfg-base", true);
+        models.emplace_back("fsfg-base", false);
     }
-    for (auto name : models) {
+    for (auto [name, plus] : models) {
         Config c(Json{{"model", name}, {"static_hud", true}, {"renderer", "dx11-enhanced"}});
         pattern(a, 88);
         pattern(b, 104);
@@ -2306,7 +2308,12 @@ int testModels() {
         // 两套 DX11 卷积对同一输入计算三个相位，逐通道核对最终画面。
         Config pure = c;
         pure.renderer = "dx11";
-        pure.plusOptimizations = c.model == "fsfg-base";
+        pure.plusOptimizations = plus;
+        // 在同一 DX11 设备上验证 DX12 选中的 R3 兼容核，避免跨设备读回差异。
+        const bool exact = c.model == "fsfg-base" && !plus;
+        if (exact) {
+            pure.renderer = "dx12";
+        }
         auto unit = loadNetwork(d.get(), w, h, pure);
         if (pure.plusOptimizations) {
             if (!unit.plusNodes || unit.arenaBytes >= net.arenaBytes) {
@@ -2358,7 +2365,7 @@ int testModels() {
                 }
             }
             ctx->Unmap(staging.get(), 0);
-            if (maxError > 1) {
+            if (maxError > 1 || (exact && maxError != 0)) {
                 return 74 + id;
             }
             // 淡入淡出会留下暗色双边。除运动轨迹外，还要检查色块的实心部分。
