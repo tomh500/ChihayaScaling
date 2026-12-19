@@ -149,7 +149,9 @@ struct VulkanGraph {
         const char* extra[]={"detectHud","lockHud","compose"};
         for (int i=0;i<9;++i) {
             // Windows Vulkan 共用两套卷积，切换时只改 CPU 上的分派表。
-            if (i==unitStrideKernel || (i>=6 && i<8 && !hud)) continue;
+            if (i == unitStrideKernel || (i >= 6 && i < 8 && !hud)) {
+                continue;
+            }
             VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,nullptr,0,code[i].size_bytes(),code[i].data()};
             VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             ci.layout=layout;

@@ -22,6 +22,7 @@ const Json defaults = Json::parse(R"({
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
     "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
     "SuperResolutionEnabled":true, "FrameModel":1, "MotionSize":0, "BlendMode":0,
+    "FrameEngine":0, "FxMode":0, "FxVersion":0, "FxBackend":0, "FxWide":false, "FxPixel":false,
     "Backend":0, "Autotune":false, "AnchorMode":0, "Crosswind":false, "Vernier":false,
     "NativeHdr":false, "Ladder":false, "Warmup":false, "SlicePair":false, "EvenSource":false,
     "HalfFast":false, "AutoSpread":false, "Arrival":false,
@@ -76,6 +77,7 @@ Json settings(const Json& profile) {
         int min, max;
     };
     static constexpr Range ranges[] = {
+        {"FrameEngine",0,2}, {"FxMode",0,2}, {"FxVersion",0,2}, {"FxBackend",0,2},
         {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, 2},     {"MotionSize", 0, 6},
         {"Filter", -1, 6},     {"Target", 24, 360},  {"Depth", 1, 3},          {"Latency", 1, 3},
         {"Osd", 0, 2},         {"Font", 12, 36},     {"Alpha", 0, 100},        {"Fov", 10, 170},
@@ -85,11 +87,19 @@ Json settings(const Json& profile) {
         {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
         {"Corner", 0, 3},      {"Color", 0, 2},      {"Backend", 0, 1},        {"AnchorMode", 0, 3}};
     for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
+    if (s["FrameEngine"] == 2) {
+        s["FrameEngine"] = 1;
+        s["FxVersion"] = 1;
+    }
     require(s["Renderer"] == "auto" || s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" ||
             s["Renderer"] == "dx11" || s["Renderer"] == "vulkan");
-    if (s["Cursor"] == true) s["Independent"] = false;
-    if (s["Renderer"] == "auto" && s["Backend"] == 1) s["Renderer"] = "vulkan";
-    s["Backend"] = s["Renderer"] == "vulkan" ? 1 : 0;
+    if (s["Cursor"] == true) {
+        s["Independent"] = false;
+    }
+    if (s["Renderer"] == "auto" && s["Backend"] == 1) {
+        s["Renderer"] = "vulkan";
+    }
+    s["Backend"] = int(s["Renderer"] == "vulkan");
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
@@ -112,7 +122,7 @@ Json preset(Json s, int index) {
     s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key :
-         {"Full", "SuperResolutionEnabled", "Generate", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
+         {"Full", "SuperResolutionEnabled", "Generate", "FrameEngine", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
           "Smart", "FollowRefresh", "SceneGuard", "Warp", "MiddleWarp", "Ratio", "BlendMode", "HudPin", "Trajectory",
           "Cursor", "Independent", "AnchorMode", "Crosswind", "Vernier", "NativeHdr", "Ladder", "Warmup",
           "SlicePair", "EvenSource", "HalfFast", "AutoSpread", "Arrival"})
@@ -138,14 +148,45 @@ Json preset(Json s, int index) {
               {"Filter", p.filter},
               {"Strength", p.strength},
               {"HudPin", index != 3},
-              {"Trajectory", index == 3 ? 1 : 0}});
+              {"Trajectory", int(index == 3)}});
     return settings(s);
 }
 
 Json request(const Json& profile) {
     auto s = settings(profile);
+    // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
+    bool fx=s["Generate"]==true && s["FrameEngine"]==1;
+    bool ai=fx && s["FxVersion"]==2;
+    bool dx11=fx && (ai || s["FxBackend"]==1);
+    const char* engine = "flyhigh";
+    if (fx) {
+        engine = "frayxel";
+        bool vk=!ai && s["FxBackend"]==2;
+        if (vk) {
+            s["Renderer"] = "vulkan";
+        } else {
+            s["Renderer"] = "dx12";
+        }
+        s["Backend"] = int(vk);
+        s["Mode"] = 0;
+        if (!ai && s["FxMode"] != 0) {
+            s["Mode"] = s["FxMode"].get<int>() + 1;
+        }
+        for (auto key : {"Hdr", "Warp", "Autotune", "Smart", "FollowRefresh"}) {
+            s[key] = false;
+        }
+    }
     int mode = s["Mode"], sync = s["Sync"];
-    int filter = s["SuperResolutionEnabled"] == true ? s["Filter"].get<int>() : 1;
+    int filter = 1;
+    double sharpness = 0;
+    if (s["SuperResolutionEnabled"] == true) {
+        filter = s["Filter"];
+        sharpness = s["Strength"].get<int>() / 100.;
+    }
+    int factor = 2;
+    if (mode == 2 || mode == 3) {
+        factor = mode + 1;
+    }
     bool dxgi = s["Dxgi"];
     auto pick = [&](const char* key, Json choices) { return choices.at(s[key].get<size_t>()); };
     auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
@@ -153,7 +194,7 @@ Json request(const Json& profile) {
     if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
     return {{"command", "start"},
             {"renderer", s["Renderer"]},
-            {"backend", s["Backend"] == 1 ? "vulkan" : "dx12"},
+            {"backend", pick("Backend", {"dx12", "vulkan"})},
             {"autotune", s["Autotune"]},
             {"dxgi", dxgi},
             {"crop", s["Crop"]},
@@ -167,18 +208,19 @@ Json request(const Json& profile) {
             {"font", s["Font"]},
             {"opacity", s["Alpha"]},
             {"filter", filter},
-            {"strength", s["SuperResolutionEnabled"] == true ? s["Strength"].get<int>() / 100. : 0.},
+            {"strength", sharpness},
             {"warp_strength", s["WarpStrength"].get<int>() / 100.},
             {"responsive", s["Responsive"]},
             {"nearest", filter == 2},
             {"sharp", filter == 0},
-            {"factor", mode == 2   ? 3
-                       : mode == 3 ? 4
-                                   : 2},
+            {"factor", factor},
             {"warp", s["Warp"]},
             {"fov", s["Fov"]},
             {"pacer", mode == 4},
             {"fg", s["Generate"]},
+            {"fg_engine",engine},{"fx_ai",ai},{"fx_dx11",dx11},
+            {"fx_performance",fx && s["FxVersion"]==1},{"fx_wide",dx11 && !ai && s["FxWide"]==true},
+            {"fx_pixel",dx11 && !ai && s["FxPixel"]==true},
             {"full", s["Full"]},
             {"adaptive", mode == 1},
             {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s"})},
@@ -391,14 +433,31 @@ Config::Config(const Json& j) {
     warmup = ladder || j.value("warmup", false);
     int k = j.value("passes", -1);
     // 快速预设缺省 K=1，显式的 0 才是要求自动选择。FG2 的档位搜索另行接管 K。
-    if (k < 0 || k > 3) k = fast ? 1 : 0;
-    passes = ladder ? 0 : std::min(k, model == "flyhighfg2s" ? 1 : model == "flyhighfg2" ? 2 : 3);
+    if (k < 0 || k > 3) {
+        k = int(fast);
+    }
+    int maxPasses = 3;
+    if (ladder) {
+        maxPasses = 0;
+    } else if (model == "flyhighfg2s") {
+        maxPasses = 1;
+    } else if (model == "flyhighfg2") {
+        maxPasses = 2;
+    }
+    passes = std::min(k, maxPasses);
     crosswind = linear && j.value("crosswind", false);
     vernier = linear && j.value("vernier", false);
     anchor = j.value("anchor", "auto");
-    if (!quick || !staticHud) anchor = "off";
-    // FlyHigh 只在搜索档位时为 Auto 试算 Hold，固定档位沿用 Contours。
-    else if (anchor != "off" && anchor != "contours" && anchor != "hold") anchor = passes ? "contours" : "hold";
+    if (!quick || !staticHud) {
+        anchor = "off";
+    } else if (anchor != "off" && anchor != "contours" && anchor != "hold") {
+        // FlyHigh 只在搜索档位时为 Auto 试算 Hold，固定档位沿用 Contours。
+        if (passes) {
+            anchor = "contours";
+        } else {
+            anchor = "hold";
+        }
+    }
     smart = j.value("smart", false);
     adaptive = j.value("adaptive", false);
     pacer = j.value("pacer", false);
@@ -409,14 +468,19 @@ Config::Config(const Json& j) {
     arrival = pacer && j.value("arrival", false);
     full = j.value("full", false);
     fg = j.value("fg", false);
+    frayxel = fg && j.value("fg_engine","")=="frayxel";
     cursorWarp = fg && j.value("warp", false);
     sharp = j.value("sharp", false);
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
     nativeHdr = hdr && fg && !cursorWarp && quick && j.value("native_hdr", false);
-    if (hdr && renderer == "vulkan") throw std::runtime_error("engine.hdrDx12");
-    if (dxgi && !full) independent = false;
+    if (!frayxel && hdr && renderer == "vulkan") {
+        throw std::runtime_error("engine.hdrDx12");
+    }
+    if (dxgi && !full) {
+        independent = false;
+    }
     scene = j.value("scene", true);
     captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
     cursor = j.value("cursor", false);
@@ -425,11 +489,46 @@ Config::Config(const Json& j) {
     vrr = j.value("vrr", false);
     filter = std::clamp(j.value("filter", 0), 0, 6);
     factor = std::clamp(j.value("factor", 2), 2, 4);
+    if (frayxel) {
+        fx11=j.value("fx_dx11",false);
+        fxAi=j.value("fx_ai",false);
+        fxPerformance=j.value("fx_performance",false);
+        fxWide=j.value("fx_wide",false);
+        fxPixel=j.value("fx_pixel",false);
+        if (hdr || pacer || adaptive || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxWide || fxPixel)) ||
+            (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
+            throw std::runtime_error("engine.frayxelMode");
+        }
+        // SDK 的 DX11 采用 D3D11On12，不允许回退到独立的 D3D11 呈现队列。
+        if (renderer != "vulkan") {
+            renderer = "dx12";
+        }
+        automaticRenderer=cursorWarp=autotune=smart=followRefresh=false;
+        regions=Json::array();
+    }
     queue = std::clamp(j.value("queue", 3), 1, 3);
     latency = std::clamp(j.value("latency", 2), 1, 3);
     target = std::clamp(j.value("target", 120.), 24., 360.);
     strength = std::clamp(j.value("strength", 0.85f), 0.f, 1.5f);
     ratio = j.value("ratio", 0.f);
+}
+
+Json Config::frayxelStats(int w,int h,uint64_t bytes) const {
+    const char* version = "Frayxel Standard";
+    if (fxAi) {
+        version = "Frayxel AI";
+    } else if (fxPerformance) {
+        version = "Frayxel Performance";
+    }
+    auto api = renderer;
+    Json imageBytes = bytes;
+    if (fx11) {
+        api = "dx11";
+        imageBytes = nullptr;
+    }
+    return {{"engine","frayxel"},{"api",api},{"model",version},
+            {"width",w},{"height",h},{"wide",fxWide},{"pixel",fxPixel},{"factor",factor},
+            {"image_bytes",imageBytes},{"plus_nodes",0}};
 }
 
 const char* Config::scaleShader() const {

@@ -14,7 +14,9 @@ void publish(Host& host, Json s) {
     std::lock_guard lock(host.mutex);
     auto& state = s.at("state");
     if (state == "idle" || state == "error") host.surface.reset();
-    if (s.contains("plus_optimizations") && !host.switchError.empty()) s["switch_error"] = host.switchError;
+    if (s.contains("plus_optimizations") && !host.switchError.empty()) {
+        s["switch_error"] = host.switchError;
+    }
     host.state = std::move(s);
 }
 
@@ -34,9 +36,12 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                 render(stop, host, hwnd, pid, cfg);
                 break;
             } catch (const std::runtime_error& e) {
-                if (stop.stop_requested()) break;
+                if (stop.stop_requested()) {
+                    break;
+                }
                 std::string_view key = e.what();
-                if ((cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" && key == "engine.dx12") {
+                if (!cfg.frayxel && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
+                    key == "engine.dx12") {
                     cfg.renderer = "dx11";
                     cfg.transfer = 1;
                     cfg.recovered = true;
@@ -59,10 +64,11 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                         continue;
                     }
                 }
-                if (key != "engine.resize" && key != "engine.restore" && (++retries > 2 || (key != "engine.capture" && key != "engine.surface" &&
-                                                                 key != "engine.lost" && key != "engine.timeout" &&
-                                                                 key != "engine.noFrames")))
+                if (key != "engine.resize" && key != "engine.restore" &&
+                    (++retries > 2 || (key != "engine.capture" && key != "engine.surface" && key != "engine.lost" &&
+                                       key != "engine.timeout" && key != "engine.noFrames"))) {
                     throw;
+                }
             }
             {
                 std::lock_guard lock(host.mutex);
@@ -134,11 +140,16 @@ Json command(Host& host, const Json& r) {
             throw;
         }
     } else if (cmd == "set_plus_optimizations") {
-        if (!active || host.worker.get_stop_token().stop_requested()) throw std::runtime_error("engine.inactive");
-        if (!r.contains("plus_optimizations") || !r.at("plus_optimizations").is_boolean())
+        if (!active || host.worker.get_stop_token().stop_requested()) {
+            throw std::runtime_error("engine.inactive");
+        }
+        if (!r.contains("plus_optimizations") || !r.at("plus_optimizations").is_boolean()) {
             throw std::runtime_error("plus_optimizations");
+        }
         std::lock_guard lock(host.mutex);
-        if (host.state["state"] == "idle" || host.state["state"] == "error") throw std::runtime_error("engine.inactive");
+        if (host.state["state"] == "idle" || host.state["state"] == "error") {
+            throw std::runtime_error("engine.inactive");
+        }
         host.requestedPlus = r.at("plus_optimizations").get<bool>();
         host.switchError.clear();
         host.state.erase("switch_error");

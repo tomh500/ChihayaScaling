@@ -1,0 +1,8 @@
+Frayxel Frame Generation (FXFG) by shiquc
+
+The D3D11, D3D12 and optional Vulkan runtime libraries are built from the
+original C++ and shader sources. The original motion model is included in
+models/frayxel/motion.json. These components are licensed under MPL 2.0.
+See LICENSE-Frayxel.txt for the license and the following link for the
+corresponding source code, build files and model:
+https://github.com/shiquc/Frayxel-Frame-Generation/tree/0cf35d4e3d775ec97753c93d5eac2332d515b201

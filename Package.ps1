@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed,[string]$Vulkan)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
@@ -14,7 +14,7 @@ foreach ($lib in 'ninaui','nlohmann-json','yaml-cpp') {
 # Package only the three known models. A partial model install is a build error.
 $models = Join-Path $PSScriptRoot 'build/flyhigh/models'
 if (!(Test-Path -LiteralPath $models)) { $models = Join-Path $out 'models' }
-if (Test-Path -LiteralPath $models) {
+if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
     foreach ($file in 'models.json','WEIGHTS_LICENSE.md','README.md') {
         $files["models/$file"] = Join-Path $models $file
     }
@@ -24,7 +24,14 @@ if (Test-Path -LiteralPath $models) {
         }
     }
 } else {
-    Write-Warning 'Scaling only. Supply matching models in build/flyhigh/models for frame generation.'
+    if (Get-ChildItem -LiteralPath $models -ErrorAction SilentlyContinue | Where-Object Name -ne 'frayxel') {
+        throw 'Incomplete FlyHigh model files'
+    }
+    Write-Warning 'FlyHigh unavailable. Supply matching models in build/flyhigh/models.'
+}
+if ($Vulkan -eq 'true') {$files['frayxel_vk.dll']=Join-Path $out 'frayxel_vk.dll'}
+foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','NOTICE-Frayxel.txt','models/frayxel/motion.json') {
+    $files[$file] = Join-Path $out $file
 }
 
 $zip = Join-Path $out "$name-win-x64.zip"

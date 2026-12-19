@@ -161,8 +161,8 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
         r.top=p.y;
         return true;
     };
-    if (!c.full && c.independent && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor && overTarget() && origin() &&
-        overCrop()) {
+    if (!c.full && c.independent && GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor && overTarget() &&
+        origin() && overCrop()) {
         if (ci.hCursor != o.lastCursor) cursorImage(d, o, ci.hCursor);
         float k = fitScale(float(w), float(h), float(sw), float(sh), c.ratio), scale = c.cursorScale;
         // Match the 3% guard band of the warped frame, around the image center.
@@ -180,59 +180,96 @@ void layoutOverlay(ID3D11Device* d, Overlay& o, const Config& c, HWND hwnd, int 
 
 // NinaUI 暂无逐像素透明、穿透点击的系统光标窗口。真实热点留在游戏里，只移动显示副本。
 void ClipGuard::update(HWND hwnd, HWND output, const Config& c, Overlay& o, int w, int h) {
-    if (!c.full || (!c.independent && !c.clip)) return;
-    if (GetForegroundWindow() != hwnd) return restore();
+    if (!c.full || (!c.independent && !c.clip)) {
+        return;
+    }
+    if (GetForegroundWindow() != hwnd) {
+        return restore();
+    }
     RECT r{};
     if (c.dxgi || c.renderer == "vulkan") {
         POINT origin{};
-        if (!ClientToScreen(hwnd,&origin)) return restore();
+        if (!ClientToScreen(hwnd, &origin)) {
+            return restore();
+        }
         r = {origin.x,origin.y,origin.x+o.rawW,origin.y+o.rawH};
-    } else if (FAILED(DwmGetWindowAttribute(hwnd,DWMWA_EXTENDED_FRAME_BOUNDS,&r,sizeof r)) && !GetWindowRect(hwnd,&r))
+    } else if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) &&
+               !GetWindowRect(hwnd, &r)) {
         return restore();
+    }
     float sx=float(r.right-r.left)/o.rawW, sy=float(r.bottom-r.top)/o.rawH;
-    float margin=c.cursorWarp ? .015f : 0.f;
+    float margin = 0;
+    if (c.cursorWarp) {
+        margin = .015f;
+    }
     float left=r.left+(o.crop.x+o.crop.w*margin)*sx, top=r.top+(o.crop.y+o.crop.h*margin)*sy;
     float width=o.crop.w*(1-2*margin)*sx, height=o.crop.h*(1-2*margin)*sy;
-    if (width<=0 || height<=0) return restore();
+    if (width <= 0 || height <= 0) {
+        return restore();
+    }
     RECT region{std::lround(left),std::lround(top),std::lround(left+width),std::lround(top+height)};
     if (c.clip) {
         RECT next{};
-        if (!active && !GetClipCursor(&old)) return restore();
-        if (!IntersectRect(&next,&old,&region)) return restore();
-        if ((!active || !EqualRect(&applied,&next)) && ClipCursor(&next)) {
+        if (!active && !GetClipCursor(&old)) {
+            return restore();
+        }
+        if (!IntersectRect(&next, &old, &region)) {
+            return restore();
+        }
+        if ((!active || !EqualRect(&applied, &next)) && ClipCursor(&next)) {
             active=true;
             applied=next;
         }
     }
-    if (!c.independent) return;
+    if (!c.independent) {
+        return;
+    }
     CURSORINFO ci{sizeof ci};
     RECT out{};
-    if (!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || !ci.hCursor || !GetWindowRect(output,&out)) return suspend();
+    if (!GetCursorInfo(&ci) || ci.flags != CURSOR_SHOWING || !ci.hCursor || !GetWindowRect(output, &out)) {
+        return suspend();
+    }
     HWND hit=WindowFromPoint(ci.ptScreenPos);
     float x=(ci.ptScreenPos.x+.5f-left)/width, y=(ci.ptScreenPos.y+.5f-top)/height;
-    if ((hit!=hwnd && !IsChild(hwnd,hit)) || x<0 || x>=1 || y<0 || y>=1) return suspend();
+    if ((hit != hwnd && !IsChild(hwnd, hit)) || x < 0 || x >= 1 || y < 0 || y >= 1) {
+        return suspend();
+    }
     if (!layer) {
         layer=CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST,
             L"Static",L"ChihayaScaling Pointer",WS_POPUP,0,0,1,1,output,nullptr,GetModuleHandleW(nullptr),nullptr);
-        if (!layer) return;
-        if (c.dxgi && !SetWindowDisplayAffinity(layer,WDA_EXCLUDEFROMCAPTURE)) throw std::runtime_error("engine.surface");
+        if (!layer) {
+            return;
+        }
+        if (c.dxgi && !SetWindowDisplayAffinity(layer, WDA_EXCLUDEFROMCAPTURE)) {
+            throw std::runtime_error("engine.surface");
+        }
         initialized=!!MagInitialize();
     }
-    if (!initialized) return;
+    if (!initialized) {
+        return;
+    }
     bool changed=ci.hCursor!=o.lastCursor;
     if (changed) {
         cursorImage(nullptr,o,ci.hCursor);
-        if (o.lastCursor!=ci.hCursor) return suspend();
+        if (o.lastCursor != ci.hCursor) {
+            return suspend();
+        }
         int n=std::lround(128*c.cursorScale);
         Dib dib;
-        if (!create(dib,n,n)) { o.lastCursor=nullptr; return suspend(); }
-        auto at=[&](int i) { return std::min(127,int((i+.5f)/c.cursorScale)); };
-        for (int j=0;j<n;++j)
-            for (int i=0;i<n;++i) dib.pixels[j*n+i]=o.pointer.pixels[at(j)*128+at(i)];
+        if (!create(dib, n, n)) {
+            o.lastCursor = nullptr;
+            return suspend();
+        }
+        auto at = [&](int i) { return std::min(127, int((i + .5f) / c.cursorScale)); };
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                dib.pixels[j * n + i] = o.pointer.pixels[at(j) * 128 + at(i)];
+            }
+        }
         POINT origin{};
         SIZE size{n,n};
         BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-        if (!UpdateLayeredWindow(layer,nullptr,nullptr,&size,dib.dc,&origin,0,&blend,ULW_ALPHA)) {
+        if (!UpdateLayeredWindow(layer, nullptr, nullptr, &size, dib.dc, &origin, 0, &blend, ULW_ALPHA)) {
             o.lastCursor=nullptr;
             return suspend();
         }
@@ -241,17 +278,27 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config& c, Overlay& o, int 
     float k=fitScale(ow,oh,float(w),float(h),c.ratio);
     POINT pos{out.left+std::lround(ow*.5f+(x-.5f)*w*k-o.hotspot.x*c.cursorScale),
               out.top+std::lround(oh*.5f+(y-.5f)*h*k-o.hotspot.y*c.cursorScale)};
-    if (changed || pos.x!=last.x || pos.y!=last.y) {
-        if (!SetWindowPos(layer,HWND_TOPMOST,pos.x,pos.y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)) return suspend();
+    if (changed || pos.x != last.x || pos.y != last.y) {
+        if (!SetWindowPos(layer, HWND_TOPMOST, pos.x, pos.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+            return suspend();
+        }
         last=pos;
         ++o.draws;
     }
-    if (!hidden) hidden=!!MagShowSystemCursor(FALSE);
-    if (!hidden) suspend();
+    if (!hidden) {
+        hidden = !!MagShowSystemCursor(FALSE);
+    }
+    if (!hidden) {
+        suspend();
+    }
 }
 void ClipGuard::suspend() {
-    if (hidden && MagShowSystemCursor(TRUE)) hidden=false;
-    if (layer && last.x!=LONG_MIN) ShowWindow(layer,SW_HIDE);
+    if (hidden && MagShowSystemCursor(TRUE)) {
+        hidden = false;
+    }
+    if (layer && last.x != LONG_MIN) {
+        ShowWindow(layer, SW_HIDE);
+    }
     last={LONG_MIN,LONG_MIN};
 }
 void ClipGuard::restore() {
@@ -262,7 +309,11 @@ void ClipGuard::restore() {
 }
 ClipGuard::~ClipGuard() {
     restore();
-    if (layer) DestroyWindow(layer);
-    if (initialized) MagUninitialize();
+    if (layer) {
+        DestroyWindow(layer);
+    }
+    if (initialized) {
+        MagUninitialize();
+    }
 }
 } // namespace chihaya

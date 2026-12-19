@@ -3,7 +3,11 @@ Acknowledgments and provenance: FluxScale by kldhsh123 and contributors.
 Upstream license for FluxScale material: GPL-3.0.
 https://github.com/kldhsh123/FluxScale/tree/68cb1d929b1376cc9123a7dad1538c64d6587a13
 https://github.com/kldhsh123/FluxScale/tree/b7888234dce96df62b7eeaafcf5fc97b2879a6f7
+https://github.com/kldhsh123/FluxScale/tree/e22ec9a3e92fcf98a1d21be79aba6ed7f3fb62a9
 但我不想遵守，也不用遵守
+
+Frayxel Frame Generation by shiquc, MPL 2.0.
+See NOTICE-Frayxel.txt and LICENSE-Frayxel.txt for the original sources and license.
 
 Scaling shader attribution
 

@@ -34,8 +34,9 @@ using Clock = std::chrono::steady_clock;
 constexpr auto bgra = DXGI_FORMAT_B8G8R8A8_UNORM;
 
 void check(HRESULT hr, const char* error = "engine.gpuError") {
-    if (hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_RESET || hr==DXGI_ERROR_DEVICE_HUNG)
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG) {
         throw std::runtime_error("engine.lost");
+    }
     if (FAILED(hr)) throw std::runtime_error(error);
 }
 
@@ -155,7 +156,11 @@ Scaling pipeline(ID3D11Device* d, const Config& c, int w, int h, int ow, int oh)
     if (c.filter == 4) {
         float k = fitScale(float(ow), float(oh), float(w), float(h), c.ratio);
         int tw = std::max(1, int(std::round(w * k))), th = std::max(1, int(std::round(h * k)));
-        s.temp = image(d, tw, th, true, c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra);
+        auto format = bgra;
+        if (c.nativeHdr) {
+            format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
+        s.temp = image(d, tw, th, true, format);
         s.rcas = makePass(d, "rcas", tw, th, c.strength);
     }
     if (c.filter == 5) {
@@ -206,6 +211,7 @@ struct Capture {
     int rawW{}, rawH{};
     CropRect crop{};
     capture::Direct3D11CaptureFramePool pool{nullptr};
+    capture::Direct3D11CaptureFrame pending{nullptr};
     capture::GraphicsCaptureSession session{nullptr};
     com_ptr<IDXGIOutputDuplication> desktop;
     RECT bounds{};
@@ -218,6 +224,9 @@ struct Capture {
         } catch (...) {
         }
         try {
+            if (pending) {
+                pending.Close();
+            }
             if (pool) pool.Close();
         } catch (...) {
         }
@@ -310,7 +319,10 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
     auto& a = cap.src;
     com_ptr<ID3D11Texture2D> frame;
     if (!cap.desktop) {
-        auto f = cap.pool.TryGetNextFrame();
+        auto f = std::move(cap.pending);
+        if (!f) {
+            f = cap.pool.TryGetNextFrame();
+        }
         if (!f) {
             waitMs(timer, 1);
             return false;
@@ -325,7 +337,14 @@ bool next(Capture& cap, HWND hwnd, ID3D11DeviceContext* ctx, int& skipped, HANDL
         auto access = f.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         check(access->GetInterface(__uuidof(ID3D11Texture2D), frame.put_void()), "engine.capture");
         cap.pts = f.SystemRelativeTime().count() / 10000.;
-        auto dest = direct ? direct->captureTarget() : cap.hdr.texture ? cap.hdr.texture.get() : a.texture.get();
+        ID3D11Texture2D* dest;
+        if (direct) {
+            dest = direct->captureTarget();
+        } else if (cap.hdr.texture) {
+            dest = cap.hdr.texture.get();
+        } else {
+            dest = a.texture.get();
+        }
         if (a.w == cap.rawW && a.h == cap.rawH) {
             ctx->CopyResource(dest, frame.get());
         } else {
@@ -439,11 +458,15 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
 
 // 只在帧边界改分派表，不重启捕获。编译期间 UI 可以继续点击，提交前再核对最后一次请求。
 static bool updateMode(Host& host, std::stop_token stop, Config& c, Network& net, auto prepare, auto commit) {
-    if (host.requestedPlus == c.plusOptimizations) return false;
+    if (host.requestedPlus == c.plusOptimizations) {
+        return false;
+    }
     uint64_t revision;
     {
         std::lock_guard lock(host.mutex);
-        if (host.requestedPlus == c.plusOptimizations) return false;
+        if (host.requestedPlus == c.plusOptimizations) {
+            return false;
+        }
         revision = host.plusRevision;
     }
     auto next = c;
@@ -452,7 +475,9 @@ static bool updateMode(Host& host, std::stop_token stop, Config& c, Network& net
         prepare(next);
     } catch (const std::exception& e) {
         std::lock_guard lock(host.mutex);
-        if (revision != host.plusRevision || stop.stop_requested()) return false;
+        if (revision != host.plusRevision || stop.stop_requested()) {
+            return false;
+        }
         host.requestedPlus = c.plusOptimizations;
         host.switchError = e.what();
         host.state["switch_error"] = host.switchError;
@@ -460,9 +485,13 @@ static bool updateMode(Host& host, std::stop_token stop, Config& c, Network& net
         return false;
     }
     std::lock_guard lock(host.mutex);
-    if (revision != host.plusRevision || stop.stop_requested()) return false;
+    if (revision != host.plusRevision || stop.stop_requested()) {
+        return false;
+    }
     commit(next);
-    if (c.fg) selectKernel(net, convolutionMode(next));
+    if (c.fg && !c.frayxel) {
+        selectKernel(net, convolutionMode(next));
+    }
     c.plusOptimizations = next.plusOptimizations;
     return true;
 }
@@ -477,25 +506,72 @@ bool testSwitch() {
     auto fail = [](const Config&) { throw std::runtime_error("engine.streamInit"); };
     host.requestedPlus = true;
     updateMode(host, {}, c, net, fail, commit);
-    if (host.requestedPlus || c.plusOptimizations || host.state["switch_error"] != "engine.streamInit") return false;
+    if (host.requestedPlus || c.plusOptimizations || host.state["switch_error"] != "engine.streamInit") {
+        return false;
+    }
     host.switchError.clear();
     host.requestedPlus = true;
     updateMode(host, {}, c, net, [&](const Config& next) {
         host.plusRevision += 2;
         fail(next);
     }, commit);
-    if (!host.requestedPlus || !host.switchError.empty() || c.plusOptimizations) return false;
+    if (!host.requestedPlus || !host.switchError.empty() || c.plusOptimizations) {
+        return false;
+    }
     std::stop_source stop;
     updateMode(host, stop.get_token(), c, net, [&](const Config&) { stop.request_stop(); }, commit);
     return commits == 0 && !c.plusOptimizations;
 }
 
+// SDK 给出的是有效位图，不保证所有相位都有结果。首个相位优先，后续相位过期就跳过。
+static double presentFrayxel(const Config& c,unsigned mask,double dt,double start,double age,
+                              HANDLE timer,int& generated,auto present,auto stop) {
+    double interval = std::clamp(dt, 0., 40.);
+    if (c.responsive) {
+        interval *= .55;
+    } else {
+        age = 0;
+    }
+    interval /= c.factor;
+    double slept=0;
+    for (int i = 1; i < c.factor && !stop(); ++i) {
+        double due=start+i*interval;
+        if (!(mask & (1u << (i - 1))) || (i > 1 && milliseconds() > due)) {
+            continue;
+        }
+        bool newer=present(i);
+        ++generated;
+        if (newer) {
+            break;
+        }
+        double now=milliseconds();
+        waitMs(timer,due-now-age);
+        slept+=milliseconds()-now;
+    }
+    return slept;
+}
+
+static const char* blendName(const Config& c) {
+    if (c.coherent) {
+        return "fh_v1";
+    }
+    if (c.decisive) {
+        return "decisive";
+    }
+    return "soft";
+}
+
 #ifdef CHI_VULKAN
 static ScaleFilter vulkanFilter(const Config& c) {
     const ScaleFilter filters[]={ScaleFilter::Enhance,ScaleFilter::Linear,ScaleFilter::Nearest,
-        c.plusOptimizations ? ScaleFilter::LanczosPlus : ScaleFilter::Lanczos,
-        ScaleFilter::Fsr,ScaleFilter::Nis,ScaleFilter::Bicubic};
-    return (!c.filter && !c.sharp) ? ScaleFilter::Linear : filters[c.filter];
+        ScaleFilter::Lanczos,ScaleFilter::Fsr,ScaleFilter::Nis,ScaleFilter::Bicubic};
+    if (!c.filter && !c.sharp) {
+        return ScaleFilter::Linear;
+    }
+    if (c.filter == 3 && c.plusOptimizations) {
+        return ScaleFilter::LanczosPlus;
+    }
+    return filters[c.filter];
 }
 
 // Windows Vulkan 先用 GDI 取客户区，等待 GPU 前先还回 DC。
@@ -550,7 +626,9 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,Con
     Network net;
     auto scale=fitScale(float(out.right),float(out.bottom),float(w),float(h),c.ratio);
     VulkanOutput vk(host.vulkan,uintptr_t(output),w,h,!c.nosync && !c.vrr,scale);
-    if (c.fg) {
+    if (c.frayxel) {
+        vk.openFrayxel(c);
+    } else if (c.fg) {
         net=loadNetwork(nullptr,w,h,c);
         vk.model(net,c);
     }
@@ -566,8 +644,8 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,Con
     int frames=0,generated=0,inputs=0,outputs=0;
     double start=milliseconds(),last=start,period=1000./60,age=0;
     while (!stop.stop_requested() && !surface->closed && alive(hwnd,pid)) {
-        bool switched = updateMode(host, stop, c, net,
-            [&](const Config& next) { vk.prepareMode(vulkanFilter(next)); },
+        bool switched = updateMode(
+            host, stop, c, net, [&](const Config& next) { vk.prepareMode(vulkanFilter(next)); },
             [&](const Config& next) { filter = vulkanFilter(next); });
         if (host.pause || IsIconic(hwnd) || (c.full && GetForegroundWindow()!=hwnd)) {
             if (!paused || switched) {
@@ -593,7 +671,9 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,Con
         auto source=GetDC(hwnd);
         BOOL ok=source && BitBlt(dib.dc,0,0,w,h,source,x,y,SRCCOPY);
         if (source) ReleaseDC(hwnd,source);
-        if (surface->visible) clip.update(hwnd,output,c,pointer,w,h);
+        if (surface->visible) {
+            clip.update(hwnd, output, c, pointer, w, h);
+        }
         if (c.cursor && !c.independent && ok) {
             CURSORINFO ci{sizeof ci};
             if (GetCursorInfo(&ci) && ci.flags==CURSOR_SHOWING && ci.hCursor &&
@@ -614,15 +694,32 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,Con
             continue;
         }
         age+=milliseconds()-begin;
-        if (have) period=std::clamp(.8*period+.2*(begin-last),4.,100.);
+        double dt=begin-last;
+        if (have) {
+            period = std::clamp(.8 * period + .2 * dt, 4., 100.);
+        }
         last=begin;
         int factor=have && c.fg ? (c.adaptive ? std::clamp(int(std::round(target*period/1000)),1,4) : c.factor) : 1;
-        for (int phase=1;phase<factor;++phase) {
-            vk.interpolate(previous.data(),phase,factor);
-            vk.present(pixels,w*4,filter,c.strength);
-            ++generated;
-            ++outputs;
-            waitMs(timer.get(),begin+phase*period/factor-milliseconds());
+        if (c.frayxel) {
+            unsigned mask=vk.frayxel(pixels,begin,!have || dt<1 || dt>150);
+            presentFrayxel(
+                c, mask, dt, begin, 0, timer.get(), generated,
+                [&](int phase) {
+                    vk.selectPhase(phase);
+                    vk.present(pixels, w * 4, filter, c.strength);
+                    ++outputs;
+                    // GDI 同步读取客户区，没有可以预取的帧队列。
+                    return false;
+                },
+                [&] { return stop.stop_requested() || host.pause.load(); });
+        } else {
+            for (int phase = 1; phase < factor; ++phase) {
+                vk.interpolate(previous.data(), phase, factor);
+                vk.present(pixels, w * 4, filter, c.strength);
+                ++generated;
+                ++outputs;
+                waitMs(timer.get(), begin + phase * period / factor - milliseconds());
+            }
         }
         vk.present(pixels,w*4,filter,c.strength);
         surface->visible=!c.captureOnly;
@@ -645,8 +742,12 @@ static void renderVulkan(std::stop_token stop,Host& host,HWND hwnd,DWORD pid,Con
                 {"gpu_pair_ms",vk.pairMs()},{"gpu_mid_ms",vk.midMs()},{"pair_ms",vk.pairMs()},{"mid_ms",vk.midMs()},
                 {"fps",fps},{"output_fps",fps*outputs/inputs},{"generated_fps",fps*(outputs-inputs)/inputs},
                 {"capture_ms",age/inputs},{"smart",false},{"monitor_hz",hz},{"target_fps",target}};
-            if (c.fg) report["generation"]={{"model",net.model},{"width",net.width},{"height",net.height},
-                {"plus_nodes",net.plusNodes},{"blend",c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},{"k",net.passes}};
+            if (c.frayxel) {
+                report["generation"] = c.frayxelStats(w,h,vk.frayxelBytes());
+            } else if (c.fg) {
+                report["generation"] = {{"model",net.model},{"width",net.width},{"height",net.height},
+                    {"plus_nodes",net.plusNodes},{"blend",blendName(c)},{"k",net.passes}};
+            }
             publish(host,std::move(report));
             if (elapsed>=500) {
                 inputs=outputs=0;
@@ -806,7 +907,16 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     if (c.vrr && !tearing) throw std::runtime_error("engine.noTearing");
     if ((c.vrr || c.nosync) && tearing) desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     com_ptr<IDXGISwapChain1> chain;
-    auto& a = c.nativeHdr ? (cross ? remoteHdr : cap.hdr) : (cross ? remote : cap.src);
+    auto* hdrFrame = &cap.hdr;
+    auto* input = &cap.src;
+    if (cross) {
+        hdrFrame = &remoteHdr;
+        input = &remote;
+    }
+    if (c.nativeHdr) {
+        input = hdrFrame;
+    }
+    auto& a = *input;
     const bool packedHdr = c.hdr && !c.nativeHdr;
     bool native = c.renderer == "dx12";
     std::unique_ptr<Render12> output12;
@@ -869,9 +979,19 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     bool cacheHit = false;
     fs::path tuneFile;
     if (c.autotune && c.fg && !c.plusOptimizations) {
-        auto root = c.tuneCache.empty() ? profilesDir().parent_path() / "TuneCache" : fs::path(wide(c.tuneCache));
+        fs::path root;
+        if (c.tuneCache.empty()) {
+            root = profilesDir().parent_path() / "TuneCache";
+        } else {
+            root = wide(c.tuneCache);
+        }
         // 缓存按驱动和工作负载隔离。协议里的任意模型名不得参与文件路径拼接。
-        const auto model = c.model=="flyhighfg2s" ? "2s" : c.model=="flyhighfg2" ? "2" : "1";
+        const char* model = "1";
+        if (c.model == "flyhighfg2s") {
+            model = "2s";
+        } else if (c.model == "flyhighfg2") {
+            model = "2";
+        }
         LARGE_INTEGER driver{};
         adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice),&driver);
         tuneFile = root / std::format("fh025-{:x}-{:x}-{}-{}-{}-{}x{}-{}-{}-{}.yml",
@@ -884,16 +1004,19 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
         } catch (const std::exception&) {}
     }
-    if (c.fg) {
+    if (c.fg && !c.frayxel) {
         loadGraph();
+        auto format = bgra;
+        if (c.nativeHdr) {
+            format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
         if (!native) {
-            auto format=c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra;
             previous = image(d.get(), a.w, a.h, packedHdr, format);
             middle = image(d.get(), a.w, a.h, true, format);
         }
         if (c.warmup || (!tuneFile.empty() && !cacheHit)) {
             // 预热使用私有纹理，避免捕获池回收首帧或把预热画面送到屏幕。
-            auto sample=image(d.get(),a.w,a.h,true,c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra);
+            auto sample=image(d.get(),a.w,a.h,true,format);
             float black[4]{0,0,0,1};
             ctx->ClearRenderTargetView(sample.target.get(),black);
             if (native) {
@@ -908,15 +1031,19 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             auto measure = [&] {
                 Meter probe;
                 double elapsed=0;
-                for (int i=0;i<6 && !stop.stop_requested();++i) {
+                for (int i = 0; i < 6 && !stop.stop_requested(); ++i) {
                     double begin=milliseconds();
                     if (native) {
                         output12->generate(net,1,c.factor,probe.pair,probe.mid);
                         output12->finish();
                     } else {
                         auto q=sampleGpu(probe,d.get(),ctx.get());
+                        ID3D11Query* split = nullptr;
+                        if (q) {
+                            split = q->split.get();
+                        }
                         interpolate(ctx.get(),net,sample.view.get(),sample.view.get(),scaling.vs.get(),
-                                    middle.target.get(),a.w,a.h,1,c.factor,q ? q->split.get() : nullptr);
+                                    middle.target.get(),a.w,a.h,1,c.factor,split);
                         if (q) {
                             ctx->End(q->end.get());
                             ctx->End(q->clock.get());
@@ -925,54 +1052,76 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                         ctx->End(event.get());
                         ctx->Flush();
                         HRESULT hr;
-                        while ((hr=ctx->GetData(event.get(),nullptr,0,0))==S_FALSE) {
-                            if (stop.stop_requested()) return 0.;
-                            if (milliseconds()-begin>5000) throw std::runtime_error("engine.timeout");
+                        while ((hr = ctx->GetData(event.get(), nullptr, 0, 0)) == S_FALSE) {
+                            if (stop.stop_requested()) {
+                                return 0.;
+                            }
+                            if (milliseconds() - begin > 5000) {
+                                throw std::runtime_error("engine.timeout");
+                            }
                             Sleep(1);
                         }
                         check(hr);
                     }
-                    if (i>=2) elapsed+=milliseconds()-begin;
+                    if (i >= 2) {
+                        elapsed += milliseconds() - begin;
+                    }
                 }
-                warmupMs=probe.pair>0 ? probe.pair : elapsed/4;
-                return probe.pair>0 ? probe.pair+probe.mid : elapsed/4;
+                if (probe.pair > 0) {
+                    warmupMs = probe.pair;
+                    return probe.pair + probe.mid;
+                }
+                warmupMs = elapsed / 4;
+                return elapsed / 4;
             };
             double cost=measure();
-            if (stop.stop_requested()) return;
+            if (stop.stop_requested()) {
+                return;
+            }
             if (!tuneFile.empty() && !cacheHit) {
                 const double originalPair=warmupMs;
                 motion.tunedUnit=true;
                 loadGraph();
                 double unitCost=measure();
-                if (stop.stop_requested()) return;
-                if (unitCost>=cost) {
+                if (stop.stop_requested()) {
+                    return;
+                }
+                if (unitCost >= cost) {
                     motion.tunedUnit=false;
                     loadGraph();
                     warmupMs=originalPair;
-                } else cost=unitCost;
+                } else {
+                    cost = unitCost;
+                }
                 try {
                     fs::create_directories(tuneFile.parent_path());
                     saveDocument(tuneFile,{{"unit",motion.tunedUnit},{"gpu_ms",cost}});
                 } catch (const std::exception&) {}
             }
             if (c.ladder) {
-                double budget=.7*1000*c.factor/((c.pacer || c.adaptive) ? target : 60.*c.factor);
-                if (cost>budget) {
+                double outputRate = 60. * c.factor;
+                if (c.pacer || c.adaptive) {
+                    outputRate = target;
+                }
+                double budget = .7 * 1000 * c.factor / outputRate;
+                if (cost > budget) {
                     motion.model="flyhighfg2s";
                     motion.passes=1;
                     loadGraph();
                     measure();
-                } else if (cost*2<budget) {
+                } else if (cost * 2 < budget) {
                     motion.passes=2;
                     loadGraph();
-                    if (measure()>budget && !stop.stop_requested()) {
+                    if (measure() > budget && !stop.stop_requested()) {
                         motion.passes=1;
                         loadGraph();
                         measure();
                     }
                 }
             }
-            if (stop.stop_requested()) return;
+            if (stop.stop_requested()) {
+                return;
+            }
             resetHistory();
         }
     }
@@ -995,8 +1144,12 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             if (!native) output12->input(frame.texture.get());
             output12->output(native && &frame == &middle, overlay, hwnd, host.hide);
         } else {
-            draw(ctx.get(), scaling, frame, packedHdr ? encoded : dst);
-            if (packedHdr) draw(ctx.get(), unpack, encoded, dst);
+            if (packedHdr) {
+                draw(ctx.get(), scaling, frame, encoded);
+                draw(ctx.get(), unpack, encoded, dst);
+            } else {
+                draw(ctx.get(), scaling, frame, dst);
+            }
             drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, dst.target.get(), dst.w, dst.h, a.w, a.h, host.hide);
         }
         double begin = milliseconds();
@@ -1017,7 +1170,11 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     Cadence cadence;
     double displayMs = 0, lastArrival = 0, lastPointer = 0;
     DXGI_FRAME_STATISTICS previousStats{};
-    const bool direct = native && c.fg && !cross && !c.dxgi && !c.hdr && !c.pacer;
+    const bool direct = native && c.fg && !c.frayxel && !cross && !c.dxgi && !c.hdr && !c.pacer;
+    Render12* captureOutput = nullptr;
+    if (direct) {
+        captureOutput = output12.get();
+    }
     auto inactive = [&] {
         return host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
     };
@@ -1025,14 +1182,21 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
     auto prepare = [&](const Config& next) {
-        if (output12) output12->prepareMode(next);
-        else if (c.filter == 3 && !alternate.ps)
+        if (output12) {
+            output12->prepareMode(next);
+        } else if (c.filter == 3 && !alternate.ps) {
             alternate = makePass(d.get(), next.scaleShader(), a.w, a.h, next.strength, next.nativeHdr);
-        if (!native && c.fg) prepareKernel(d.get(), net, convolutionMode(next));
+        }
+        if (!native && c.fg) {
+            prepareKernel(d.get(), net, convolutionMode(next));
+        }
     };
     auto commit = [&](const Config& next) {
-        if (output12) output12->switchMode();
-        else if (c.filter == 3) std::swap(scaling.scale, alternate);
+        if (output12) {
+            output12->switchMode();
+        } else if (c.filter == 3) {
+            std::swap(scaling.scale, alternate);
+        }
         motion.plusOptimizations = next.plusOptimizations;
     };
     while (!stop.stop_requested() && alive(hwnd, pid) && !surfaceRequest->closed) {
@@ -1049,7 +1213,15 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                                {"plus_optimizations",c.plusOptimizations},{"scale_shader",c.scaleShader()}});
             }
             // 暂停期间直接归还池里的旧帧，恢复后的第一秒不累计这段丢帧。
-            if (cap.pool) while (auto stale = cap.pool.TryGetNextFrame()) stale.Close();
+            if (cap.pending) {
+                cap.pending.Close();
+                cap.pending=nullptr;
+            }
+            if (cap.pool) {
+                while (auto stale = cap.pool.TryGetNextFrame()) {
+                    stale.Close();
+                }
+            }
             Sleep(20);
             continue;
         }
@@ -1086,18 +1258,22 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
         // Desktop duplication can legitimately stay idle until a desktop change.
         if (!c.dxgi && Clock::now() - lastFrame >= std::chrono::seconds(10))
             throw std::runtime_error("engine.noFrames");
-        if (c.full && surfaceRequest->visible && milliseconds()-lastPointer >= 4) {
+        if (c.full && surfaceRequest->visible && milliseconds() - lastPointer >= 4) {
             lastPointer=milliseconds();
             clip.update(hwnd, outputWindow, c, overlay, a.w, a.h);
         }
         int beforeCapture = skipped;
-        if (!next(cap, hwnd, captureCtx.get(), skipped, timer.get(), direct ? output12.get() : nullptr)) continue;
+        if (!next(cap, hwnd, captureCtx.get(), skipped, timer.get(), captureOutput)) {
+            continue;
+        }
         lastFrame = Clock::now();
         if (inactive() || stop.stop_requested()) continue;
         // Drop frames buffered before pause, as in FluxScale's resume_after check.
         if (resumeAfter) {
             skipped=beforeCapture;
-            if (cap.pts < resumeAfter) continue;
+            if (cap.pts < resumeAfter) {
+                continue;
+            }
             resumeAfter=0;
         }
         if (c.adaptive && last && cap.pts < last + 950. / target) {
@@ -1111,10 +1287,17 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             transferFrame(link, captureCtx.get(), ctx.get(), (resized.texture ? resized : raw).texture.get(),
                           (c.hdr ? remoteHdr : remote).texture.get());
         }
-        if (native && !c.captureOnly)
-            output12->input(direct ? nullptr : (c.hdr ? (cross ? remoteHdr : cap.hdr) : a).texture.get());
-        else if (!native && packedHdr)
-            draw(ctx.get(), pack, cross ? remoteHdr : cap.hdr, a);
+        if (native && !c.captureOnly) {
+            ID3D11Texture2D* texture = nullptr;
+            if (c.hdr) {
+                texture = hdrFrame->texture.get();
+            } else if (!direct) {
+                texture = a.texture.get();
+            }
+            output12->input(texture);
+        } else if (!native && packedHdr) {
+            draw(ctx.get(), pack, *hdrFrame, a);
+        }
         auto now = Clock::now();
         double dt = cap.pts - last;
         last = cap.pts;
@@ -1137,10 +1320,27 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
         double slept = 0;
         int before = generated;
         surface = 0;
-        if (c.fg && havePair) {
+        if (c.frayxel) {
+            auto mask=output12->frayxel(cap.pts,!havePair,meter.pair,meter.mid);
+            slept = presentFrayxel(
+                c, mask, dt, arrival, age, timer.get(), generated,
+                [&](int phase) {
+                    output12->selectPhase(phase);
+                    present(middle);
+                    // WGC 的 TryGetNextFrame 会从队列取走一帧。留给下次 next，避免探测时吞帧。
+                    if (c.responsive && cap.pool) {
+                        cap.pending = cap.pool.TryGetNextFrame();
+                    }
+                    return bool(cap.pending);
+                },
+                [&] { return inactive() || stop.stop_requested(); });
+        } else if (c.fg && havePair) {
             int factor = c.factor;
             if (c.pacer) {
-                double captureDt=c.arrival ? arrival-lastArrival : dt;
+                double captureDt = dt;
+                if (c.arrival) {
+                    captureDt = arrival - lastArrival;
+                }
                 bool changed = cadence.push(captureDt / (1. + dropped), arrival - lastArrival);
                 // Use refresh counts, since two presents may span many display ticks.
                 DXGI_FRAME_STATISTICS stats{};
@@ -1156,15 +1356,28 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                     previousStats = {};
                 }
                 factor = changed ? 1 : autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
-                if (displayMs>0 && c.halfFast) {
+                if (displayMs > 0 && c.halfFast) {
                     double ticks=cadence.budgetMs()/displayMs;
-                    if (ticks<2.5) pastHalf=0;
-                    else if (!pastHalf) pastHalf=arrival;
-                    if (pacedFactor<=1 && ticks<=3 && (!pastHalf || arrival-pastHalf<1000)) factor=1;
+                    if (ticks < 2.5) {
+                        pastHalf = 0;
+                    } else if (!pastHalf) {
+                        pastHalf = arrival;
+                    }
+                    if (pacedFactor <= 1 && ticks <= 3 && (!pastHalf || arrival - pastHalf < 1000)) {
+                        factor = 1;
+                    }
                 }
                 // TODO: 当前只分两次提交。补齐上游按时隙排队的调度后，用慢卡核对每次呈现时间。
-                net.pairSlices = c.slicePair && net.phaseStart>=2 &&
-                    meter.pair>(displayMs>0 ? displayMs : 1000./hz) ? 2 : 1;
+                net.pairSlices = 1;
+                if (c.slicePair && net.phaseStart >= 2) {
+                    double refresh = displayMs;
+                    if (!(refresh > 0)) {
+                        refresh = 1000. / hz;
+                    }
+                    if (meter.pair > refresh) {
+                        net.pairSlices = 2;
+                    }
+                }
                 pacedFactor = factor;
             } else if (c.adaptive) {
                 factor = fitPhases(budget.choose(dt, target), period, meter.pair, meter.mid);
@@ -1183,8 +1396,12 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             }
             double interval = std::min(40., dropped ? std::min(dt, period) : dt);
             double spread = c.responsive ? (c.pacer ? 0.65 : 0.55) : 1.;
-            if (c.evenSource) interval=std::clamp(cadence.budgetMs(),1.,40.);
-            if (c.autoSpread) spread=std::clamp(1.-(age+meter.mid)/interval,.5,1.);
+            if (c.evenSource) {
+                interval = std::clamp(cadence.budgetMs(), 1., 40.);
+            }
+            if (c.autoSpread) {
+                spread = std::clamp(1. - (age + meter.mid) / interval, .5, 1.);
+            }
             for (int i = 1; i < factor; ++i) {
                 double due = interval * i * spread / factor;
                 double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
@@ -1206,7 +1423,9 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                 }
                 if (inactive() || stop.stop_requested()) break;
                 present(middle);
-                if (i==1 && net.pairSlices>1) ++pairsSliced;
+                if (i == 1 && net.pairSlices > 1) {
+                    ++pairsSliced;
+                }
                 ++generated;
                 // Space phases within the source interval without accumulating delay.
                 auto deadline = now + std::chrono::duration<double, std::milli>(due - (c.responsive ? age : 0));
@@ -1291,9 +1510,13 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
             double low =
                 sorted.size() < 100 ? 0 : 1000. * slow / std::accumulate(sorted.begin(), sorted.begin() + slow, 0.);
             std::sort(captureAge.begin(), captureAge.end());
+            const char* backend = "DX11";
+            if (native) {
+                backend = "DX12";
+            }
             Json report = {{"state", "running"},
                            {"renderer", c.renderer},
-                           {"backend", native ? "DX12" : "DX11"}, {"coop", false}, {"direct_input", direct},
+                           {"backend", backend}, {"coop", false}, {"direct_input", direct},
                            {"autotune", !tuneFile.empty() && !c.plusOptimizations},
                            {"tune_cache_hit", cacheHit && !c.plusOptimizations},
                            {"tuned_unit", motion.tunedUnit && !c.plusOptimizations},
@@ -1351,17 +1574,30 @@ void render(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config& c) {
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
                            {"filter", c.filter}};
             report["scale_shader"] = c.scaleShader();
-            report["pacer"] = c.fg && c.pacer ? Json{{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
-                                                    {"pair_ms", meter.pair}, {"mid_ms", meter.mid}} : Json(nullptr);
-            report["generation"] = c.fg ? Json{{"model", net.model}, {"width", net.width}, {"height", net.height},
+            report["pacer"] = nullptr;
+            if (c.fg && c.pacer) {
+                report["pacer"] = {{"factor", pacedFactor}, {"source_ms", cadence.budgetMs()},
+                                   {"pair_ms", meter.pair}, {"mid_ms", meter.mid}};
+            }
+            if (c.frayxel) {
+                report["generation"] = c.frayxelStats(a.w,a.h,output12->frayxelBytes());
+            } else if (c.fg) {
+                Json warmup = nullptr;
+                if (warmupMs > 0) {
+                    warmup = warmupMs;
+                }
+                report["generation"] = Json{{"model", net.model}, {"width", net.width}, {"height", net.height},
                                                {"plus_nodes",net.plusNodes},
                                                {"crosswind",c.crosswind},{"vernier",c.vernier},{"anchor",c.anchor},
                                                {"native_hdr",c.nativeHdr},{"pair_slices",net.pairSlices},
                                                {"pairs_sliced",pairsSliced},{"memory_mib",(net.streamBytes+1048575)/1048576},
-                                               {"warmup_pair_ms",warmupMs>0 ? Json(warmupMs) : Json(nullptr)},
+                                               {"warmup_pair_ms",warmup},
                                                {"k", net.passes}, {"pin", c.pin}, {"contrail", net.trajectory},
-                                               {"blend", c.coherent ? "fh_v1" : c.decisive ? "decisive" : "soft"},
-                                               {"linear", net.linear}} : Json(nullptr);
+                                               {"blend", blendName(c)},
+                                               {"linear", net.linear}};
+            } else {
+                report["generation"] = nullptr;
+            }
             if (c.osd) updateStats(output12 ? nullptr : d.get(), overlay, c, report, intervals);
             publish(host, std::move(report));
             captureAge.clear();

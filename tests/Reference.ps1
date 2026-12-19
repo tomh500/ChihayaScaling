@@ -6,6 +6,10 @@ function Assert-FluxReference($Spec) {
     if ($head -ne $Spec.upstream) {
         throw "FluxScale main is now $head. Review the changes and update Parity.json and the reference engine together."
     }
+    if ($Spec.referenceBuild -and $Spec.referenceBuild -ne $head) {
+        git -C "$PSScriptRoot/.." diff --exit-code --quiet $Spec.referenceBuild $head -- engine vendor ui Cargo.toml Cargo.lock build.rs
+        if ($LASTEXITCODE) {throw 'Reference source changed after the selected build'}
+    }
     $tree=git -C "$PSScriptRoot/.." rev-parse --verify "$($Spec.upstream):vendor/flyhigh"
     if ($LASTEXITCODE -or $tree -ne $Spec.fluxScaleVendorTree) {throw 'FluxScale vendor snapshot mismatch'}
 }

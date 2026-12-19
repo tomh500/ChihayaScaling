@@ -24,6 +24,10 @@ public:
     void model(Network&, const Config&);
     void prepareMode(ScaleFilter);
     void interpolate(const void* previous, int phase, int factor);
+    void openFrayxel(const Config&);
+    unsigned frayxel(const void* bgra,double pts,bool reset);
+    void selectPhase(int phase);
+    uint64_t frayxelBytes() const;
     double pairMs() const;
     double midMs() const;
 #endif

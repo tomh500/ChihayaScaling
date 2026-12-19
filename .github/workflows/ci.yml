@@ -47,6 +47,8 @@ jobs:
           $exe = ./tests/Product.ps1
           Copy-Item $exe,x64/Release/*.dll,NOTICE.txt,LICENSE,ChihayaScaling-LICENSE.txt,PRIVACY.txt,ChihayaScaling.png portable
           Copy-Item build/flyhigh/models portable -Recurse
+          Copy-Item x64/Release/NOTICE-Frayxel.txt,x64/Release/LICENSE-Frayxel.txt portable
+          Copy-Item x64/Release/models/frayxel portable/models -Recurse
           if (!(Test-Path portable/yaml-cpp.dll)) { throw 'Missing yaml-cpp runtime' }
           $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd')
           $build = "$stamp-$env:GITHUB_REF_NAME-build-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"

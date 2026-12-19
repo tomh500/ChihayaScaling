@@ -29,6 +29,7 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
+    bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
     bool autotune, crosswind, vernier, nativeHdr, ladder, warmup, slicePair;
     bool tunedUnit = false;
     bool evenSource, halfFast, autoSpread, arrival;
@@ -48,6 +49,7 @@ struct Config {
     float strength, ratio;
     explicit Config(const Json&);
     const char* scaleShader() const;
+    Json frayxelStats(int w, int h, uint64_t bytes) const;
 };
 
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);

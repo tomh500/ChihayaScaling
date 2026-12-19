@@ -167,8 +167,13 @@ function Wait-EngineState($expected,$width=0) {
     throw "Expected $expected, got $($s | ConvertTo-Json -Compress)"
 }
 $started=$false
+$placedCursor=$null
 try {
-    if($Desktop -or $Full){$form.TopMost=$true}
+    if($Desktop -or $Full){
+        $form.TopMost=$true
+        $form.StartPosition='Manual'
+        $form.Location=[Drawing.Point]::new(32,32)
+    }
     if ($FpsOnly) {
         $form.StartPosition="Manual"
         $form.Location=[Drawing.Point]::new(32,32)
@@ -195,10 +200,15 @@ try {
         $state=Wait-EngineState "running" 480 | ConvertFrom-Json
         if ($state.generation.model -ne $Model -or $state.output_scale -ne 1) {throw 'Unexpected cursor test route'}
         # Measure the leading white edge of the pointer on a dark background at two positions.
-        # Move the synthetic target instead of taking control of the user's pointer.
+        # 屏幕边缘会有任务栏等覆盖层。只在自己的窗口内采样，用户移动后不再抢回光标。
+        $savedCursor=[Windows.Forms.Cursor]::Position
             $points=foreach ($fraction in 0.15,0.85) {
                 $x=[int]($form.ClientSize.Width*$fraction)
-                $pt=[Windows.Forms.Cursor]::Position
+                $pt=$form.PointToScreen([Drawing.Point]::new($x,135))
+                if ($placedCursor -and $placedCursor -ne [Windows.Forms.Cursor]::Position) {throw 'Cursor moved during sampling'}
+                if (![CursorTarget]::Place($form.Handle,$pt.X,$pt.Y,$x,135)) {throw 'Cursor test window is obscured'}
+                [Windows.Forms.Cursor]::Position=$pt
+                $placedCursor=$pt
                 $frame=$null
                 $before=$state.cursor_draws
                 for ($i=0;$i -lt 90;$i++) {
@@ -212,7 +222,7 @@ try {
                         $sample=Read-Preview $p.Id
                         if ($pt -eq [Windows.Forms.Cursor]::Position) { $frame=$sample; break }
                     }
-                    $pt=[Windows.Forms.Cursor]::Position
+                    if ($pt -ne [Windows.Forms.Cursor]::Position) {throw 'Cursor moved during sampling'}
                     $before=$state.cursor_draws
                 }
                 if (!$frame) {throw "No stable cursor sample ($before -> $($state.cursor_draws)), $([CursorProbe]::Inspect()), target=$($form.Handle), $($form.Bounds)"}
@@ -255,6 +265,7 @@ try {
     if (!$p.WaitForExit(10000)) { throw "Engine shutdown timed out" }
     if ($p.ExitCode) { throw "Engine exited with code $($p.ExitCode)" }
 } finally {
+    if ($placedCursor -and [Windows.Forms.Cursor]::Position -eq $placedCursor) { [Windows.Forms.Cursor]::Position=$savedCursor }
     if ($Motion -or $Scenes) { foreach ($bmp in $patterns) { $bmp.Dispose() } }
     if ($Images) { $form.BackgroundImage.Dispose() }
     $form.Dispose()

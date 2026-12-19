@@ -23,12 +23,16 @@
     <None Include="BuildForLinux.sh"><Filter>构建</Filter></None>
     <None Include="VulkanShaders.ps1"><Filter>构建</Filter></None>
     <None Include="Package.ps1"><Filter>构建</Filter></None>
+    <None Include="PrepareFrayxel.ps1"><Filter>构建</Filter></None>
+    <None Include="NOTICE-Frayxel.txt"><Filter>资源文件</Filter></None>
+    <ClInclude Include="Frayxel.h"><Filter>头文件</Filter></ClInclude>
     <None Include="CMakeLists.txt"><Filter>构建</Filter></None>
     <None Include="linux\CheckPermissions.cmake"><Filter>构建</Filter></None>
     <None Include="linux\package.sh"><Filter>构建</Filter></None>
     <None Include="linux\strings.tsv"><Filter>资源文件</Filter></None>
     <None Include="LinuxMain.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Switch.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Frayxel.ps1"><Filter>构建</Filter></None>
     <None Include="LICENSE"><Filter>资源文件</Filter></None>
     <None Include="ChihayaScaling-LICENSE.txt"><Filter>资源文件</Filter></None>
     <None Include="NOTICE.txt"><Filter>资源文件</Filter></None>

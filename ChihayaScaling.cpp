@@ -199,6 +199,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     // 预设收进一个下拉框，避免四个大按钮把主页面首屏切碎。
     ui::ComboBox presetChoice(form, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
     ui::CheckBox fg(form, tr("generation")), sr(form, tr("scaling")), fast(form, tr("fast"));
+    ui::ComboBox frameEngine(form,choices({"FlyHigh","Frayxel"}));
+    ui::ComboBox fxVersion(form,choices({"fxStandard","fxPerformance","AI"}));
+    ui::ComboBox fxMode(form,choices({"fixed2","fixed3","fixed4"}));
+    ui::CheckBox fxWide(form,tr("fxWide")), fxPixel(form,tr("fxPixel"));
     ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
     ui::ComboBox mode(form, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
     ui::ComboBox motion(
@@ -289,6 +293,27 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
 #endif
     ui::ComboBox renderer(form, engineChoices);
+    auto fxChoices=choices({"DirectX 12","DirectX 11"});
+    if (engines.size() == 4) {
+        fxChoices.items.push_back("Vulkan");
+    }
+    ui::ComboBox fxBackend(form,fxChoices);
+    for (ui::Widget* box : std::initializer_list<ui::Widget*>{&fxVersion, &fxBackend, &fxMode, &fxWide, &fxPixel}) {
+        box->hide();
+    }
+    auto usingFx = [&] { return fg.checked() && frameEngine.value() == 1; };
+    auto usingVulkan = [&] {
+        if (usingFx()) {
+            return fxVersion.value() != 2 && fxBackend.value() == 2;
+        }
+        return renderer.value() == 3;
+    };
+    auto expandGeneration = [&] {
+        if (usingFx()) {
+            return fxVersion.value() != 2 && fxBackend.value() == 1;
+        }
+        return mode.value() == 1 || mode.value() == 4;
+    };
     int initialRenderer = 1;
     ui::CheckBox fallback(form, tr("gpuFallback"));
     ui::TextBox pointerScale(form), fontSize(form);
@@ -399,7 +424,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             auto row = [&](std::string name, const std::string& terms) {
                 c.font({face,14}).draw_text({{24,y},{302,23}},name,ink);
                 c.draw_text({{342,y},{238,23}},terms,muted);
-                y += 26;
+                y += 23;
             };
             row("NinaUI","MIT");
             row("nlohmann/json","MIT");
@@ -408,6 +433,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             row("NVIDIA Image Scaling","MIT");
             row("FlyHigh Engine","Apache-2.0");
             row(tr("weightsLicense"),"CC BY-NC 4.0");
+            row("Frayxel","MPL-2.0");
             c.font({face,13}).draw_text({{24,406},{556,34}},tr("notices"),muted);
             c.draw_line({0,442},{604,442},border);
         });
@@ -505,7 +531,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             label(x+16,y+5,column-90,box.text());
             place(box,x+340,y,48);
         };
-        expanded = mode.value() == 1 || mode.value() == 4;
+        expanded = expandGeneration();
         toolbar();
         if (section == 0) {
             label(578,25,108,tr("quick"));
@@ -513,24 +539,53 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left,124,lower-140,"generation");
             panel(right,124,lower-140,"scaling");
             place(fg,364,134,48);
+            place(frameEngine,208,134,144);
             place(sr,784,134,48);
-            field(left,176,"modelLabel",model);
-            field(left,218,"modeLabel",mode);
-            field(left,260,"motionLabel",motion);
-            if (expanded) {
-                field(left,302,"target",targetFps);
-                toggleRow(left,344,follow);
+            if (usingFx()) {
+                field(left,176,"modelLabel",fxVersion);
+                if (fxVersion.value() == 2) {
+                    label(40, 225, 370, tr("fxAiHint"), 14);
+                } else {
+                    field(left,218,"fxBackend",fxBackend);
+                    field(left,260,"modeLabel",fxMode);
+                    if (expanded) {
+                        toggleRow(left,302,fxWide);
+                        toggleRow(left,344,fxPixel);
+                    }
+                }
+                label(40,lower-59,372,tr("fxHint"),13);
+            } else {
+                field(left,176,"modelLabel",model);
+                field(left,218,"modeLabel",mode);
+                field(left,260,"motionLabel",motion);
+                if (expanded) {
+                    field(left,302,"target",targetFps);
+                    toggleRow(left,344,follow);
+                }
+                toggleRow(left,lower-66,fast);
             }
-            toggleRow(left,lower-66,fast);
             field(right,176,"qualityLabel",quality,244);
             field(right,218,"filterLabel",filter,244);
             place(strength,628,260,204);
             panel(left,lower,234,"captureLabel");
             panel(right,lower,234,"renderLabel");
-            field(left,lower+52,"api",renderer.value()==3 ? gdi : api);
+            if (usingVulkan()) {
+                field(left,lower+52,"api",gdi);
+            } else {
+                field(left,lower+52,"api",api);
+            }
             field(left,lower+94,"depth",depth);
             toggleRow(left,lower+136,cursor);
-            field(right,lower+52,"renderer",renderer);
+            if (usingFx()) {
+                label(460,lower+57,150,tr("renderer"));
+                const char* backend = "DirectX 12";
+                if (usingVulkan()) {
+                    backend = "Vulkan";
+                }
+                label(616,lower+57,212,backend);
+            } else {
+                field(right,lower+52,"renderer",renderer);
+            }
             field(right,lower+94,"sync",sync);
             field(right,lower+136,"ratio",ratio);
         } else if (section == 7) {
@@ -696,11 +751,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     auto update = [&] {
         bool edit = !running;
+        bool fx=usingFx();
+        bool fly=edit && fg.checked() && !fx;
         editHud.active = section == 4 && edit;
         for (auto b : regionTools) b->enabled(edit);
-        staticHud.enabled(edit && fg.checked());
-        pin.enabled(edit && fg.checked());
-        blend.enabled(edit && fg.checked());
+        frameEngine.enabled(edit && fg.checked());
+        for (auto box : {&fxVersion, &fxMode, &fxBackend}) {
+            box->enabled(edit && fx);
+        }
+        fxWide.enabled(edit && fx);
+        fxPixel.enabled(edit && fx);
+        staticHud.enabled(fly);
+        pin.enabled(fly);
+        blend.enabled(fly);
         // Assign each dependent control once. Toggling it on and back off
         // during one notification can repaint it and discard keyboard focus.
         for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
@@ -709,11 +772,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
         for (auto& shortcut : shortcuts) shortcut.enabled(edit);
-        bool vulkan=renderer.value()==3;
+        bool vulkan=usingVulkan();
         gpu.enabled(edit && !vulkan);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
-        renderer.enabled(edit);
-        transfer.enabled(!vulkan && canTransfer && renderer.value() != 0);
+        renderer.enabled(edit && !fx);
+        transfer.enabled(!vulkan && canTransfer && (fx || renderer.value() != 0));
         limit.enabled(!vulkan && canTransfer);
         fallback.enabled(edit && !vulkan);
         fontSize.enabled(edit);
@@ -722,28 +785,29 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         alpha.enabled(edit);
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
-        scene.enabled(edit && !vulkan && fg.checked());
-        bool advancedFg = edit && fg.checked() && !vulkan;
+        bool advancedFg = fly && !vulkan;
+        scene.enabled(advancedFg);
         bool quick = cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
         bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
         bool usingLadder = model.value() == 1 && ladder.checked() && !vulkan;
-        tune.enabled(edit && !vulkan);
+        tune.enabled(edit && !vulkan && !fx);
         ladder.enabled(advancedFg && model.value() == 1);
-        passes.enabled(edit && fg.checked() && !usingLadder);
+        passes.enabled(fly && !usingLadder);
         warmup.enabled(advancedFg && !usingLadder);
         anchor.enabled(advancedFg && quick && staticHud.checked());
         crosswind.enabled(advancedFg && quick && linear);
         vernier.enabled(advancedFg && quick && linear);
         nativeHdr.enabled(advancedFg && quick && api.value()==0 && hdr.checked() && cfg["Warp"]!=true);
-        for (auto box : {&slicePair,&evenSource,&halfFast,&autoSpread,&arrival})
-            box->enabled(advancedFg && mode.value()==4);
+        for (auto box : {&slicePair, &evenSource, &halfFast, &autoSpread, &arrival}) {
+            box->enabled(advancedFg && mode.value() == 4);
+        }
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
         bool canMap = edit && !vulkan && (api.value()==0 || full.value()==1);
         pointerScale.enabled(canMap && independent.checked());
         bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0 && renderer.value() != 3);
+        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx);
         clip.enabled(edit && full.value() == 1);
         screen.enabled(edit && full.value() == 1);
         independent.enabled(canMap);
@@ -753,7 +817,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         filter.enabled(edit && sr.checked());
         strength.enabled(edit && sr.checked() && (f == 0 || f == 4 || f == 5));
         for (auto b : {&model, &mode}) b->enabled(edit && fg.checked());
-        smart.enabled(edit && !vulkan && fg.checked());
+        smart.enabled(advancedFg);
         motion.enabled(edit && fg.checked() && !smart.checked());
         fast.enabled(edit && fg.checked() && !smart.checked());
         for (auto b : {&api, &full, &ratio, &sync}) b->enabled(edit);
@@ -784,9 +848,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
         pause.enabled(running && !deadline);
-        if (section == 0 && (expanded != (mode.value() == 1 || mode.value() == 4) ||
-                             (std::find(visible.begin(),visible.end(),&gdi)!=visible.end())!=vulkan)) layout();
-        else toolbar();
+        auto shown = [&](ui::Widget* box) { return std::find(visible.begin(), visible.end(), box) != visible.end(); };
+        if (section == 0 && (expanded != expandGeneration() || shown(&gdi) != vulkan || shown(&fxVersion) != fx ||
+                             shown(&fxBackend) != (fx && fxVersion.value() != 2))) {
+            layout();
+        } else
+            toolbar();
     };
     auto bind = [&] {
         for (int i = 0; i < 3; ++i) {
@@ -821,7 +888,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"GpuId", device >= 3 ? devices.at(device - 3).at("id") : Json(nullptr)},
                     {"CaptureCard", captureGpu.value()},
                     {"Renderer", engines[renderer.value()]},
-                    {"Backend", renderer.value()==3 ? 1 : 0},
+                    {"Backend", int(renderer.value() == 3)},
                     {"Transfer", transfer.value()},
                     {"TransferLimit", limit.value()},
                     {"FallbackEnabled", fallback.checked()},
@@ -829,6 +896,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"PointerScale", number(pointerScale, 50, 300, 100)},
                     {"Font", number(fontSize, 12, 36, 18)}});
         next.update({{"Generate", fg.checked()},
+                    {"FrameEngine",frameEngine.value()},{"FxVersion",fxVersion.value()},
+                    {"FxMode",fxMode.value()},{"FxBackend",fxBackend.value()},
+                    {"FxWide",fxWide.checked()},{"FxPixel",fxPixel.checked()},
                     {"FrameModel", model.value()},
                     {"MotionSize", motion.value()},
                     {"Mode", mode.value()},
@@ -863,7 +933,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!next["Rows"].is_null() || order != Json::array({0, 1, 2, 3})) next["Rows"] = order;
         next["StaticHud"] = staticHud.checked();
         next["AnchorMode"] = anchor.value();
-        for (auto [box,key] : advanced) next[key] = box->checked();
+        for (auto [box, key] : advanced) {
+            next[key] = box->checked();
+        }
         next["HudPin"] = pin.checked();
         next["BlendMode"] = blend.value();
         next["Regions"] = editHud.areas;
@@ -884,12 +956,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.past.clear();
         editHud.future.clear();
         fg.checked(cfg["Generate"]);
+        frameEngine.value(cfg["FrameEngine"]);
+        fxMode.value(cfg["FxMode"]);
+        fxVersion.value(cfg["FxVersion"]);
+        int fxApi = cfg["FxBackend"];
+        if (engines.size() != 4 && fxApi == 2) {
+            fxApi = 0;
+        }
+        fxBackend.value(fxApi);
+        fxWide.checked(cfg["FxWide"]);
+        fxPixel.checked(cfg["FxPixel"]);
         model.value(cfg["FrameModel"]);
         motion.value(cfg["MotionSize"]);
         mode.value(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
         anchor.value(cfg["AnchorMode"]);
-        for (auto [box,key] : advanced) box->checked(cfg[key]);
+        for (auto [box, key] : advanced) {
+            box->checked(cfg[key]);
+        }
         pin.checked(cfg["HudPin"]);
         blend.value(cfg["BlendMode"]);
         fast.checked(cfg["Fast"]);
@@ -988,7 +1072,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         // 倒计时内由 launch 读取最终偏好，已启动时只替换目标状态，避免在 UI 线程等待 GPU。
-        if (!running || deadline) return;
+        if (!running || deadline) {
+            return;
+        }
         try {
             command(host, {{"command","set_plus_optimizations"},{"plus_optimizations",plus.checked()}});
         } catch (const std::exception& e) {
@@ -1039,6 +1125,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                  {&reset,"reset"},{&importFile,"import"},{&pause,host.pause ? "resume" : "pause"},
                  {&start,running ? "stop" : "start"},{&autoCrop,"cropAuto"},{&focusStart,"focusStart"},
                  {&plus,"plusAcceleration"},{&fg,"generation"},{&sr,"scaling"},{&fast,"fast"},
+                 {&fxWide,"fxWide"},{&fxPixel,"fxPixel"},
                  {&cursor,"captureCursor"},{&independent,"independentCursor"},{&fps,"showFps"},
                  {&reference,"reference"},{&undo,"undo"},{&redo,"redo"},{&clear,"clearRegions"},{&revert,"revertRegions"},
                  {&cropStart,"cropStart"},{&cropClear,"cropClear"},{&staticHud,"staticHud"},{&pin,"hudPin"},
@@ -1056,8 +1143,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
         replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
+        replaceLabels(fxVersion,choices({"fxStandard","fxPerformance","AI"}));
+        replaceLabels(fxMode,choices({"fixed2","fixed3","fixed4"}));
         replaceLabels(anchor,choices({"auto","anchorHold","anchorContours","off"}));
-        for (auto [box,key] : advanced) box->text(tr(key));
+        for (auto [box, key] : advanced) {
+            box->text(tr(key));
+        }
         replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
         replaceLabels(motion,choices({"followFast","motionAuto","height360","height480","height600","height800","motionNative"}));
         replaceLabels(quality,choices({"srCustom","srQuality","srBalanced","srFast"}));
@@ -1533,10 +1624,20 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         form.redraw();
     });
     auto changed = [&] { update(); syncPreset(); form.redraw(); };
+    for (auto box : {&frameEngine, &fxVersion, &fxBackend, &fxMode}) {
+        box->on_change(changed);
+    }
+    for (auto box : {&fxWide, &fxPixel}) {
+        box->on_click(changed);
+    }
     for (auto box : {&full,&filter,&mode,&model,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend})
         box->on_change(changed);
-    for (auto box : {&follow,&fg,&smart,&sr,&fast,&scene,&pin,&hdr,&staticHud}) box->on_click(changed);
-    for (auto [box,key] : advanced) box->on_click(changed);
+    for (auto box : {&follow, &fg, &smart, &sr, &fast, &scene, &pin, &hdr, &staticHud}) {
+        box->on_click(changed);
+    }
+    for (auto [box, key] : advanced) {
+        box->on_click(changed);
+    }
     anchor.on_change(changed);
     targetFps.on_change(syncPreset);
     captureGpu.on_change(update);
@@ -1623,7 +1724,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         std::string state = s["state"];
         if (s.contains("switch_error") && s["plus_optimizations"] != plus.checked()) {
             plus.checked(s.at("plus_optimizations").get<bool>());
-            if (savePreference("PlusOptimizations", plus.checked())) showInfo(tr("switchFailed"));
+            if (savePreference("PlusOptimizations", plus.checked())) {
+                showInfo(tr("switchFailed"));
+            }
             return;
         }
         if (state == "error" || state == "idle") {
@@ -1651,8 +1754,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             else if (s.value("cross_gpu", false))
                 message += s["transfer"] == "cpu" ? "    ·    CPU" : "    ·    D3D12";
             showInfo(message);
-        } else
-            showInfo(tr(host.pause ? "manualPause" : s.value("warming",false) ? "warming" : state));
+        } else if (host.pause) {
+            showInfo(tr("manualPause"));
+        } else if (s.value("warming", false)) {
+            showInfo(tr("warming"));
+        } else {
+            showInfo(tr(state));
+        }
     };
     auto toggle = [&](bool boundGame = false) {
         try {
@@ -1732,7 +1840,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             int lower = expanded ? 452 : 368;
             text(460,265,166,tr("strength")+"  "+std::to_string(strength.value()));
             text(460,309,370,tr(sr.checked() ? "srHelp" : "srOff"),13);
-            text(40,lower+174,372,tr(renderer.value()==3 ? "gdiHint" : api.value() ? "desktopHelp" : "hint"),13);
+            const char* captureHint = "hint";
+            if (usingVulkan()) {
+                captureHint = "gdiHint";
+            } else if (api.value()) {
+                captureHint = "desktopHelp";
+            }
+            text(40,lower+174,372,tr(captureHint),13);
         } else if (section == 6) {
             if (badge && aboutLayout) {
                 if (chinese) {

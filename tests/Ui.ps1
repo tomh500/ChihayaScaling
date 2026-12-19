@@ -25,7 +25,8 @@ public static class ChihayaControls {
     public static void FocusTestWindow(IntPtr h) {
         if (!GetCursorPos(out var saved)) throw new Exception("Cursor unavailable");
         try {
-            var point=new Point{x=40,y=40};
+            // 合成图的前 72 行有移动的子控件。焦点测试只点击窗体自己的空白区。
+            var point=new Point{x=40,y=120};
             if (!ClientToScreen(h,ref point) || WindowFromPoint(point)!=h || !SetCursorPos(point.x,point.y))
                 throw new Exception("Test window is obscured");
             if (!GetCursorPos(out var actual) || WindowFromPoint(actual)!=h)
@@ -211,13 +212,28 @@ function Test-StartBehavior {
         [ChihayaControls]::Select(280,230,1)
         if (![ChihayaControls]::Visible(280,316) -or ![ChihayaControls]::Visible(390,360)) {throw "Missing adaptive controls"}
         [ChihayaControls]::Select(280,230,0)
+        [ChihayaControls]::Select(280,148,1)
+        [ChihayaControls]::Select(280,230,1)
+        [ChihayaControls]::Select(280,274,2)
+        [ChihayaControls]::Click(390,316)
+        [ChihayaControls]::Click(390,358)
+        [ChihayaControls]::Select(280,190,2)
+        if ([ChihayaControls]::Visible(280,230) -or [ChihayaControls]::Visible(280,274) -or
+            [ChihayaControls]::Visible(390,358)) {throw 'Frayxel AI exposed flow controls'}
+        [ChihayaControls]::Select(280,190,1)
+        if ([ChihayaControls]::Index(280,274) -ne 2 -or ![ChihayaControls]::Checked(390,316) -or
+            ![ChihayaControls]::Checked(390,358)) {throw 'Frayxel flow options lost'}
+        [ChihayaControls]::Select(280,148,0)
+        if ([ChihayaControls]::Index(280,190) -ne $model -or [ChihayaControls]::Index(280,230) -ne 0) {
+            throw 'FlyHigh settings lost after Frayxel'
+        }
         [ChihayaControls]::Page(1)
         [ChihayaControls]::Select(280,190,0)
         [ChihayaControls]::Page(7)
         if ([ChihayaControls]::Visible(760,88)) {throw "Settings toolbar"}
         if (![ChihayaControls]::Checked(804,348) -or ![ChihayaControls]::Checked(804,308)) {throw "Unexpected defaults"}
-        if ([ChihayaControls]::Checked(804,514)) {throw "Plus must default to off"}
-        [ChihayaControls]::Click(804,514)
+        if ([ChihayaControls]::Checked(804,554)) {throw "Plus must default to off"}
+        [ChihayaControls]::Click(804,554)
         [ChihayaControls]::Page(0)
         if (![ChihayaControls]::Enabled(760,88) -or [ChihayaControls]::Enabled(340,88) -or
             [ChihayaControls]::Enabled(630,88)) {throw "Foreground selection should lock both controls"}
@@ -236,18 +252,18 @@ function Test-StartBehavior {
         if (![ChihayaControls]::Enabled(760,88) -or [ChihayaControls]::Enabled(340,88)) {throw "FocusStart not restored"}
         if ((Get-Content -Raw "$root/Profiles/default.yml") -notmatch 'CustomPreset: true') {throw "Custom not saved"}
         [ChihayaControls]::Page(7)
-        if (![ChihayaControls]::Checked(804,514)) {throw "Plus preference not restored"}
+        if (![ChihayaControls]::Checked(804,554)) {throw "Plus preference not restored"}
         [ChihayaControls]::Page(0)
         $watch=[Diagnostics.Stopwatch]::StartNew()
         [ChihayaControls]::Click(760,88)
         $null=Wait-UiEvent {param($s) $s.active} "second countdown"
         $other.Text=$form.Text
         $other.ClientSize=[Drawing.Size]::new(400,240)
+        $other.TopMost=$true
         $other.Show()
         $null=[ChihayaControls]::SetForegroundWindow($other.Handle)
         [Windows.Forms.Application]::DoEvents()
         if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {
-            $other.TopMost=$true
             [Windows.Forms.Application]::DoEvents()
             [ChihayaControls]::FocusTestWindow($other.Handle)
         }
@@ -257,19 +273,19 @@ function Test-StartBehavior {
             if ([ChihayaControls]::GetForegroundWindow() -eq $other.Handle) {break}
         }
         if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {throw "Cannot focus second window"}
-        $other.TopMost=$false
         $launch=Wait-UiEvent {param($s) $s.request} "focus launch"
+        $other.TopMost=$false
         $elapsed=$watch.ElapsedMilliseconds
         if ($elapsed -lt 4950 -or $elapsed -gt 6000 -or $launch.request.hwnd -ne "$($other.Handle)" -or
             !$launch.request.auto_crop) {throw "Wrong target, crop or deadline at $elapsed ms"}
         $live=Wait-UiEvent {param($s) $s.state -eq "running"} "client capture"
         [ChihayaControls]::Page(7)
-        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or ![ChihayaControls]::Enabled(804,514)) {
+        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or ![ChihayaControls]::Enabled(804,554)) {
             throw "Plus not applied or control unavailable while capturing"
         }
-        [ChihayaControls]::Click(804,514)
+        [ChihayaControls]::Click(804,554)
         $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations -eq $false} "live Plus off"
-        [ChihayaControls]::Click(804,514)
+        [ChihayaControls]::Click(804,554)
         $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations} "live Plus on"
         $pixels=[ChihayaControls]::ClientPixels($other.Handle)
         if ($live.width -ne $pixels[0] -or $live.height -ne $pixels[1]) {throw "Expected $($pixels -join 'x'), got $($live.width)x$($live.height)"}
@@ -277,7 +293,7 @@ function Test-StartBehavior {
         [ChihayaControls]::Click(760,88)
         $null=Wait-UiEvent {param($s) !$s.active} "stop"
         [ChihayaControls]::Page(7)
-        [ChihayaControls]::Click(804,514)
+        [ChihayaControls]::Click(804,554)
         [ChihayaControls]::Click(804,348)
         [ChihayaControls]::Click(804,308)
         [ChihayaControls]::Page(0)
@@ -337,7 +353,7 @@ try {
     [ChihayaControls]::Select(720,520,3)
     [ChihayaControls]::Page(7)
     [ChihayaControls]::Click(804,308)
-    if ($PlusOptimizations) {[ChihayaControls]::Click(804,514)}
+    if ($PlusOptimizations) {[ChihayaControls]::Click(804,554)}
     [ChihayaControls]::Select(280,304,2)
     [ChihayaControls]::Select(280,304,1)
     [ChihayaControls]::Page(0)

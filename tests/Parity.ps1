@@ -430,9 +430,6 @@ if ($Ui -or ($RetryPrefix -and $results.Contains('ui/hud-region-to-engine'))) {
 }
 $passed=@($results.Values -eq "pass").Count
 $failed=@($results.Values -eq "fail").Count
-if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
-if ((Get-FileHash -LiteralPath $manifest).Hash -ne $manifestHash) {throw "Manifest changed during the run"}
-Assert-FluxReference $spec
 $eligible=if (!$PlusOptimizations -and !$RetryPrefix) {$passed -ge $requiredPasses}
 $summary=[ordered]@{
     round=$round;renderer=$Renderer;referenceVersion=$spec.referenceVersion
@@ -448,6 +445,18 @@ $summary=[ordered]@{
     eligible=$eligible;cases=$results;notes=$notes
 }
 if ($RetryPrefix) { $summary.retryOf=$prior.round }
+try {
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $candidateHash) {throw "Candidate changed during the run"}
+    if ((Get-FileHash -LiteralPath $manifest).Hash -ne $manifestHash) {throw "Manifest changed during the run"}
+    Assert-FluxReference $spec
+} catch {
+    # 跑到一半上游更新时保留原始诊断，不能把过期样本算作正式验收。
+    $summary.eligible=$summary.checkpoint=$false
+    $summary.diagnosticOnly=$true
+    $summary.invalidReason=$_.Exception.Message
+    if ($Report) {$summary | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath "$Report.invalid.json" -Encoding utf8}
+    throw
+}
 if ($Report) { $summary | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $Report -Encoding utf8 }
 foreach ($group in "protocol","config","capture","image","generation","ui") {
     $values=@(foreach ($key in $results.Keys) { if ($key.StartsWith("$group/")) { $results[$key] } })

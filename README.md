@@ -44,6 +44,8 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 
 ## 性能与捕获
 
+在「帧生成」标题旁可以选择 FlyHigh 或 [Frayxel](NOTICE-Frayxel.txt)。Frayxel 标准版和性能版支持固定 2、3、4 倍，DirectX 11 另有大范围运动、像素画和固定 2 倍的 AI 模型。Frayxel 目前仅支持 SDR。DirectX 11 模式通过 D3D11On12 运行，需要支持 DirectX 12 的设备。Windows Vulkan 版用 GDI 捕获客户区。
+
 插帧会增加 GPU 负载，也可能增加延迟。监控中的 FPS 表示画面提交速率，游戏仍按原有频率响应输入。显卡满载时，可以先限制游戏帧率，给插帧留出时间。
 
 **WGC** 直接捕获指定窗口，支持独立光标和实验性 scRGB HDR。**DXGI** 截取桌面上的客户区，遮挡游戏的窗口也会出现在画面中。使用 DXGI 时，请让游戏完整位于同一台未旋转的显示器内。

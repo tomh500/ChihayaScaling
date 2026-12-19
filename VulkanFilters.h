@@ -244,7 +244,9 @@ struct VulkanFilters {
         };
         bool fsr=filter==ScaleFilter::Fsr;
         render(unsigned(filter)-unsigned(ScaleFilter::Enhance),0,!fsr);
-        if (fsr) render(rcasIndex,1,true);
+        if (fsr) {
+            render(rcasIndex,1,true);
+        }
     }
 };
 }

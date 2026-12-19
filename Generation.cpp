@@ -81,14 +81,20 @@ std::map<int, int> encoderTwins(const Network& net) {
 } // 匿名命名空间
 
 int convolutionMode(const Config& cfg) {
-    if (cfg.plusOptimizations) return plusKernel;
+    if (cfg.plusOptimizations) {
+        return plusKernel;
+    }
     // 自动调优只在计算次序、边缘处理相同的两种兼容核之间选线程分组。
-    bool unit = cfg.autotune ? cfg.tunedUnit : cfg.renderer == "dx11";
-    return unit ? unitStrideKernel : convolutionKernel;
+    if ((cfg.autotune && cfg.tunedUnit) || (!cfg.autotune && cfg.renderer == "dx11")) {
+        return unitStrideKernel;
+    }
+    return convolutionKernel;
 }
 
 void prepareKernel(ID3D11Device* d, Network& net, int i) {
-    if (net.kernels[i]) return;
+    if (net.kernels[i]) {
+        return;
+    }
     auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
     check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
 }
@@ -98,19 +104,31 @@ void selectKernel(Network& net, int mode) {
     net.kernelCount = std::max(plusKernel, mode + 1);
     net.plusNodes = 0;
     auto select = [&](Dispatch& step) {
-        if (step.shader != convolutionKernel && step.shader != plusKernel && step.shader != unitStrideKernel) return;
+        if (step.shader != convolutionKernel && step.shader != plusKernel && step.shader != unitStrideKernel) {
+            return;
+        }
         const auto& p = step.constants;
-        if (p.stride != 1) return;
+        if (p.stride != 1) {
+            return;
+        }
         // Plus 每个线程写 2x2 个像素，奇数边长会写过界，保留普通卷积。
-        step.shader = mode == plusKernel && (p.w % 2 || p.h % 2) ? convolutionKernel : mode;
-        int rows = step.shader == convolutionKernel ? 8 : 4;
+        step.shader = mode;
+        if (mode == plusKernel && (p.w % 2 || p.h % 2)) {
+            step.shader = convolutionKernel;
+        }
+        int rows = 4;
+        if (step.shader == convolutionKernel) {
+            rows = 8;
+        }
         step.y = (p.h + rows - 1) / rows;
     };
     for (auto& step : net.plan) {
         select(step);
         net.plusNodes += step.shader == plusKernel;
     }
-    for (auto& step : net.carried) select(step);
+    for (auto& step : net.carried) {
+        select(step);
+    }
 }
 
 Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) try {
@@ -337,7 +355,11 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             p.op = 8;
         else if (name == "mul_t") {
             if (!net.phaseStart) net.phaseStart = int(net.plan.size());
-            p.op = op.value("phase", "") == "middle" ? 5 : 9;
+            if (op.value("phase", "") == "middle") {
+                p.op = 5;
+            } else {
+                p.op = 9;
+            }
             p.param = op.at("mode") == "bwd";
         } else if (name == "contrail_feats" || name == "fill_t" || name == "contrail_plane") {
             bool features = name == "contrail_feats";
@@ -379,7 +401,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
                 }
             } else if (!features) {
                 p.op = 10;
-                p.param = op.value("phase", "") == "middle" ? 0 : 1;
+                p.param = op.value("phase", "") != "middle";
                 p.value = .5f;
             }
         } else if (name == "film_modulate")
@@ -427,9 +449,15 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.w = width;
     render.h = height;
     render.op = int(cfg.staticHud) + 2 * int(cfg.pin) + 4 * int(cfg.decisive);
-    if (cfg.nativeHdr) render.op |= 32;
-    if (cfg.anchor == "hold") render.op |= 64;
-    if (cfg.anchor == "contours") render.op |= 128;
+    if (cfg.nativeHdr) {
+        render.op |= 32;
+    }
+    if (cfg.anchor == "hold") {
+        render.op |= 64;
+    }
+    if (cfg.anchor == "contours") {
+        render.op |= 128;
+    }
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") render.op |= 8;
     if (cfg.coherent) {
         // FH_V1 在输出画面上以 32 像素为半径投票，同一对帧的各个线性相位共用结果。
@@ -531,8 +559,15 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     if (render.param >= 0) render.param = address(render.param);
     if (cfg.coherent) render.dst = address(render.dst);
     net.arenaBytes = used * 4;
+    int pixelBytes = 3 * 4;
+    if (cfg.nativeHdr) {
+        pixelBytes = 3 * 8;
+    }
+    if (cfg.staticHud) {
+        pixelBytes += 4;
+    }
     net.streamBytes = net.arenaBytes + weights.size()*sizeof(float) +
-        uint64_t(width)*height*(3*(cfg.nativeHdr ? 8 : 4) + (cfg.staticHud ? 4 : 0) + !cfg.regions.empty());
+        uint64_t(width)*height*(pixelBytes + !cfg.regions.empty());
     if (!d) {
         render.offset = !cfg.regions.empty();
         net.render = render;
@@ -562,8 +597,12 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
     // 只编译当前 DX11 计算图实际使用的入口。跨帧复用还需要 evaluate 做拷贝。
-    for (auto& step : net.plan) prepareKernel(d, net, step.shader);
-    if (!net.carried.empty()) prepareKernel(d, net, 0);
+    for (auto& step : net.plan) {
+        prepareKernel(d, net, step.shader);
+    }
+    if (!net.carried.empty()) {
+        prepareKernel(d, net, 0);
+    }
     if (cfg.scene) {
         const char* steps[] = {"compare", "cells", "movement", "summarize"};
         for (int i = 0; i < 4; ++i) {
@@ -693,7 +732,9 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     int previous = -1;
     for (size_t i = begin; i < net.plan.size(); ++i) {
         if (split && int(i) == net.phaseStart) ctx->End(split);
-        if (phase == 1 && net.pairSlices > 1 && int(i) == net.phaseStart / 2) ctx->Flush();
+        if (phase == 1 && net.pairSlices > 1 && int(i) == net.phaseStart / 2) {
+            ctx->Flush();
+        }
         auto& step = net.step(i);
         if (!step.x) continue;
         if (step.shader != previous) ctx->CSSetShader(net.kernels[step.shader].get(), nullptr, 0);

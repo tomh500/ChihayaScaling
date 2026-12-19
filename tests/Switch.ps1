@@ -2,6 +2,7 @@
 param(
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12',
     [ValidateRange(2,100)][int]$Cycles=4,
+    [ValidateRange(0,300)][int]$IdleSeconds=0,
     [string]$Candidate,
     [switch]$Autotune
 )
@@ -125,6 +126,12 @@ try {
             $null=Send-Command $start
             Wait-Mode $false "restart-$n"
         }
+    }
+    # WGC 关闭后可能还有异步回收。在同一进程里保留空闲样本，便于和最后一次停止比较。
+    for ($second=1;$second -le $IdleSeconds;$second++) {
+        Start-Sleep -Seconds 1
+        [Windows.Forms.Application]::DoEvents()
+        if ($second%5 -eq 0 -or $second -eq $IdleSeconds) {Get-Sample "idle-${second}s" $idle}
     }
     $null=Send-Command @{command='shutdown'}
     if (!$engine.WaitForExit(5000) -or $engine.ExitCode) {throw 'Unexpected exit'}
