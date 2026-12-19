@@ -1,0 +1,86 @@
+:root {
+  --ink:#192e48; --muted:#526a80; --blue:#087dc9; --paper:white;
+  --sky:#eef9ff; --line:#d8ebf6; --tint:#def3ff;
+  font:16px/1.7 "Segoe UI","Microsoft YaHei",sans-serif;
+  color:var(--ink); background:var(--paper); scroll-behavior:smooth;
+}
+.dark {
+  --ink:#f2faff; --muted:#b4cadc; --blue:#65c7ff; --paper:#142135;
+  --sky:#182c44; --line:#304760; --tint:#233f58; color-scheme:dark;
+}
+* {box-sizing:border-box}
+body,h1,h2,h3 {margin:0}
+a,button {color:inherit; text-decoration:none; display:inline-flex; align-items:center; gap:10px; transition:.2s}
+button {background:none; border:0; cursor:pointer; font:inherit; padding:10px}
+button:hover,a:hover {color:var(--blue)}
+nav,section,footer {width:min(1140px,89%); margin:auto}
+nav,footer,.actions,small {display:flex; align-items:center}
+nav {height:76px; gap:32px; font-size:15px; font-weight:600}
+.brand {margin-right:auto; font-size:21px; font-weight:750}
+.brand img {width:42px}
+.primary,.actions a {border-radius:10px; padding:9px 21px; font-weight:600; justify-content:center}
+.primary {background:#047cc9; color:white; box-shadow:0 6px 15px #008fe626}
+.primary:hover {color:white; background:#006cb6; transform:translateY(-2px)}
+i,.windows {display:inline-block; width:20px; height:20px; background:currentColor; flex:none}
+i {mask:var(--icon) center/contain no-repeat}
+.windows {mask:linear-gradient(90deg,black 46%,transparent 46% 54%,black 54%),linear-gradient(black 46%,transparent 46% 54%,black 54%); mask-composite:intersect}
+.sky {background:var(--sky); border-block:1px solid var(--line); overflow:hidden}
+.hero {position:relative; display:flex; align-items:center; min-height:clamp(565px,71vh,730px); padding:62px 0}
+.copy {z-index:1}
+.version {background:var(--tint); color:var(--blue); font-size:14px; font-weight:600; padding:4px 13px; border-radius:20px}
+.version:before {content:""; width:7px; height:7px; border-radius:50%; background:#15bd89}
+.version i,small b.windows {width:16px; height:16px}
+h1 {font-size:76px; line-height:1.15; margin:18px 0 10px; font-weight:800}
+h1 span {color:var(--blue)}
+h2 {font-size:32px}
+p,small,article,details {color:var(--muted)}
+p {line-height:1.95; font-size:17px}
+.actions {gap:15px; margin:30px 0 14px}
+.actions>* {min-height:54px; min-width:155px; font-size:17px}
+.actions a {background:var(--paper); border:1px solid var(--line)}
+.actions a:hover,dialog a:hover {border-color:var(--blue)}
+small {gap:8px; font-size:14px; font-weight:400}
+.art {position:absolute; right:-3%; width:50%; aspect-ratio:600/530}
+.art img {width:100%}
+.art .face {position:absolute; width:56%; left:29%; top:20%; transform:rotate(6deg); animation:float 5s ease-in-out infinite; filter:drop-shadow(0 12px 8px #7e456722)}
+@keyframes float {50% {transform:translateY(-10px) rotate(3deg)}}
+#features,#start {padding:56px 0}
+section[id] h2 {text-align:center; margin-bottom:35px}
+.grid {display:grid; grid-template-columns:repeat(3,1fr); gap:50px}
+article i {width:32px; height:32px; color:var(--blue)}
+article:nth-child(2) i {color:#eb759b}
+article:nth-child(3) i {color:#11ad9a}
+h3,summary {color:var(--ink); margin-bottom:8px; font-size:20px; font-weight:600}
+#start {max-width:840px}
+details,footer {border-top:1px solid var(--line); padding:20px 0}
+summary {cursor:pointer; font-size:17px; margin:0}
+details[open] summary {color:var(--blue); margin-bottom:12px}
+footer {gap:20px; color:var(--muted); font-size:14px}
+footer a:first-child {margin-left:auto}
+dialog {width:min(460px,94%); padding:28px; border:0; border-radius:18px; background:var(--paper); color:var(--ink)}
+dialog::backdrop {background:#10273e66; backdrop-filter:blur(5px)}
+dialog h2 {font-size:24px}
+dialog p {margin:0 0 20px; font-size:15px}
+form {float:right}
+dialog a {display:flex; gap:16px; padding:16px; border:1px solid var(--line); border-radius:8px; margin-top:12px}
+dialog strong {flex:1}
+[aria-disabled] {filter:grayscale(1); opacity:.48; pointer-events:none}
+@media(max-width:1160px) {h1 {font-size:58px} .art {width:47%} .copy p {font-size:15px}}
+@media(max-width:940px) {
+  nav {gap:12px} nav>a:not(.brand) {display:none}
+  .hero {flex-direction:column; text-align:center; padding:46px 0 10px}
+  .art {position:relative; right:0; width:min(440px,94%)}
+  .actions,.copy small {justify-content:center}
+  .grid {grid-template-columns:1fr; gap:30px}
+}
+@media(max-width:560px) {
+  nav {height:64px; gap:4px} .brand {font-size:16px; gap:6px} .brand img {width:30px}
+  nav .primary {padding:6px 12px} nav .primary i {display:none}
+  h1 {font-size:39px} h2 {font-size:23px}
+  .actions>* {min-width:0; font-size:15px; min-height:48px}
+  .copy p {font-size:14px; text-wrap:balance}
+  footer {font-size:12px; gap:10px}
+  dialog {padding:18px}
+}
+@media(max-width:370px) {h1 {font-size:33px} .actions {gap:6px} .actions>* {padding:8px 14px}}
+@media(prefers-reduced-motion:reduce) {:root {scroll-behavior:auto} .art .face {animation:none}}

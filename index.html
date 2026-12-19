@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChihayaScaling · Windows 实时插帧与空间缩放</title>
+  <link rel="icon" href="mascot.png">
+  <link rel="stylesheet" href="icons/icons.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body id="top">
+  <header><nav>
+    <a class="brand" href="#top"><img src="mascot.png" alt="">ChihayaScaling</a>
+  </nav></header>
+  <main>
+    <div class="sky">
+      <section class="hero">
+        <div class="copy">
+          <h1>Chihaya<span>Scaling</span></h1>
+          <h2>实时插帧与空间缩放</h2>
+          <p>让窗口游戏、视频和桌面应用的画面更流畅。<br>自由调节帧率与缩放比例，为每款游戏保存专属配置。</p>
+          <div class="actions">
+            <button class="primary" data-download><i data-icon="download"></i>立即下载</button>
+            <a href="https://github.com/tomh500/ChihayaScaling"><i data-icon="github"></i>GitHub</a>
+          </div>
+          <small><b class="windows"></b>Windows 10 / 11 · x64</small>
+        </div>
+        <div class="art" aria-hidden="true">
+          <img src="frames.svg" alt="">
+          <img class="face" src="mascot.png" alt="">
+        </div>
+      </section>
+    </div>
+    <section id="features">
+      <h2>功能特性</h2>
+      <div class="grid">
+        <article><i data-icon="layers"></i><h3>实时插帧</h3>选择固定倍数，或让自适应模式按目标帧率补帧。视频预设可将 24 FPS 输入补至目标 48 FPS。</article>
+        <article><i data-icon="maximize"></i><h3>空间缩放</h3>独立调整缩放参数，在预览窗口里确认细节，再切换到全屏显示。</article>
+        <article><i data-icon="sliders-horizontal"></i><h3>游戏配置</h3>从平衡、竞技、休闲和视频四套预设开始，为不同游戏分别保存设置。</article>
+      </div>
+    </section>
+    <section id="start">
+      <h2>快速开始</h2>
+      <details open><summary>01　安装与准备</summary>使用 Windows 10 2004 或更高版本的 x64 系统。安装后，将游戏切换到窗口或无边框模式。</details>
+      <details><summary>02　捕获游戏窗口</summary>刷新窗口列表并选择游戏。初次使用建议选择「平衡」预设和 WGC 捕获。</details>
+      <details><summary>03　预览并保存配置</summary>选择「独立预览窗口」，点击「开始」。确认画面正常后切换到全屏，点击「添加当前游戏」并保存配置。插帧会增加 GPU 负载，建议为它预留性能余量。</details>
+    </section>
+  </main>
+  <footer>ChihayaScaling <a href="https://github.com/tomh500/ChihayaScaling/issues">反馈问题 ↗</a><a href="#top">返回顶部 ↑</a></footer>
+  <dialog aria-labelledby="title">
+    <form method="dialog"><button aria-label="关闭"><i data-icon="x"></i></button></form>
+    <h2 id="title">选择下载线路</h2>
+    <p>ChihayaScaling · Windows x64</p>
+    <a href="https://github.com/tomh500/ChihayaScaling/releases/download/v0.1.0/ChihayaScaling-0.1.0-x64-Setup.exe"><i data-icon="github"></i><strong>GitHub Release<small>推荐 · v0.1.0 安装程序</small></strong><i data-icon="download"></i></a>
+    <a id="store" aria-disabled="true"><b class="windows"></b><strong>Microsoft Store<small>暂未上架</small></strong><i data-icon="lock"></i></a>
+    <a href="https://gitee.com/jingyu233/square-project/raw/master/release/ChihayaScaling/ChihayaScaling-0.1.0-x64-Setup.exe"><i data-icon="zap"></i><strong>国内加速链<small>更新可能滞后，仅建议在其他线路均不可用时使用。</small></strong><i data-icon="download"></i></a>
+  </dialog>
+</body>
+</html>

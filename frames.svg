@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 530">
+ <defs>
+  <rect id="frame" width="350" height="335" rx="48"/>
+  <path id="star" d="M0-25Q3-3 22 0Q3 3 0 25Q-3 3-22 0Q-3-3 0-25"/>
+  <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="2" fill="#71cafd"/></pattern>
+ </defs>
+ <circle cx="319" cy="264" r="235" fill="none" stroke="#83cdf5" stroke-dasharray="4 9" stroke-width="2"/>
+ <circle cx="477" cy="334" r="101" fill="url(#dots)"/>
+ <g stroke-width="3">
+  <use href="#frame" transform="translate(36 163) rotate(-16)" fill="#9ddfff" stroke="#7fcaff"/>
+  <use href="#frame" transform="translate(106 115) rotate(-7)" fill="#d0edff" stroke="white"/>
+  <use href="#frame" transform="translate(183 74) rotate(6)" fill="#fff6fb" stroke="white" stroke-width="8"/>
+ </g>
+ <g fill="#ff89ae"><use href="#star" x="104" y="83"/><use href="#star" x="513" y="442"/></g>
+ <use href="#star" transform="translate(538 80) scale(1.3)" fill="#ffca55"/>
+ <use href="#star" transform="translate(568 111) scale(.52)" fill="#ffca55"/>
+ <path d="M42 396l20 17-20 17m28-34 20 17-20 17m28-34 20 17-20 17" stroke="#229ce7" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+</svg>
