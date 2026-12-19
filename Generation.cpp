@@ -547,6 +547,20 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     if (compact) {
         env["vis_tq"] = env.at("x86");
     }
+    // R3 的图尾依次写入可见度的 0、-10000 和三通道零残差。evaluate 的
+    // op=0 和 op=10,param=0 都不读取输入或相位，拼接也只给它们分配独占区间。
+    // 将三次写入放在首个时间平面之前，4 倍插帧的后两个相位可直接复用。
+    if (flux && cfg.renderer == "dx12" && !cfg.plusOptimizations && !net.linear &&
+        net.phaseStart > 0 && net.plan.size() >= size_t(net.phaseStart) + 3) {
+        auto tail = net.plan.end() - 3;
+        auto &fill = tail[1].constants;
+        if (tail[0].shader == 0 && tail[0].constants.op == 0 && tail[0].z == 1 &&
+            tail[1].shader == 0 && fill.op == 10 && fill.param == 0 && fill.value == -10000.f &&
+            tail[2].shader == 0 && tail[2].constants.op == 0 && tail[2].z == 3) {
+            std::rotate(net.plan.begin() + net.phaseStart, tail, net.plan.end());
+            net.phaseStart += 3;
+        }
+    }
     auto flow = env.at("flow_tq"), vis = env.at("vis_tq");
     if (cfg.crosswind || cfg.vernier) {
         // 一对输入只修正一次中点图，后面的线性相位共用它。
