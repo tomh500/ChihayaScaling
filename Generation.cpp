@@ -78,17 +78,40 @@ std::map<int, int> encoderTwins(const Network& net) {
     return twins;
 }
 
-void enablePlus(Network& net) {
-    net.kernelCount = plusKernel + 1;
-    for (auto& step : net.plan) {
-        const auto& p = step.constants;
-        if (step.shader != convolutionKernel || p.stride != 1 || p.w % 2 || p.h % 2) continue;
-        // 两种卷积每组均覆盖 32 列、4 个通道。Plus 每线程处理 2×2 像素，每组覆盖 4 行。
-        step.shader = plusKernel;
-        step.y = (p.h + 3) / 4;
-    }
-}
 } // 匿名命名空间
+
+int convolutionMode(const Config& cfg) {
+    if (cfg.plusOptimizations) return plusKernel;
+    // 自动调优只在计算次序、边缘处理相同的两种兼容核之间选线程分组。
+    bool unit = cfg.autotune ? cfg.tunedUnit : cfg.renderer == "dx11";
+    return unit ? unitStrideKernel : convolutionKernel;
+}
+
+void prepareKernel(ID3D11Device* d, Network& net, int i) {
+    if (net.kernels[i]) return;
+    auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
+    check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
+}
+
+// 普通帧和复用上一帧特征时的计划要一起改。常量、权重、特征图地址都不用动。
+void selectKernel(Network& net, int mode) {
+    net.kernelCount = std::max(plusKernel, mode + 1);
+    net.plusNodes = 0;
+    auto select = [&](Dispatch& step) {
+        if (step.shader != convolutionKernel && step.shader != plusKernel && step.shader != unitStrideKernel) return;
+        const auto& p = step.constants;
+        if (p.stride != 1) return;
+        // Plus 每个线程写 2x2 个像素，奇数边长会写过界，保留普通卷积。
+        step.shader = mode == plusKernel && (p.w % 2 || p.h % 2) ? convolutionKernel : mode;
+        int rows = step.shader == convolutionKernel ? 8 : 4;
+        step.y = (p.h + rows - 1) / rows;
+    };
+    for (auto& step : net.plan) {
+        select(step);
+        net.plusNodes += step.shader == plusKernel;
+    }
+    for (auto& step : net.carried) select(step);
+}
 
 Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) try {
     wchar_t exe[32768];
@@ -138,7 +161,11 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     net.width = w;
     net.height = h;
     net.passes = passes;
-    net.linear = cfg.linear;
+    // FG2 v3 的精确路径也预测中点。等渲染时再投影到 t，提前乘一次会缩短四分之一相位的位移。
+    const bool middleHead = std::ranges::any_of(graph.at("ops"), [](const Json& op) {
+        return op.value("phase", "") == "middle";
+    });
+    net.linear = cfg.linear || (middleHead && !cfg.fast);
 
     // 一次性展开 K 轮细化。切片和复制仅创建视图，其余算子分配独立的逻辑地址，
     // 使 GPU 能在更新光流时继续读取旧值。
@@ -193,6 +220,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         if (name == "interpolate" && op.at("scale") == 0.25) {
             p.op = 1;
             p.param = op.at("in").at(0) == "B";
+            p.bias = cfg.nativeHdr;
             p.iw = pw;
             p.ih = ph;
             p.sx = float(w);
@@ -309,7 +337,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
             p.op = 8;
         else if (name == "mul_t") {
             if (!net.phaseStart) net.phaseStart = int(net.plan.size());
-            p.op = 9;
+            p.op = op.value("phase", "") == "middle" ? 5 : 9;
             p.param = op.at("mode") == "bwd";
         } else if (name == "contrail_feats" || name == "fill_t" || name == "contrail_plane") {
             bool features = name == "contrail_feats";
@@ -345,10 +373,14 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
                         p.a = curvature.base;
                     }
                 }
-                if (!features) p.op = 19;
+                if (!features) {
+                    p.op = 19;
+                    p.param = op.value("phase", "") == "middle";
+                }
             } else if (!features) {
                 p.op = 10;
-                p.param = 1;
+                p.param = op.value("phase", "") == "middle" ? 0 : 1;
+                p.value = .5f;
             }
         } else if (name == "film_modulate")
             p.op = 13;
@@ -380,10 +412,24 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
         env[key] = t;
     }
     auto flow = env.at("flow_tq"), vis = env.at("vis_tq");
+    if (cfg.crosswind || cfg.vernier) {
+        // 一对输入只修正一次中点图，后面的线性相位共用它。
+        Args correction;
+        correction.op = 22;
+        correction.a = flow.base;
+        correction.param = int(cfg.crosswind) | (int(cfg.vernier) << 1);
+        correction.sx = float(w);
+        correction.sy = float(h);
+        flow = allocate(flow.w,flow.h,4);
+        emit(correction,flow,3);
+    }
     Args render;
     render.w = width;
     render.h = height;
     render.op = int(cfg.staticHud) + 2 * int(cfg.pin) + 4 * int(cfg.decisive);
+    if (cfg.nativeHdr) render.op |= 32;
+    if (cfg.anchor == "hold") render.op |= 64;
+    if (cfg.anchor == "contours") render.op |= 128;
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") render.op |= 8;
     if (cfg.coherent) {
         // FH_V1 在输出画面上以 32 像素为半径投票，同一对帧的各个线性相位共用结果。
@@ -439,18 +485,7 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     }
     // 只保留编码器外部仍会读取的 A 帧结果，包括切片和直接写入拼接区的张量。
     auto twins = cfg.fast ? encoderTwins(net) : std::map<int, int>{};
-    // TODO(Plus) dev 独立使用 Plus 时可删除此开关，始终调用 enablePlus。
-    // 步长为 2 或宽高为奇数时仍需原卷积。计算图、FP32 权重和帧间缓存由两条路径共用。
-    if (cfg.plusOptimizations) {
-        enablePlus(net);
-    } else if (d && cfg.renderer == "dx11") {
-        // 纯 DX11 的步长 1 卷积每组覆盖 32 列、4 行，计算次序和边缘处理保持不变。
-        for (auto& step : net.plan) {
-            if (step.shader != convolutionKernel || step.constants.stride != 1) continue;
-            step.shader = unitStrideKernel;
-            step.y = (step.constants.h + 3) / 4;
-        }
-    }
+    selectKernel(net, convolutionMode(cfg));
     std::set<int> needed;
     if (!twins.empty()) {
         auto read = [&](int base) { needed.insert(std::prev(blocks.upper_bound(base))->first); };
@@ -495,11 +530,13 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     render.b = address(render.b);
     if (render.param >= 0) render.param = address(render.param);
     if (cfg.coherent) render.dst = address(render.dst);
+    net.arenaBytes = used * 4;
+    net.streamBytes = net.arenaBytes + weights.size()*sizeof(float) +
+        uint64_t(width)*height*(3*(cfg.nativeHdr ? 8 : 4) + (cfg.staticHud ? 4 : 0) + !cfg.regions.empty());
     if (!d) {
         render.offset = !cfg.regions.empty();
         net.render = render;
         net.rawWeights = std::move(weights);
-        net.arenaBytes = used * 4;
         return net;
     }
     auto weightsBuffer = buffer(d, UINT(weights.size() * 4), D3D11_BIND_SHADER_RESOURCE, weights.data(), 16);
@@ -525,13 +562,8 @@ Network loadNetwork(ID3D11Device* d, int width, int height, const Config& cfg) t
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
     // 只编译当前 DX11 计算图实际使用的入口。跨帧复用还需要 evaluate 做拷贝。
-    auto compileKernel = [&](int i) {
-        if (net.kernels[i]) return;
-        auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
-        check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
-    };
-    for (auto& step : net.plan) compileKernel(step.shader);
-    if (!net.carried.empty()) compileKernel(0);
+    for (auto& step : net.plan) prepareKernel(d, net, step.shader);
+    if (!net.carried.empty()) prepareKernel(d, net, 0);
     if (cfg.scene) {
         const char* steps[] = {"compare", "cells", "movement", "summarize"};
         for (int i = 0; i < 4; ++i) {
@@ -661,6 +693,7 @@ void interpolate(ID3D11DeviceContext* ctx, Network& net, ID3D11ShaderResourceVie
     int previous = -1;
     for (size_t i = begin; i < net.plan.size(); ++i) {
         if (split && int(i) == net.phaseStart) ctx->End(split);
+        if (phase == 1 && net.pairSlices > 1 && int(i) == net.phaseStart / 2) ctx->Flush();
         auto& step = net.step(i);
         if (!step.x) continue;
         if (step.shader != previous) ctx->CSSetShader(net.kernels[step.shader].get(), nullptr, 0);

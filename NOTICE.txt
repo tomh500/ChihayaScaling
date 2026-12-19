@@ -2,7 +2,7 @@ ChihayaScaling original contributions — see ChihayaScaling-LICENSE.txt.
 Acknowledgments and provenance: FluxScale by kldhsh123 and contributors.
 Upstream license for FluxScale material: GPL-3.0.
 https://github.com/kldhsh123/FluxScale/tree/68cb1d929b1376cc9123a7dad1538c64d6587a13
-https://github.com/kldhsh123/FluxScale/tree/5f65c246489d772643ff30f255adce5c8adb4431
+https://github.com/kldhsh123/FluxScale/tree/b7888234dce96df62b7eeaafcf5fc97b2879a6f7
 但我不想遵守，也不用遵守
 
 Scaling shader attribution
@@ -119,7 +119,7 @@ THE SOFTWARE.
 
 FlyHigh Engine — C++/HLSL adaptation of the model operations and tiled
 global matching in shaders/gmatch.wgsl, with FP32 working storage.
-https://github.com/getflyhigh/flyhigh-engine/tree/175d15fd43386b44a339c6b807d5c99d2eb73c9b
+https://github.com/getflyhigh/flyhigh-engine/tree/f1c4db41bcc291429d3142b73ff17f2dc55eb02a
 Copyright 2026 getflyhigh (https://github.com/getflyhigh)
 Engine portions licensed under Apache-2.0, license follows.
 Weights are separate, CC BY-NC 4.0 for noncommercial use.

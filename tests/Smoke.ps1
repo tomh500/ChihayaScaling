@@ -16,9 +16,8 @@ if($ReferenceEngine){
 
 # A synthetic, animated window owned by this test. Never select a user's window.
 Add-Type -AssemblyName System.Windows.Forms
-if ($Renderer -eq 'vulkan' -or $CursorWarp -or (!$NoCursor -and !$Desktop -and !$Images -and !$Scenes -and !$Motion)) {
-    if (!('CursorTarget' -as [type])) {
-        Add-Type -TypeDefinition @'
+if (!('CursorTarget' -as [type])) {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public class CursorTarget {
@@ -31,9 +30,9 @@ public class CursorTarget {
     }
 }
 '@
-    }
-    $oldDpi=[CursorTarget]::SetThreadDpiAwarenessContext(-4)
 }
+# 固定测试图使用物理像素。两端都要在创建窗口前关闭 DPI 虚拟化。
+$oldDpi=[CursorTarget]::SetThreadDpiAwarenessContext(-4)
 if ($Desktop -or $Full) { & "$PSScriptRoot/Ui.ps1" -ControlsOnly }
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling capture test"
@@ -122,7 +121,7 @@ function Invoke-EngineRequest($request) {
     if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
         if ($reply.result.plus_optimizations -ne $PlusOptimizations.IsPresent) {throw "Unexpected Plus mode"}
         if ($reply.result.filter -eq 3) {
-            $shader=if ($PlusOptimizations -or $Renderer -eq 'vulkan') {'lanczosPlus'} else {'lanczos'}
+            $shader=if ($PlusOptimizations) {'lanczosPlus'} else {'lanczos'}
             if ($reply.result.scale_shader -cne $shader) {throw 'Unexpected Lanczos shader'}
         }
         $compute=if ($Renderer -eq 'vulkan') {'Vulkan'} elseif ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
@@ -152,6 +151,7 @@ function Wait-EngineState($expected,$width=0) {
         $ready=if ($Images) {$s.frames -ge 1} else {$s.frames -gt 1 -and (!$Model -or $s.generated -gt 0)}
         # The engine initially reports zero until its first half-second FPS sample.
         if ($FpsOnly -and $timer.Elapsed.TotalSeconds -lt 2) { $ready=$false }
+        if (!$Images -and !$Model -and $expected -eq 'running' -and $timer.Elapsed.TotalSeconds -lt 1) { $ready=$false }
         if ($independent -and !$CursorWarp -and !$s.cursor_draws) {
             $ready=$false
             $pt=[Windows.Forms.Cursor]::Position

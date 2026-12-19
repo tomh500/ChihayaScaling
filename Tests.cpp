@@ -22,6 +22,7 @@ int settingsProbe() {
     return 0;
 }
 int testCore() {
+    if (!testSwitch()) return 106;
     if (resolveCrop({0, 300, 10000, 10000}, 1920, 1080) != CropRect{0, 32, 1920, 1048} ||
         resolveCrop({9990, 9990, 10000, 10000}, 1920, 1080) != CropRect{1856, 1016, 64, 64} ||
         resolveCrop({1000, 1000, 5000, 5000}, 32, 32) != CropRect{0, 0, 32, 32} ||
@@ -90,6 +91,32 @@ int testCore() {
         fitScale(1920, 1080, 320, 240, 1.5f) != 1.5f)
         return 8;
     auto s = settings();
+    if (s["FrameModel"] != 1 || !s["Clip"].get<bool>() || !s["Independent"].get<bool>() ||
+        request({{"Dxgi",true},{"Full",false}})["independent"] != false ||
+        request({{"Dxgi",true},{"Full",true}})["independent"] != true ||
+        request({{"Cursor",true}})["independent"] != false ||
+        request({{"Backend",1},{"Hdr",true}})["hdr"] != false) return 101;
+    for (const auto& [name, limit] : {std::pair{"flyhighfg",3}, {"flyhighfg2",2}, {"flyhighfg2s",1}}) {
+        for (int k = 0; k <= 3; ++k)
+            if (Config(Json{{"model",name},{"passes",k}}).passes != std::min(k,limit)) return 102;
+    }
+    Json features = {{"Fast",true},{"Crosswind",true},{"Vernier",true},{"AnchorMode",1},
+                     {"StaticHud",true},{"Ladder",true},{"Hdr",true},{"NativeHdr",true}};
+    Config advanced(request(features));
+    if (!advanced.crosswind || !advanced.vernier || !advanced.nativeHdr || advanced.anchor != "hold" ||
+        !advanced.ladder || !advanced.warmup || advanced.passes != 0) return 103;
+    features.update({{"LinearTime",2},{"Warp",true},{"FrameModel",2}});
+    Config gated(request(features));
+    if (gated.crosswind || gated.vernier || gated.nativeHdr || gated.ladder || gated.warmup) return 104;
+    Json hud{{"fast",true},{"static_hud",true}};
+    if (Config(hud).anchor != "contours" || Config(hud).passes != 1) return 107;
+    hud["passes"] = 0;
+    if (Config(hud).anchor != "hold" || Config(hud).passes != 0) return 108;
+    for (int i = 0; i < 4; ++i) {
+        auto quickPreset = request(preset(settings(features), i));
+        if (quickPreset["model"] != "flyhighfg2" || quickPreset["crosswind"] != false ||
+            quickPreset["independent"] != true || quickPreset["anchor"] != "auto") return 105;
+    }
     auto competitive = request(preset(settings({{"Mode", 4}}), 0));
     if (competitive["pacer"] != false || competitive["adaptive"] != false || competitive["factor"] != 2 ||
         competitive["target"] != 144 || request(preset(s, 1))["internal"] != 480 ||

@@ -18,6 +18,8 @@ param(
     [switch]$AllRenderers,
     [switch]$PlusOptimizations,
     [switch]$ComparePlus,
+    [switch]$ComparePlusPerformance,
+    [switch]$IncludeVulkan,
     [switch]$Performance,
     [string]$BasedCandidate=""
 )
@@ -28,6 +30,8 @@ if ($RetryPrefix -and ($RequireBase -or $Performance -or $ComparePlus -or $PlusO
 if (($ComparePlus -or $Performance) -and !$AllRenderers) {throw 'Use -AllRenderers for a paired or performance run'}
 if ($PlusOptimizations -and ($ComparePlus -or $RequireBase)) {throw 'Plus-only runs are diagnostic'}
 if ($BasedCandidate -and !$Performance) {throw 'Use -Performance with -BasedCandidate'}
+if (($ComparePlusPerformance -or $IncludeVulkan) -and !$Performance) {throw 'Use -Performance to compare renderers'}
+if ($ComparePlusPerformance -and $PlusOptimizations) {throw 'Select either Plus only or paired performance'}
 $manifest="$PSScriptRoot/Parity.json"
 $manifestHash=(Get-FileHash -LiteralPath $manifest).Hash
 $spec=Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json -AsHashtable
@@ -44,10 +48,11 @@ if ($AllRenderers) {
     $round=[guid]::NewGuid().ToString()
     $referenceSamples=[hashtable]::Synchronized(@{})
     $params=@{} + $PSBoundParameters
-    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer','ComparePlus','Performance','BasedCandidate','PlusOptimizations') {$params.Remove($key)}
+    foreach ($key in 'AllRenderers','RequireBase','Report','Renderer','ComparePlus','ComparePlusPerformance','IncludeVulkan','Performance','BasedCandidate','PlusOptimizations') {$params.Remove($key)}
     if ($Performance) {
         & "$PSScriptRoot/Performance.ps1" -ReferenceEngine $ReferenceEngine -Report "$Report-performance.json" `
-            -Candidate $exe -BasedCandidate $BasedCandidate -ComparePlus:$ComparePlus -PlusOptimizations:$PlusOptimizations -RoundId $round
+            -Candidate $exe -BasedCandidate $BasedCandidate -ComparePlus:($ComparePlus -or $ComparePlusPerformance) `
+            -IncludeVulkan:$IncludeVulkan -PlusOptimizations:$PlusOptimizations -RoundId $round
     }
     $passedAll=$true
     $variants=if ($ComparePlus) {$false,$true} else {$PlusOptimizations.IsPresent}

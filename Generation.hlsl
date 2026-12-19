@@ -44,6 +44,12 @@ float luma(int2 p) {
     return 0.114*mem[a]+0.587*mem[a+n]+0.299*mem[a+2*n];
 }
 
+// 模型只看压进 sRGB 范围的副本，插帧仍读线性 scRGB，保留高光和负分量。
+float3 analysisView(float3 rgb) {
+    float3 x=max(rgb-.5,0)*2;
+    float3 v=saturate(min(rgb,.5)+.5*x*(1+x/361)/(1+x));
+    return lerp(12.92*v,1.055*pow(v,1.0/2.4)-.055,step(.0031308,v));
+}
 // 每次采样同时提供三个输入通道。保留原来的 8×8 滤波器，补齐后的图像边界仍截断采样范围。
 float3 downsample(Texture2D<float4> frame,int2 p) {
     float3 sum=0;
@@ -57,15 +63,68 @@ float3 downsample(Texture2D<float4> frame,int2 p) {
             if (x<0 || x>=iw) continue;
             float weight=wy*(1-abs((dx-1.5)/4));
             float2 uv=min(float2(x,y)+0.5,float2(sx,sy)-0.5)/float2(sx,sy);
-            sum+=weight*frame.SampleLevel(bilinear,uv,0).bgr;
+            float3 color=frame.SampleLevel(bilinear,uv,0).bgr;
+            sum+=weight*(bias!=0?analysisView(color):color);
             total+=weight;
         }
     }
     return sum/total;
 }
+float grayAt(Texture2D<float4> frame,float2 uv) {
+    return dot(frame.SampleLevel(bilinear,uv,0).rgb,float3(.299,.587,.114));
+}
+// 在四分之一网格上先投票找整数位移，再用局部梯度修正亚像素。
+// TODO: 补齐上游的多尺度候选和传播，用大幅平移及弱纹理片段逐层核对位移图。
+void correctMotion(int2 p) {
+    int n=width*height, i=p.y*width+p.x;
+    float2 size=float2(sx,sy), uv=(p+.5)*4/size;
+    float2 a=float2(mem[input0+i],mem[input0+n+i]);
+    float2 b=float2(mem[input0+2*n+i],mem[input0+3*n+i]);
+    float2 delta=b-a;
+    if ((param&1) && dot(delta,delta)>4) {
+        float2 candidate=round(delta);
+        int votes=0;
+        [loop] for (int j=0;j<9;j++) {
+            int2 q=clamp(p+int2(j%3,j/3)-1,0,int2(width,height)-1);
+            int k=input0+q.y*width+q.x;
+            float2 d=float2(mem[k+2*n]-mem[k],mem[k+3*n]-mem[k+n]);
+            votes+=all(abs(d-candidate)<.75)?1:0;
+        }
+        if (votes>=6) {
+            float original=0, corrected=0;
+            [loop] for(int j=0;j<9;j++) {
+                float2 q=uv+(int2(j%3,j/3)-1)/size;
+                original+=abs(grayAt(first,q+a/size)-grayAt(second,q+b/size));
+                corrected+=abs(grayAt(first,q-.5*candidate/size)-grayAt(second,q+.5*candidate/size));
+            }
+            if (corrected+.01<original) {a=-.5*candidate;b=.5*candidate;}
+        }
+    }
+    if (param&2) {
+        float xx=.001, xy=0, yy=.001, rr=0;
+        float2 rhs=0;
+        [loop] for(int j=0;j<25;j++) {
+            float2 q=uv+(int2(j%5,j/5)-2)/size;
+            float2 qa=q+a/size, qb=q+b/size;
+            float2 dx=float2(1/sx,0), dy=float2(0,1/sy);
+            float2 g=.5*float2(grayAt(second,qb+dx)-grayAt(second,qb-dx),
+                                grayAt(second,qb+dy)-grayAt(second,qb-dy));
+            float r=grayAt(second,qb)-grayAt(first,qa);
+            xx+=g.x*g.x; xy+=g.x*g.y; yy+=g.y*g.y; rhs+=r*g; rr+=r*r;
+        }
+        float2 shift=-float2(yy*rhs.x-xy*rhs.y,xx*rhs.y-xy*rhs.x)/max(xx*yy-xy*xy,1e-8);
+        if(all(abs(shift)<=1)) {
+            shift*=.5*saturate((-dot(shift,rhs)/(rr+1e-6)-.1)/.4);
+            a-=shift; b+=shift;
+        }
+    }
+    mem[dst+i]=a.x; mem[dst+n+i]=a.y;
+    mem[dst+2*n+i]=b.x; mem[dst+3*n+i]=b.y;
+}
 [numthreads(8,8,1)]
 void inputPlanes(uint3 id : SV_DispatchThreadID) {
     if (id.x>=uint(width) || id.y>=uint(height)) return;
+    [branch] if (op==22) {correctMotion(id.xy);return;}
     float3 color;
     [branch] if (param==0) color=downsample(first,id.xy);
     else color=downsample(second,id.xy);
@@ -300,7 +359,8 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
     case 19: {
         float sum=0;
         [unroll] for(int k=0;k<9;k++) sum+=mem[indexAt(input0,p+int2(k%3,k/3)-1,0)];
-        v=clamp(t+clamp((t*t-t)*sum/18,-0.3,0.3),0.02,0.98);
+        float phase=param==1?0.5:t;
+        v=clamp(phase+clamp((phase*phase-phase)*sum/18,-0.3,0.3),0.02,0.98);
         break;
     }
     case 20: {
@@ -409,7 +469,8 @@ float protect(int2 p) {
     if(offset && protection[p]>0)return 1;
     if(op&1){
         uint v=ages[p.y*width+p.x];
-        if(v&1024u)return 1;
+        if((op&64) && (v&255u)>=4 && (v&768u))return 1;
+        if((op&192) && (v&1024u))return 1;
         if(v&512u)return saturate((float(v&255u)-2)*0.5);
     }
     return 0;
@@ -518,7 +579,8 @@ float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
     }
     float3 rgb=lerp(lerp(cb,ca,wa)+residual,raw,w.w);
     if(op&2)rgb=lerp(rgb,0.5*(first[here].rgb+second[here].rgb),pinWeight(here,error));
-    return float4(saturate(lerp(rgb,raw,held)),1);
+    rgb=lerp(rgb,raw,held);
+    return float4((op&32)?rgb:saturate(rgb),1);
 }
 #ifdef CHI_SPIRV
 [[vk::binding(9)]] RWStructuredBuffer<uint> composed;

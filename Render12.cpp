@@ -22,6 +22,8 @@ constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto dest = D3D12_RESOURCE_STATE_COPY_DEST;
 constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
 void check(HRESULT hr) {
+    if (hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_RESET || hr==DXGI_ERROR_DEVICE_HUNG)
+        throw std::runtime_error("engine.lost");
     if (FAILED(hr)) {
         OutputDebugStringA(std::format("DX12 HRESULT 0x{:08X}\n", unsigned(hr)).c_str());
         throw std::runtime_error("engine.dx12");
@@ -56,7 +58,8 @@ struct Slot {
 struct Render12::Data {
     Config c;
     int w, h, ow, oh;
-    com_ptr<ID3D12Device> d;
+    // 创建队列前就确认能在超时后终止它。缺少 Device5 的系统走已有 DX11 回退。
+    com_ptr<ID3D12Device5> d;
     com_ptr<ID3D12InfoQueue> debug;
     com_ptr<ID3D12CommandQueue> queue;
     com_ptr<ID3D12GraphicsCommandList> cmd;
@@ -65,7 +68,7 @@ struct Render12::Data {
     UINT stride = 0, rtvStride = 0;
     com_ptr<ID3D12RootSignature> graph, blit;
     com_ptr<ID3DBlob> vs;
-    Pipeline scale, rcas, pack, unpack, overlay, generate, kernels[std::size(graphKernels)], detector[4], hud[2];
+    Pipeline scale, alternate, rcas, pack, unpack, overlay, generate, kernels[std::size(graphKernels)], detector[4], hud[2];
     Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
     Resource weights, arena, history, stats, zeros, readback, coefficients;
     com_ptr<ID3D12QueryHeap> timestamps;
@@ -82,8 +85,17 @@ struct Render12::Data {
     Data(const Config& cfg, int width, int height, int outW, int outH)
         : c(cfg), w(width), h(height), ow(outW), oh(outH) {}
     ~Data() {
-        if (serial && done && done->GetCompletedValue() < serial &&
-            SUCCEEDED(done->SetEventOnCompletion(serial, event.get()))) WaitForSingleObject(event.get(), 5000);
+        // 若先前的等待超时，旧事件可能迟到。析构只认队列围栏的实际进度。
+        // 设备移除时围栏变成 UINT64_MAX，此后队列不会再读取这些资源。
+        const auto end = GetTickCount64() + 5000;
+        while (serial && done && done->GetCompletedValue() < serial && SUCCEEDED(d->GetDeviceRemovedReason())) {
+            if (GetTickCount64() >= end) {
+                // 队列一直不动时，终止本进程的 D3D12 设备，避免停止捕获卡在等待中。
+                d->RemoveDevice();
+                break;
+            }
+            Sleep(1);
+        }
         if (debug) {
             auto count = debug->GetNumStoredMessages();
             for (UINT64 i = 0; i < std::min(count, UINT64(25)); ++i) {
@@ -98,7 +110,8 @@ struct Render12::Data {
     void wait(UINT64 value) {
         if (done->GetCompletedValue() < value) {
             check(done->SetEventOnCompletion(value, event.get()));
-            if (WaitForSingleObject(event.get(), 5000) != WAIT_OBJECT_0) throw std::runtime_error("engine.timeout");
+            if (WaitForSingleObject(event.get(), 5000) != WAIT_OBJECT_0 || done->GetCompletedValue() < value)
+                throw std::runtime_error("engine.timeout");
         }
         if (done->GetCompletedValue() == UINT64_MAX) throw std::runtime_error("engine.lost");
     }
@@ -117,7 +130,12 @@ struct Render12::Data {
         check(cmd->Close());
         ID3D12CommandList* list = cmd.get();
         queue->ExecuteCommandLists(1, &list);
-        check(queue->Signal(done.get(), serial + 1));
+        auto hr = queue->Signal(done.get(), serial + 1);
+        if (FAILED(hr)) {
+            // Execute 已把命令交给 GPU，Signal 失败时没有可等待的完成值。
+            d->RemoveDevice();
+            check(hr);
+        }
         slots[index].done = ++serial;
     }
     void transition(const Resource& resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
@@ -276,7 +294,7 @@ struct Render12::Data {
         viewport(dst, (dst.w - rw) / 2, (dst.h - rh) / 2, rw, rh);
         cmd->SetGraphicsRootSignature(blit.get());
         cmd->SetPipelineState(pipeline.get());
-        float options[] = {float(src.w), float(src.h), c.strength, 0};
+        float options[] = {float(src.w), float(src.h), c.strength, float(c.nativeHdr)};
         cmd->SetGraphicsRoot32BitConstants(0, 4, options, 0);
         if (coefficients) cmd->SetGraphicsRootConstantBufferView(1, coefficients->GetGPUVirtualAddress());
         cmd->SetGraphicsRootDescriptorTable(2, srv(src));
@@ -334,18 +352,19 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
     fence(a.done, a.done11);
     bool native = cfg.renderer == "dx12";
     for (int i = 0; i < 2; ++i) {
-        a.input[i] = a.texture(i, w, h, native ? desc.Format : bgra, true);
+        a.input[i] = a.texture(i, w, h, native || cfg.nativeHdr ? desc.Format : bgra, true);
         winrt::handle handle;
         check(d->CreateSharedHandle(a.input[i].res.get(), nullptr, GENERIC_ALL, nullptr, handle.put()));
         check(dev->OpenSharedResource1(handle.get(), IID_PPV_ARGS(a.bridge[i].put())));
     }
     a.blit = a.signature(false);
     a.vs = compile(IDR_SHADER, "screen", "vs_5_0");
-    a.scale = a.graphics(cfg.scaleShader());
+    auto format = cfg.nativeHdr ? desc.Format : bgra;
+    a.scale = a.graphics(cfg.scaleShader(),format);
     if (cfg.filter == 4) {
         float k = fitScale(float(a.ow), float(a.oh), float(w), float(h), cfg.ratio);
-        a.temp = a.texture(5, std::max(1, int(std::round(w * k))), std::max(1, int(std::round(h * k))));
-        a.rcas = a.graphics("rcas");
+        a.temp = a.texture(5, std::max(1, int(std::round(w * k))), std::max(1, int(std::round(h * k))),format);
+        a.rcas = a.graphics("rcas",format);
     }
     if (cfg.filter == 5) {
         float table[128][8]{};
@@ -353,7 +372,7 @@ Render12::Render12(IDXGIFactory2* factory, IDXGIAdapter* adapter, ID3D11Device* 
             for (int j = 0; j < 6; ++j) table[i][j] = phases[i][j] / 10000.f;
         a.coefficients = a.upload(table, sizeof table);
     }
-    if (cfg.hdr) {
+    if (cfg.hdr && !cfg.nativeHdr) {
         if (native) {
             a.pack = a.graphics("packHDR");
             for (int i = 0; i < 2; ++i) a.encoded[i] = a.texture(2 + i, w, h);
@@ -377,10 +396,15 @@ void Render12::model(Network& net) {
     auto& c = a.c;
     if (!a.graph) {
         a.graph = a.signature(true);
-        a.middle = a.texture(4, a.w, a.h);
-        a.generate = a.graphics("generate", bgra, true);
-        for (size_t i = 0; i < net.kernelCount; ++i)
+        auto format=c.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra;
+        a.middle = a.texture(4, a.w, a.h, format);
+        a.generate = a.graphics("generate", format, true);
+        // 调优重建计算图时沿用管线，第一次就准备好兼容卷积的两种线程分组。
+        const auto count = c.autotune && !c.plusOptimizations ? unitStrideKernel+1 : net.kernelCount;
+        for (size_t i = 0; i < count; ++i) {
+            if (i == plusKernel && !c.plusOptimizations) continue;
             a.kernels[i] = a.compute(graphKernels[i].name, graphKernels[i].resource);
+        }
         if (c.staticHud) {
             a.hud[0] = a.compute("detectHud");
             a.hud[1] = a.compute("lockHud");
@@ -416,6 +440,9 @@ void Render12::model(Network& net) {
     }
     a.cmd->CopyBufferRegion(weights.get(), 0, upload.get(), 0, bytes);
     a.transition(weights, dest, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    // 提交前将复制两端交给槽位持有，即使 wait 抛错也要等 GPU 读完才能释放。
+    a.slots[a.index].uploads.push_back(std::move(upload));
+    a.slots[a.index].uploads.push_back(weights);
     a.submit();
     a.wait(a.serial);
     a.weights = std::move(weights);
@@ -432,12 +459,32 @@ void Render12::model(Network& net) {
 }
 
 void Render12::reset() { data->clear = true; }
+void Render12::finish() { data->wait(data->serial); }
+
+// 缓存两套 PSO。上一帧可能还在显卡队列里，只交换引用就不用等 GPU 停下来。
+void Render12::prepareMode(const Config& cfg) {
+    auto& a = *data;
+    if (cfg.filter == 3 && !a.alternate)
+        a.alternate = a.graphics(cfg.scaleShader(), cfg.nativeHdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : bgra);
+    if (!cfg.fg || cfg.renderer != "dx12") return;
+    int i = convolutionMode(cfg);
+    if (!a.kernels[i]) a.kernels[i] = a.compute(graphKernels[i].name, graphKernels[i].resource);
+}
+void Render12::switchMode() {
+    if (data->c.filter == 3) std::swap(data->scale, data->alternate);
+}
+
+ID3D11Texture2D* Render12::captureTarget() {
+    auto& a = *data;
+    int i = 1-a.current;
+    if (a.used[i]) check(a.ctx->Wait(a.done11.get(), a.used[i]));
+    return a.bridge[i].get();
+}
 
 void Render12::input(ID3D11Texture2D* frame) {
     auto& a = *data;
+    if (frame) a.ctx->CopyResource(captureTarget(), frame);
     int i = a.current ^= 1;
-    if (a.used[i]) check(a.ctx->Wait(a.done11.get(), a.used[i]));
-    a.ctx->CopyResource(a.bridge[i].get(), frame);
     check(a.ctx->Signal(a.ready11.get(), ++a.copies));
     a.ctx->Flush();
     check(a.queue->Wait(a.ready.get(), a.copies));
@@ -504,18 +551,24 @@ void Render12::generate(Network& net, int phase, int factor, double& pair, doubl
         }
         slot.timing->Unmap(0, nullptr);
     }
+    // 两张命令列表共用一段时间戳，等第二张画完中间帧才读回。
+    const bool sliced = phase == 1 && net.pairSlices > 1;
+    const int timingIndex = (a.index + int(sliced)) % 6;
     auto mark = [&](int offset) {
-        if (phase == 1) cmd->EndQuery(a.timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, a.index * 3 + offset);
+        if (phase == 1) cmd->EndQuery(a.timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, timingIndex * 3 + offset);
     };
     mark(0);
     float time[] = {net.linear ? .5f : float(phase) / factor, net.previousPair ? 1.f : 0.f, 0.f, 0.f};
     auto first = a.srv(a.frame(1 - a.current)), second = a.srv(a.frame(a.current));
-    cmd->SetComputeRootSignature(a.graph.get());
-    cmd->SetComputeRoot32BitConstants(1, 4, time, 0);
-    cmd->SetComputeRootDescriptorTable(2, first);
-    cmd->SetComputeRootDescriptorTable(3, second);
-    cmd->SetComputeRootDescriptorTable(5, a.view(22));
-    cmd->SetComputeRootDescriptorTable(8, a.view(25));
+    auto bind = [&] {
+        cmd->SetComputeRootSignature(a.graph.get());
+        cmd->SetComputeRoot32BitConstants(1, 4, time, 0);
+        cmd->SetComputeRootDescriptorTable(2, first);
+        cmd->SetComputeRootDescriptorTable(3, second);
+        cmd->SetComputeRootDescriptorTable(5, a.view(22));
+        cmd->SetComputeRootDescriptorTable(8, a.view(25));
+    };
+    bind();
     if (a.c.staticHud && phase == 1) {
         if (a.clear) {
             a.transition(a.history, uav, dest);
@@ -534,6 +587,12 @@ void Render12::generate(Network& net, int phase, int factor, double& pair, doubl
     size_t begin = phase == 1 ? 0 : net.linear ? net.plan.size() : net.phaseStart;
     int previous = -1;
     for (size_t i = begin; i < net.plan.size(); ++i) {
+        if (sliced && int(i)==net.phaseStart/2) {
+            a.submit();
+            a.begin();
+            bind();
+            previous=-1;
+        }
         if (int(i) == net.phaseStart) mark(1);
         auto& step = net.step(i);
         if (!step.x) continue;

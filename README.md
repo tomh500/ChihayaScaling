@@ -37,8 +37,8 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 
 | 预设 | 适用场景 | 主要设置 |
 | --- | --- | --- |
-| 平衡 | 首次使用、日常游戏 | FG2s、固定 2×、性能模式 |
-| 竞技 | 快速转动视角 | FG2s、固定 2×、关闭垂直同步，可能出现撕裂 |
+| 平衡 | 首次使用、日常游戏 | FG2、固定 2×、性能模式 |
+| 竞技 | 快速转动视角 | FG2、固定 2×、关闭垂直同步，可能出现撕裂 |
 | 休闲 | 更看重画面细节 | FG2、自适应插帧，目标 120 FPS |
 | 视频 | 电影、动画 | FG2、固定 2×，24 FPS 输入对应 48 FPS 目标输出 |
 
@@ -52,4 +52,4 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 
 本项目用 C++20 和 [NinaUI](https://github.com/tomh500/NinaUI) 移植 [FluxScale](https://github.com/kldhsh123/FluxScale)，采用 [FlyHigh](https://github.com/getflyhigh/flyhigh-engine) 的模型与着色器。构建和测试方法见[开发指南](CONTRIBUTING.md)。
 
-请查阅[项目许可](LICENSE)、[第三方声明](NOTICE.txt)、[模型许可](https://github.com/getflyhigh/flyhigh-engine/blob/175d15fd43386b44a339c6b807d5c99d2eb73c9b/models/WEIGHTS_LICENSE.md)和[隐私政策](PRIVACY.txt)。
+请查阅[项目许可](LICENSE)、[第三方声明](NOTICE.txt)、[模型许可](https://github.com/getflyhigh/flyhigh-engine/blob/f1c4db41bcc291429d3142b73ff17f2dc55eb02a/models/WEIGHTS_LICENSE.md)和[隐私政策](PRIVACY.txt)。

@@ -13,15 +13,18 @@ namespace chihaya {
 namespace {
 const Json defaults = Json::parse(R"({
     "Generate":true, "Sharp":true, "Full":true, "Mode":0, "Target":120, "Fast":false,
-    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":false, "Cursor":false,
+    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":true, "Cursor":false,
     "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
     "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
     "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":1, "Corner":0, "Color":0,
     "CustomPreset":false,
     "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
-    "Independent":false, "PointerScale":100, "ProcessName":null, "WindowKey":null,
-    "SuperResolutionEnabled":true, "FrameModel":0, "MotionSize":0, "BlendMode":0,
+    "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
+    "SuperResolutionEnabled":true, "FrameModel":1, "MotionSize":0, "BlendMode":0,
+    "Backend":0, "Autotune":false, "AnchorMode":0, "Crosswind":false, "Vernier":false,
+    "NativeHdr":false, "Ladder":false, "Warmup":false, "SlicePair":false, "EvenSource":false,
+    "HalfFast":false, "AutoSpread":false, "Arrival":false,
     "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
     "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
     "Countdown":0, "Regions":null, "Crop":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
@@ -80,10 +83,13 @@ Json settings(const Json& profile) {
         {"RepairMode", 0, 3},  {"Trajectory", 0, 2}, {"RenderPath", 0, 2},     {"LinearTime", 0, 2},
         {"BlendMode", 0, 2},   {"Strength", 0, 100}, {"WarpStrength", 0, 100}, {"PointerScale", 50, 300},
         {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
-        {"Corner", 0, 3},      {"Color", 0, 2}};
+        {"Corner", 0, 3},      {"Color", 0, 2},      {"Backend", 0, 1},        {"AnchorMode", 0, 3}};
     for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
     require(s["Renderer"] == "auto" || s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" ||
             s["Renderer"] == "dx11" || s["Renderer"] == "vulkan");
+    if (s["Cursor"] == true) s["Independent"] = false;
+    if (s["Renderer"] == "auto" && s["Backend"] == 1) s["Renderer"] = "vulkan";
+    s["Backend"] = s["Renderer"] == "vulkan" ? 1 : 0;
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
@@ -107,13 +113,15 @@ Json preset(Json s, int index) {
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key :
          {"Full", "SuperResolutionEnabled", "Generate", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
-          "Smart", "FollowRefresh", "SceneGuard", "Warp", "MiddleWarp", "Ratio", "BlendMode", "HudPin", "Trajectory"})
+          "Smart", "FollowRefresh", "SceneGuard", "Warp", "MiddleWarp", "Ratio", "BlendMode", "HudPin", "Trajectory",
+          "Cursor", "Independent", "AnchorMode", "Crosswind", "Vernier", "NativeHdr", "Ladder", "Warmup",
+          "SlicePair", "EvenSource", "HalfFast", "AutoSpread", "Arrival"})
         s[key] = defaults.at(key);
     struct Preset {
         int model, size, mode, target, latency, depth, sync, filter, strength;
     };
-    static constexpr Preset options[] = {{2, 2, 0, 144, 1, 2, 1, 1, 0},
-                                         {2, 3, 0, 120, 1, 3, 0, 0, 85},
+    static constexpr Preset options[] = {{1, 2, 0, 144, 1, 2, 1, 1, 0},
+                                         {1, 3, 0, 120, 1, 3, 0, 0, 85},
                                          {1, 1, 1, 120, 2, 3, 0, 4, 60},
                                          {1, 1, 0, 60, 3, 3, 0, 3, 0}};
     require(index >= 0 && index < 4);
@@ -145,9 +153,11 @@ Json request(const Json& profile) {
     if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
     return {{"command", "start"},
             {"renderer", s["Renderer"]},
+            {"backend", s["Backend"] == 1 ? "vulkan" : "dx12"},
+            {"autotune", s["Autotune"]},
             {"dxgi", dxgi},
             {"crop", s["Crop"]},
-            {"hdr", !dxgi && s["Hdr"] == true},
+            {"hdr", !dxgi && s["Backend"] == 0 && s["Hdr"] == true},
             {"screen", s["Screen"]},
             {"osd", s["Osd"]},
             {"osd_rows", s["Rows"]},
@@ -176,6 +186,11 @@ Json request(const Json& profile) {
             {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
             {"fast_render", flag("RenderPath")},
             {"linear", flag("LinearTime")},
+            {"anchor", pick("AnchorMode", {"auto", "hold", "contours", "off"})},
+            {"crosswind", s["Crosswind"]}, {"vernier", s["Vernier"]},
+            {"native_hdr", s["NativeHdr"]}, {"ladder", s["Ladder"]}, {"warmup", s["Warmup"]},
+            {"slice_pair", s["SlicePair"]}, {"even_source", s["EvenSource"]},
+            {"half_fast", s["HalfFast"]}, {"auto_spread", s["AutoSpread"]}, {"arrival", s["Arrival"]},
             {"passes", s["MotionPasses"].get<int>() - 1},
             {"repair", s["RepairMode"].get<int>() - 1},
             {"scene", s["SceneGuard"]},
@@ -197,7 +212,7 @@ Json request(const Json& profile) {
             {"transfer", s["Transfer"]},
             {"transfer_size", s["TransferLimit"]},
             {"gpu_fallback", s["FallbackEnabled"]},
-            {"independent", !dxgi && s["Independent"] == true},
+            {"independent", (!dxgi || s["Full"] == true) && s["Independent"] == true},
             {"cursor_scale", s["PointerScale"].get<int>() / 100.},
             {"clip", s["Clip"]},
             {"cursor", s["Cursor"]},
@@ -326,7 +341,9 @@ Config::Config(const Json& j) {
     plusOptimizations = j.value("plus_optimizations", false);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
         crop = j.at("crop");
-    requestedRenderer = j.value("renderer", "auto");
+    requestedRenderer = j.value("renderer", j.value("backend", "auto"));
+    autotune = j.value("autotune", false);
+    tuneCache = j.value("tune_cache", "");
     automaticRenderer = requestedRenderer == "auto";
     renderer = automaticRenderer ? "dx11-enhanced" : requestedRenderer;
     require(automaticRenderer || renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11"
@@ -370,10 +387,26 @@ Config::Config(const Json& j) {
     coherent = quick && blend != "decisive" && blend != "soft";
     decisive = blend == "decisive" || coherent;
     internal = j.value("internal", 0);
-    passes = std::clamp(j.value("passes", 0), 0, 3);
+    ladder = j.value("ladder", false) && model == "flyhighfg2";
+    warmup = ladder || j.value("warmup", false);
+    int k = j.value("passes", -1);
+    // 快速预设缺省 K=1，显式的 0 才是要求自动选择。FG2 的档位搜索另行接管 K。
+    if (k < 0 || k > 3) k = fast ? 1 : 0;
+    passes = ladder ? 0 : std::min(k, model == "flyhighfg2s" ? 1 : model == "flyhighfg2" ? 2 : 3);
+    crosswind = linear && j.value("crosswind", false);
+    vernier = linear && j.value("vernier", false);
+    anchor = j.value("anchor", "auto");
+    if (!quick || !staticHud) anchor = "off";
+    // FlyHigh 只在搜索档位时为 Auto 试算 Hold，固定档位沿用 Contours。
+    else if (anchor != "off" && anchor != "contours" && anchor != "hold") anchor = passes ? "contours" : "hold";
     smart = j.value("smart", false);
     adaptive = j.value("adaptive", false);
     pacer = j.value("pacer", false);
+    slicePair = pacer && j.value("slice_pair", false);
+    evenSource = pacer && j.value("even_source", false);
+    halfFast = pacer && j.value("half_fast", false);
+    autoSpread = pacer && j.value("auto_spread", false);
+    arrival = pacer && j.value("arrival", false);
     full = j.value("full", false);
     fg = j.value("fg", false);
     cursorWarp = fg && j.value("warp", false);
@@ -381,7 +414,9 @@ Config::Config(const Json& j) {
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
-    require(!hdr || renderer != "vulkan");
+    nativeHdr = hdr && fg && !cursorWarp && quick && j.value("native_hdr", false);
+    if (hdr && renderer == "vulkan") throw std::runtime_error("engine.hdrDx12");
+    if (dxgi && !full) independent = false;
     scene = j.value("scene", true);
     captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
     cursor = j.value("cursor", false);
@@ -398,8 +433,7 @@ Config::Config(const Json& j) {
 }
 
 const char* Config::scaleShader() const {
-    // 两种渲染接口只在启动时选一次着色器。
-    // TODO(Plus)：独立版通过画质验收后，保留加速入口并删除原版 Lanczos 分支。
+    // 只有 Lanczos 有自研替代入口，其他缩放算法在两种模式下共享。
     const char* filters[] = {sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame",
                              plusOptimizations ? "lanczosPlus" : "lanczos", "easu", "nis", "bicubic"};
     return filters[filter];

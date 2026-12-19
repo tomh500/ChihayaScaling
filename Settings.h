@@ -29,6 +29,10 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
+    bool autotune, crosswind, vernier, nativeHdr, ladder, warmup, slicePair;
+    bool tunedUnit = false;
+    bool evenSource, halfFast, autoSpread, arrival;
+    std::string anchor, tuneCache;
     int filter, factor, queue, latency;
     std::string model;
     bool pin, staticHud, decisive, coherent, contrail, linear;

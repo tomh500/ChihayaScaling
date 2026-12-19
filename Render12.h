@@ -13,9 +13,13 @@ struct Render12 {
     ~Render12();
     winrt::com_ptr<IDXGISwapChain1> chain;
     void model(Network&);
+    void prepareMode(const Config&);
+    void switchMode();
     void input(ID3D11Texture2D*);
+    ID3D11Texture2D* captureTarget();
     bool cut(Network&, double);
     void reset();
+    void finish();
     void generate(Network&, int, int, double&, double&);
     void output(bool generated, Overlay&, HWND, bool);
 };

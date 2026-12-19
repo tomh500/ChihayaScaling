@@ -23,6 +23,20 @@ static void checkVk(VkResult result) {
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         throw std::runtime_error("Vulkan " + std::to_string(result));
 }
+#ifdef _WIN32
+// 在本机 RTX 5070 上，单独反复创建和销毁逻辑设备也会每次多出 5 个句柄。
+// 仅缓存宿主独占的实例和设备。窗口、交换链、图和所有帧资源仍按会话销毁。
+struct VulkanDevice {
+    VkInstance instance{};
+    VkDevice device{};
+    VkPhysicalDevice physical{};
+    uint32_t family{};
+    ~VulkanDevice() {
+        if (device) vkDestroyDevice(device,nullptr);
+        if (instance) vkDestroyInstance(instance,nullptr);
+    }
+};
+#endif
 struct VulkanOutput::State {
     VkInstance instance{};
     VkSurfaceKHR surface{};
@@ -44,6 +58,7 @@ struct VulkanOutput::State {
     VkPhysicalDeviceMemoryProperties memory{};
     std::string name;
 #ifdef _WIN32
+    std::shared_ptr<VulkanDevice> owner;
     VkPhysicalDevice physical{};
     std::unique_ptr<VulkanGraph> graph;
     const void* previous{};
@@ -71,10 +86,14 @@ struct VulkanOutput::State {
             vkFreeMemory(device,gpu,nullptr);
             vkFreeMemory(device,host,nullptr);
             vkDestroySwapchainKHR(device,swap,nullptr);
+#ifndef _WIN32
             vkDestroyDevice(device,nullptr);
+#endif
         }
         if (surface) vkDestroySurfaceKHR(instance,surface,nullptr);
+#ifndef _WIN32
         if (instance) vkDestroyInstance(instance,nullptr);
+#endif
     }
     void allocate(VkMemoryRequirements req,VkMemoryPropertyFlags flags,VkDeviceMemory& out) {
         for (uint32_t i=0;i<memory.memoryTypeCount;++i) {
@@ -91,6 +110,10 @@ struct VulkanOutput::State {
 VulkanOutput::~VulkanOutput() = default;
 const char* VulkanOutput::deviceName() const {return state->name.c_str();}
 #ifdef _WIN32
+void VulkanOutput::prepareMode(ScaleFilter filter) {
+    if (filter >= ScaleFilter::Enhance)
+        state->filters->pipeline(unsigned(filter)-unsigned(ScaleFilter::Enhance));
+}
 void VulkanOutput::model(Network& net,const Config& cfg) {
     state->graph=std::make_unique<VulkanGraph>();
     state->graph->init(*state,net,cfg);
@@ -103,7 +126,11 @@ void VulkanOutput::interpolate(const void* previous,int phase,int factor) {
 double VulkanOutput::pairMs() const {return state->graph ? state->graph->pair : 0;}
 double VulkanOutput::midMs() const {return state->graph ? state->graph->mid : 0;}
 #endif
+#ifdef _WIN32
+VulkanOutput::VulkanOutput(std::shared_ptr<VulkanDevice>& cache,uintptr_t window,unsigned width,unsigned height,bool vsync,float scale)
+#else
 VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigned height,bool vsync,float scale)
+#endif
     : state(std::make_unique<State>()) {
     auto& s=*state;
     s.input={width,height};
@@ -116,13 +143,21 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.enabledExtensionCount=2;
     ci.ppEnabledExtensionNames=extensions;
-    checkVk(vkCreateInstance(&ci,nullptr,&s.instance));
 #ifdef _WIN32
+    if (cache && cache->device && vkDeviceWaitIdle(cache->device)!=VK_SUCCESS) cache.reset();
+    if (!cache) {
+        auto next=std::make_shared<VulkanDevice>();
+        checkVk(vkCreateInstance(&ci,nullptr,&next->instance));
+        cache=std::move(next);
+    }
+    s.owner=cache;
+    s.instance=cache->instance;
     VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     surface.hinstance=GetModuleHandleW(nullptr);
     surface.hwnd=reinterpret_cast<HWND>(window);
     checkVk(vkCreateWin32SurfaceKHR(s.instance,&surface,nullptr,&s.surface));
 #else
+    checkVk(vkCreateInstance(&ci,nullptr,&s.instance));
     VkXlibSurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
     surface.dpy=static_cast<Display*>(display);
     surface.window=window;
@@ -170,7 +205,20 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     dc.queueCreateInfoCount=dc.enabledExtensionCount=1;
     dc.pQueueCreateInfos=&q;
     dc.ppEnabledExtensionNames=&ext;
+#ifdef _WIN32
+    // 新窗口可能位于另一块卡上。先照常查询呈现能力，再决定能否复用原队列。
+    if (!cache->device || cache->physical!=physical || cache->family!=family) {
+        VkDevice next{};
+        checkVk(vkCreateDevice(physical,&dc,nullptr,&next));
+        if (cache->device) vkDestroyDevice(cache->device,nullptr);
+        cache->device=next;
+        cache->physical=physical;
+        cache->family=family;
+    }
+    s.device=cache->device;
+#else
     checkVk(vkCreateDevice(physical,&dc,nullptr,&s.device));
+#endif
     vkGetDeviceQueue(s.device,family,0,&s.queue);
     VkSurfaceCapabilitiesKHR caps{};
     checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,s.surface,&caps));
@@ -260,7 +308,7 @@ void VulkanOutput::present(const void* bgra,unsigned pitch,ScaleFilter filter,fl
     auto& s=*state;
     bool shader=filter>=ScaleFilter::Enhance;
 #ifdef CHI_FILTERS
-    if (filter>ScaleFilter::Nis) throw std::runtime_error("Invalid Vulkan filter");
+    if (filter>ScaleFilter::Lanczos) throw std::runtime_error("Invalid Vulkan filter");
 #else
     if (shader) throw std::runtime_error("Vulkan filters unavailable");
 #endif

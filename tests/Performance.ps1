@@ -89,7 +89,8 @@ function Measure-Preview($exe,$name,$variant) {
                             $s.generation.blend -ne 'soft' -or $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
                             ($name -ne 'FluxScale' -and $s.renderer -ne $name) -or
-                            ($variant -in 'base','plus' -and $s.plus_optimizations -ne ($variant -eq 'plus'))) {
+                            ($variant -in 'base','plus' -and ($s.plus_optimizations -ne ($variant -eq 'plus') -or
+                                $null -eq $s.generation.plus_nodes -or ($s.generation.plus_nodes -gt 0) -ne ($variant -eq 'plus')))) {
                             throw ($s | ConvertTo-Json -Compress)
                         }
                         $prev=$s.frames

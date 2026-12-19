@@ -191,7 +191,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::CheckBox terminology(form,tr("terminology"));
     terminology.checked(chinese ? alternateTerms : annotateJapanese).hide();
     ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, tr("focusStart"));
-    // TODO(Plus)：独立版固定使用加速路径后，删除此开关和本地偏好，保留游戏配置兼容性。
     ui::CheckBox plus(form, tr("plusAcceleration"));
     plus.checked(appSettings["PlusOptimizations"]);
     autoCrop.checked(appSettings["AutoCrop"]);
@@ -271,6 +270,15 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox transfer(form, choices({"auto", "compatTransfer", "directTransfer"}));
     ui::ComboBox limit(form, choices({"nativeTransfer", "limit1440", "limit1080"}));
     ui::ComboBox passes(form, choices({"auto", "0", "1", "2", "3"}));
+    ui::ComboBox anchor(form,choices({"auto","anchorHold","anchorContours","off"}));
+    ui::CheckBox tune(form,tr("Autotune")), crosswind(form,tr("Crosswind")), vernier(form,tr("Vernier"));
+    ui::CheckBox nativeHdr(form,tr("NativeHdr")), ladder(form,tr("Ladder")), warmup(form,tr("Warmup"));
+    ui::CheckBox slicePair(form,tr("SlicePair")), evenSource(form,tr("EvenSource")), halfFast(form,tr("HalfFast"));
+    ui::CheckBox autoSpread(form,tr("AutoSpread")), arrival(form,tr("Arrival"));
+    const std::pair<ui::CheckBox*,const char*> advanced[] = {
+        {&tune,"Autotune"},{&crosswind,"Crosswind"},{&vernier,"Vernier"},{&nativeHdr,"NativeHdr"},
+        {&ladder,"Ladder"},{&warmup,"Warmup"},{&slicePair,"SlicePair"},{&evenSource,"EvenSource"},
+        {&halfFast,"HalfFast"},{&autoSpread,"AutoSpread"},{&arrival,"Arrival"}};
     auto engineChoices = choices({"DriectX11", "DriectX11 Enhanced", "DriectX12"});
     std::vector<const char*> engines = {"dx11", "dx11-enhanced", "dx12"};
 #ifdef CHI_VULKAN
@@ -533,6 +541,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             field(right,176,"screen",screen);
             toggleRow(right,218,hdr);
             toggleRow(right,260,fps);
+            panel(left,332,190,"pacer",both);
+            toggleRow(left,384,slicePair);
+            toggleRow(left,426,evenSource);
+            toggleRow(left,468,halfFast);
+            toggleRow(right,384,autoSpread);
+            toggleRow(right,426,arrival);
         } else if (section == 1) {
             panel(left,124,192,"keys");
             panel(right,124,192,"pointer");
@@ -552,10 +566,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(left,260,fallback);
             field(right,176,"transfer",transfer);
             field(right,218,"transferLimit",limit);
-            panel(left,332,148,"generation",both);
+            toggleRow(right,260,tune);
+            panel(left,332,276,"generation",both);
             toggleRow(left,384,smart);
             toggleRow(left,426,scene);
             field(right,384,"motionPasses",passes);
+            field(right,426,"anchorMode",anchor);
+            toggleRow(left,468,crosswind);
+            toggleRow(left,510,vernier);
+            toggleRow(right,468,ladder);
+            toggleRow(right,510,warmup);
+            toggleRow(left,552,nativeHdr);
         } else if (section == 3) {
             panel(left,124,272,"curve",both);
             place(series,214,137,284);
@@ -684,7 +705,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         // during one notification can repaint it and discard keyboard focus.
         for (auto item : {&latency, &depth, &pacing, &osd, &corner, &color}) item->enabled(edit);
         autoCrop.enabled(edit);
-        plus.enabled(edit);
         focusStart.enabled(edit);
         countdown.enabled(edit && !focusStart.checked());
         for (auto& key : keys) key.enabled(edit);
@@ -703,17 +723,30 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
         scene.enabled(edit && !vulkan && fg.checked());
-        passes.enabled(edit && fg.checked());
+        bool advancedFg = edit && fg.checked() && !vulkan;
+        bool quick = cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
+        bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
+        bool usingLadder = model.value() == 1 && ladder.checked() && !vulkan;
+        tune.enabled(edit && !vulkan);
+        ladder.enabled(advancedFg && model.value() == 1);
+        passes.enabled(edit && fg.checked() && !usingLadder);
+        warmup.enabled(advancedFg && !usingLadder);
+        anchor.enabled(advancedFg && quick && staticHud.checked());
+        crosswind.enabled(advancedFg && quick && linear);
+        vernier.enabled(advancedFg && quick && linear);
+        nativeHdr.enabled(advancedFg && quick && api.value()==0 && hdr.checked() && cfg["Warp"]!=true);
+        for (auto box : {&slicePair,&evenSource,&halfFast,&autoSpread,&arrival})
+            box->enabled(advancedFg && mode.value()==4);
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
-        pointerScale.enabled(edit && !vulkan && independent.checked() && api.value() == 0);
+        bool canMap = edit && !vulkan && (api.value()==0 || full.value()==1);
+        pointerScale.enabled(canMap && independent.checked());
         bool variable = fg.checked() && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
         hdr.enabled(edit && api.value() == 0 && renderer.value() != 3);
         clip.enabled(edit && full.value() == 1);
         screen.enabled(edit && full.value() == 1);
-        if (api.value() == 1) independent.checked(false);
-        independent.enabled(edit && !vulkan && api.value() == 0);
+        independent.enabled(canMap);
         int f = filter.value();
         updateQuality();
         quality.enabled(edit && sr.checked());
@@ -788,6 +821,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     {"GpuId", device >= 3 ? devices.at(device - 3).at("id") : Json(nullptr)},
                     {"CaptureCard", captureGpu.value()},
                     {"Renderer", engines[renderer.value()]},
+                    {"Backend", renderer.value()==3 ? 1 : 0},
                     {"Transfer", transfer.value()},
                     {"TransferLimit", limit.value()},
                     {"FallbackEnabled", fallback.checked()},
@@ -828,6 +862,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         if (!next["Rows"].is_null() || order != Json::array({0, 1, 2, 3})) next["Rows"] = order;
         next["StaticHud"] = staticHud.checked();
+        next["AnchorMode"] = anchor.value();
+        for (auto [box,key] : advanced) next[key] = box->checked();
         next["HudPin"] = pin.checked();
         next["BlendMode"] = blend.value();
         next["Regions"] = editHud.areas;
@@ -852,6 +888,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         motion.value(cfg["MotionSize"]);
         mode.value(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
+        anchor.value(cfg["AnchorMode"]);
+        for (auto [box,key] : advanced) box->checked(cfg[key]);
         pin.checked(cfg["HudPin"]);
         blend.value(cfg["BlendMode"]);
         fast.checked(cfg["Fast"]);
@@ -945,7 +983,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!savePreference("AutoCrop", autoCrop.checked())) autoCrop.checked(appSettings["AutoCrop"]);
     });
     plus.on_click([&] {
-        if (!savePreference("PlusOptimizations", plus.checked())) plus.checked(appSettings["PlusOptimizations"]);
+        if (!savePreference("PlusOptimizations", plus.checked())) {
+            plus.checked(appSettings["PlusOptimizations"]);
+            return;
+        }
+        // 倒计时内由 launch 读取最终偏好，已启动时只替换目标状态，避免在 UI 线程等待 GPU。
+        if (!running || deadline) return;
+        try {
+            command(host, {{"command","set_plus_optimizations"},{"plus_optimizations",plus.checked()}});
+        } catch (const std::exception& e) {
+            showInfo(tr(e.what()));
+        }
     });
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) focusStart.checked(appSettings["FocusStart"]);
@@ -1008,6 +1056,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(closeAction,choices({"askClose","toTray","exitApp"}));
         replaceLabels(presetChoice,choices({"Competitive","Balanced","Casual","Video","srCustom"}));
         replaceLabels(model,choices({"classicModel","fullModel","lightModel"}));
+        replaceLabels(anchor,choices({"auto","anchorHold","anchorContours","off"}));
+        for (auto [box,key] : advanced) box->text(tr(key));
         replaceLabels(mode,choices({"fixed2","adaptive","fixed3","fixed4","pacer"}));
         replaceLabels(motion,choices({"followFast","motionAuto","height360","height480","height600","height800","motionNative"}));
         replaceLabels(quality,choices({"srCustom","srQuality","srBalanced","srFast"}));
@@ -1485,7 +1535,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto changed = [&] { update(); syncPreset(); form.redraw(); };
     for (auto box : {&full,&filter,&mode,&model,&motion,&ratio,&sync,&passes,&latency,&depth,&pacing,&blend})
         box->on_change(changed);
-    for (auto box : {&follow,&fg,&smart,&sr,&fast,&scene,&pin}) box->on_click(changed);
+    for (auto box : {&follow,&fg,&smart,&sr,&fast,&scene,&pin,&hdr,&staticHud}) box->on_click(changed);
+    for (auto [box,key] : advanced) box->on_click(changed);
+    anchor.on_change(changed);
     targetFps.on_change(syncPreset);
     captureGpu.on_change(update);
     cursor.on_click([&] { if (cursor.checked()) independent.checked(false); update(); });
@@ -1569,6 +1621,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         auto s = status(host);
         std::string state = s["state"];
+        if (s.contains("switch_error") && s["plus_optimizations"] != plus.checked()) {
+            plus.checked(s.at("plus_optimizations").get<bool>());
+            if (savePreference("PlusOptimizations", plus.checked())) showInfo(tr("switchFailed"));
+            return;
+        }
         if (state == "error" || state == "idle") {
             running = false;
             win.redraw();
@@ -1595,7 +1652,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 message += s["transfer"] == "cpu" ? "    ·    CPU" : "    ·    D3D12";
             showInfo(message);
         } else
-            showInfo(tr(host.pause ? "manualPause" : state));
+            showInfo(tr(host.pause ? "manualPause" : s.value("warming",false) ? "warming" : state));
     };
     auto toggle = [&](bool boundGame = false) {
         try {

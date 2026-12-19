@@ -14,11 +14,11 @@
 | --- | --- |
 | `source` | 跟踪 [FlyHigh Engine](https://github.com/getflyhigh/flyhigh-engine) 的 `flyhigh/main`，直接核对 Rust 引擎、模型和着色器。 |
 | `upstream` | 跟踪 [FluxScale](https://github.com/kldhsh123/FluxScale) 的 `fluxscale/main`，保留原版工程。 |
-| `base` | C++ 和 NinaUI 移植基线，以完整复现 FluxScale 行为为目标。 |
+| `base` | 项目主线，承担 main 的职责。 |
 | `based` | 保留原版界面布局的独立复刻分支，按 FluxScale 窗口与控件对照。 |
-| `dev` | 从 `base` 开始日常开发，稳定后合入 `base`。 |
+| `dev` | 从 `base` 开出的开发树，其他开发工作树先在此集成和回归，用户亲测后自行合入 `base`。 |
 
-`base` 和 `based` 始终对照 FluxScale `main` 最新提交，本轮为 `0.2.4`（`5f65c24`）。FlyHigh 部分直接对照 `175d15f`，跳过 FluxScale 内嵌的 Pacer 修改。精确提交与目录哈希见 [tests/Parity.json](tests/Parity.json)。每轮开始和结束核验远端。上游有新提交时，先检查差异、更新清单与对应的参照程序，再整轮重测。若发布包滞后，使用最新提交构建的引擎并记录哈希。
+`dev` 本轮对照 FluxScale `0.2.5`（`b788823`），引擎、着色器和模型直接参考 FlyHigh `0.25.0`（`f1c4db4`）。精确提交与目录哈希见 [tests/Parity.json](tests/Parity.json)。每轮开始和结束核验远端。上游有新提交时，先检查差异、更新清单与对应的参照程序，再整轮重测。若发布包滞后，使用最新提交构建的引擎并记录哈希。
 
 ## 运行
 
@@ -27,11 +27,11 @@
 3. 点击「开始」。全屏覆盖时切回其他程序会自动暂停。可切回主窗口停止，或提前在「输入与快捷键」启用全局快捷键。
 4. 「添加当前游戏」按程序创建配置。「保存配置」记录参数及窗口匹配信息。游戏配置可启用检测到游戏时启动，保存后生效。
 
-WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗口的内容，要求客户区位于同一台未旋转的显示器内。仅 WGC 支持独立光标和实验性 scRGB HDR。全屏监控和预览标题的 FPS 指输出提交速率，不能代表游戏自身处理输入的频率。
+WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗口的内容，要求客户区位于同一台未旋转的显示器内。WGC 和全屏 DXGI 可用独立光标。实验性 scRGB HDR 需要 WGC。全屏监控和预览标题的 FPS 指输出提交速率，不能代表游戏自身处理输入的频率。
 
 配置位于 `%LOCALAPPDATA%\ChihayaScaling\Profiles`。默认配置 `default.yml` 无需绑定进程，修改后自动保存，切换配置和退出时立即保存。游戏配置 `game-名称.yml` 仍需手动保存。两者及分享、整组备份都使用展开的 UTF-8 YAML。旧版 JSON 可导入，本程序配置目录中的旧配置迁移后原件保存在 `Legacy`，已有的 YAML 优先。程序不会主动修改 FluxScale 的配置。导入单个文件会新建游戏配置，清除本机绑定、自动启动和全局热键开关。发生损坏时，本程序的配置会尝试从同名 `.bak` 恢复。可选 CSV 和曲线导出写入 `%LOCALAPPDATA%\ChihayaScaling\Logs`。
 
-「设置」提供中文、英文和跟随系统选项。语言保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`，重新启动后生效。未匹配的系统语言回退到英语。`base` 的「Plus 加速（实验）」默认关闭，设置项 `PlusOptimizations` 在下次启动捕获时生效，独立于游戏配置。
+语言保存在 `%LOCALAPPDATA%\ChihayaScaling\settings.yml`，未匹配的系统语言回退到英语。「为性能优化的新算法（实验）」沿用全局设置项 `PlusOptimizations`，默认关闭，独立于游戏配置和渲染后端。运行或暂停中切换时，下一次帧边界应用最新选择。开启后使用自研 Lanczos 权重计算和适用卷积层的 2×2 写回，其他层和滤镜共用兼容路径。协议调用方可在 `start` 中传 `plus_optimizations`，或发送 `{"command":"set_plus_optimizations","plus_optimizations":true}`。检查运行状态的 `scale_shader` 和 `generation.plus_nodes` 确认生效。编译新管线失败时保留原模式并返回 `switch_error`。
 
 「管理」支持复制、重命名、两次点击确认删除、绑定正在运行的窗口或 EXE、解绑、分享单个配置和整组备份。分享文件和归档在 `%LOCALAPPDATA%\ChihayaScaling\Exports`。完整备份包含本机路径，恢复时会创建新配置并关闭自动启动和热键。分享给别人建议选择「导出分享配置」。
 
@@ -39,15 +39,26 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 ## 构建与模型
 
-Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。Linux 使用 [BuildForLinux.sh](BuildForLinux.sh)，详见 [Linux.md](Linux.md)。
+日常首选 Visual Studio 打开 `ChihayaScaling.slnx`，选 `Release | x64` 后生成解决方案。`ChihayaScaling.vcxproj` 的 `RecordProduct` 收集程序和资源，`PackagePortable` 调用 [Package.ps1](Package.ps1)，生成 `x64/Release/ChihayaScalingPlus-win-x64.zip`（dev）。脚本在解决方案资源管理器的「构建」筛选器下。CI 自己标记 Nightly 并打包。
+
+| 入口 | 产物与要求 |
+| --- | --- |
+| `build.bat` | Windows 菜单，按 1 选 MSVC，按 2 选 WSL 内的 g++，5 秒没有输入默认 MSVC。 |
+| `build.bat msvc` | 通过 `vswhere` 找到 MSBuild，生成同一解决方案、配置和 ZIP。 |
+| `build.bat g++` | 经 WSL 执行下行命令，产出 Linux 原生程序和包。需要配置好发行版与 Linux 依赖。 |
+| `bash build.sh g++` | Linux 直接调用现有 `BuildForLinux.sh`，生成 `build/linux/ChihayaScaling`、便携 tar.gz 和 deb。 |
+
+Windows 原生程序使用 C++/WinRT 和 MSVC 版 vcpkg 依赖，未支持 MinGW。WSL 默认用系统发行版，用 `CHIHAYA_WSL` 或 `build/wsl-distro.txt` 的一行名称可以改选发行版。g++ 失败会返回非零退出码。Linux 依赖与 `NINA_SOURCE` 见 [Linux.md](Linux.md)。
+
+Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
 
 Windows Vulkan 路径用 GDI 读取客户区，GPU 插帧、缩放和呈现均使用 Vulkan。部分硬件加速游戏可能无法捕获。此路径尚未接入 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时，比较时应考虑捕获方式不同。
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
-- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows` 和 `nlohmann-json:x64-windows` 3.12.0。使用 [NinaUI 公开主线](https://github.com/tomh500/NinaUI/commit/f8471f7b09d42b99082d75c28c84b8fba833a1bf) 含 `Window::redraw(Rect)` 和窗口双缓冲的版本。早期 1.0.0 发行包缺少该接口，开发端口的版本号仍为 1.0.0，需核对源码提交。
+- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.0.2](https://github.com/tomh500/NinaUI/commit/000a61c72f664070fce165965b8802f3a80ef751)，同步重建头文件和静态库。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
-- 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/175d15fd43386b44a339c6b807d5c99d2eb73c9b/models)。将原版的模型目录和许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。只做空间缩放时可关闭帧生成，无需模型。
+- 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/f1c4db41bcc291429d3142b73ff17f2dc55eb02a/models)。将原版模型目录及许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。ZIP 优先读取 `build/flyhigh/models`，其次读取输出目录下的 `models`。缺整个目录时只打缩放包并警告，模型不完整时中止打包。模型及其他第三方依赖均不提交。
 
 | 模型 | 相对 exe 所在目录 |
 | --- | --- |
@@ -99,17 +110,17 @@ foreach ($test in "--self-test", "--model-test", "--smoke") {
 
 ## 原版行为对照
 
-在 PowerShell 7.4 或更高版本运行。Git 对象库需包含清单列出的两个上游提交，可分别用 `git fetch flyhigh` 和 `git fetch fluxscale` 获取。将 [FluxScale 0.2.4 便携包](https://github.com/kldhsh123/FluxScale/releases/tag/v0.2.4) 解压到本地测试目录。脚本先核对官方引擎 SHA-256，再运行测试。
+在 PowerShell 7.4 或更高版本运行。Git 对象库需包含清单列出的两个上游提交，可分别用 `git fetch flyhigh` 和 `git fetch fluxscale` 获取。0.2.5 发布标签缺少后续全屏指针修复。在独立目录展开 `git archive b788823`，运行 `cargo build --locked --release`，将 `target/release/fluxscale-engine.exe` 和 `vendor/flyhigh/models` 置于同一目录。脚本核对本轮引擎 SHA-256 后再运行。自行重建的二进制可能因工具链和源码路径不同导致哈希变化，核验来源并作为独立新轮次记录。
 
 ```powershell
-$ref = ".\_work\reference-0.2.4\FluxScale\fluxscale-engine.exe"
+$ref = ".\_work\reference-0.2.5-b788823\FluxScale\fluxscale-engine.exe"
 $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 ID
 .\tests\Parity.ps1 -ReferenceEngine $ref -Gpu $gpu `
     -Capture wgc,dxgi,wgc-cpu,wgc-d3d12,wgc-full,dxgi-full,wgc-hdr,wgc-independent `
     -Images -Motion -Scenes -Ui -RequireBase -Report .\_work\parity.json
 ```
 
-固定分母为 200。协议 20 项逐条比较两个引擎的 JSON，配置 30 项核对原版规则对应的预设、转换及拒绝样例。捕获 40 项检查实际路径、帧率、暂停、恢复、调整尺寸和退出。画面 40 项包含七种滤镜各五种图案和五种缩放方式。插帧 60 项包括固定倍率 9 项、动态场景及调度 48 项、鼠标视角补偿 3 项。鼠标视角补偿尚未接入对照，保留未测。UI 10 项按原版行为检查真实控件和引擎请求。单独通过自测不增加对照分数。
+固定分母为 200。协议 20 项逐条比较两个引擎的 JSON，配置 30 项核对原版规则对应的预设、转换及拒绝样例。捕获 40 项检查实际路径、帧率、暂停、恢复、调整尺寸和退出。画面 40 项包含七种滤镜各五种图案和五种缩放方式。插帧 60 项包括固定倍率 9 项、动态场景及调度 48 项、光标位移 3 项。`-CursorWarp` 对照两个位置的可见指针边缘，仅覆盖裁边映射。UI 10 项按原版行为检查真实控件和引擎请求。单独通过自测不增加对照分数。
 
 `-Ui` 启动独立的窗口和临时配置，使用 `--ui-probe` 限定目标窗口，验证选窗、预设、显卡、HUD 区域、启停、暂停恢复、热键和重启后的自动绑定。测试会在拖选时短暂移动并恢复鼠标，检查 F23、F24 的系统注册，向测试主窗直接发送热键通知。已被占用的热键保持未测。
 
@@ -122,6 +133,8 @@ $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 
 `-ModelWorkers` 默认为 1，可设为 2 或 3，让不同模型的 `-Motion` 和 `-Scenes` 各自捕获独立测试窗口。其他组仍串行运行。并发会影响 GPU 计时和调度，性能比较请使用串行测试。
 
 将上例的 `-Report .\_work\parity.json` 换成 `-AllRenderers -Performance -ComparePlus -Report .\_work\round`，即可先串行测量 GPU 耗时，再分别对普通版和实验版执行三种后端的行为对照。`-BasedCandidate` 可额外指定一份对照程序参与性能测试。性能按 FluxScale 的 GPU 耗时中位数除以对应程序的中位数计算，不能据此推算端到端延迟。`-RequireBase` 仅检查普通版三种后端各自的行为通过数，实验版保留所有失败和未测项供诊断。
+
+日常跟进以 `-ComparePlusPerformance` 代替 `-ComparePlus`，在同轮对比开关性能并只用关闭状态执行完整行为对照。可附加 `-IncludeVulkan` 记录 Windows Vulkan 性能。`tests/Switch.ps1 -Renderer dx12 -Autotune` 另测连续切换、暂停、恢复、最小化、停止和重启，并记录私有内存、句柄、GDI 与 USER 对象。其余后端可换用 `dx11-enhanced`、`dx11` 和 `vulkan`，Vulkan 不支持 `-Autotune`。
 
 ## 离线数学核对
 

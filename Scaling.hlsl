@@ -52,7 +52,7 @@ float4 bicubic(Vertex v) : SV_Target {
         }
     return float4(clamp(sum,lo,hi),1);
 }
-// TODO(Plus)：独立版删除此原版入口和 scaleShader 中对应的选择逻辑。
+// 关闭性能优化时保留兼容采样次序，避免与 Plus 的合并采样混用。
 float4 lanczos(Vertex v) : SV_Target {
     float2 p = v.uv*size-0.5;
     float3 total = 0;
@@ -65,7 +65,7 @@ float4 lanczos(Vertex v) : SV_Target {
             total += sampleAt((q+0.5)/size)*k.x*k.y;
             norm += k.x*k.y;
         }
-    return float4(saturate(total/norm),1);
+    return float4(reserved>0?total/norm:saturate(total/norm),1);
 }
 
 // 4×4 Lanczos-2 核是两个归一化向量的外积。
@@ -94,7 +94,7 @@ float4 lanczosPlus(Vertex v) : SV_Target {
         }
         total += row*wy[y];
     }
-    return float4(saturate(total),1);
+    return float4(reserved>0?total:saturate(total),1);
 }
 
 // AMD FSR 1, EASU followed by RCAS in a separate draw.
@@ -209,7 +209,8 @@ float4 nis(Vertex v) : SV_Target {
     if (w.z>0) result+=w.z*diagonal(p,f,false);
     if (w.w>0) result+=w.w*diagonal(p,f,true);
     float3 rgb=sampleAt(v.uv);
-    return float4(saturate(rgb+(result-dot(rgb,luma))),1);
+    rgb+=result-dot(rgb,luma);
+    return float4(reserved>0?rgb:saturate(rgb),1);
 }
 
 float4 packHDR(Vertex v) : SV_Target {

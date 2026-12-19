@@ -45,7 +45,14 @@ struct Host {
     std::shared_ptr<Surface> surface;
     std::mutex mutex;
     Json state = {{"state", "idle"}};
-    std::atomic<bool> pause{}, hide{};
+    std::atomic<bool> pause{}, hide{}, requestedPlus{};
+    // 跟 state 一起加锁。版本号用来区分开、关、再开的两次开启请求。
+    uint64_t plusRevision = 0;
+    std::string switchError;
+#ifdef CHI_VULKAN
+    // 每个 Host 同时只有一个 worker。按声明逆序析构，先停 worker，最后才销毁设备。
+    std::shared_ptr<struct VulkanDevice> vulkan;
+#endif
     std::jthread worker;
 };
 void publish(Host&, Json);
@@ -53,7 +60,8 @@ Json status(Host&);
 Json command(Host&, const Json&);
 Json captureSnapshot(HWND, bool dxgi);
 int engineMain();
-void render(std::stop_token, Host&, HWND, DWORD, const Config&);
+void render(std::stop_token, Host&, HWND, DWORD, Config&);
+bool testSwitch();
 int testRenderer();
 int samplePreview();
 int testModels();

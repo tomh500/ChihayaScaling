@@ -28,7 +28,7 @@ bool matchesProgram(const Json& cfg, const fs::path& path) {
 Json sharedProfile(Json s) {
     auto clean = settings();
     for (auto key :
-         {"AutoStart", "Executable", "WindowKey", "ProcessName", "Screen", "Dxgi", "GpuId", "CaptureCard", "Transfer",
+         {"AutoStart", "Executable", "WindowKey", "ProcessName", "Screen", "Dxgi", "Backend", "Renderer", "GpuId", "CaptureCard", "Transfer",
           "TransferLimit", "FallbackEnabled", "PauseEnabled", "ToggleEnabled", "OsdEnabled", "Csv"})
         s[key] = clean[key];
     s["ProcessName"] = "";

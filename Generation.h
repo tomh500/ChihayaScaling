@@ -34,6 +34,8 @@ struct Network {
     Args render;
     std::vector<float> rawWeights;
     UINT arenaBytes = 0;
+    uint64_t streamBytes = 0;
+    int pairSlices = 1;
     std::string model;
     int width = 0, height = 0, passes = 0;
     com_ptr<ID3D11ComputeShader> detectHud, lockHud;
@@ -45,6 +47,7 @@ struct Network {
     double moving[3]{}, drift = 0, mean = 0;
     std::vector<Dispatch> plan, carried;
     size_t kernelCount = plusKernel;
+    int plusNodes = 0;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
     const Dispatch& step(size_t i) const { return previousPair && i < carried.size() ? carried[i] : plan[i]; }
@@ -61,6 +64,9 @@ void detectHud(ID3D11DeviceContext*, const Network&, int, int);
 bool sceneCut(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*, double);
 bool classifyScene(Network&, const UINT*);
 Network loadNetwork(ID3D11Device*, int, int, const Config&);
+int convolutionMode(const Config&);
+void prepareKernel(ID3D11Device*, Network&, int);
+void selectKernel(Network&, int);
 void interpolate(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*,
                  ID3D11VertexShader*, ID3D11RenderTargetView*, int, int, int, int, ID3D11Query* split = nullptr);
 } // 命名空间 chihaya

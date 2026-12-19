@@ -1,0 +1,43 @@
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$out = Split-Path -LiteralPath $Exe
+$name = [IO.Path]::GetFileNameWithoutExtension($Exe)
+$files = [ordered]@{}
+foreach ($file in "$name.exe",'yaml-cpp.dll','NOTICE.txt','LICENSE','ChihayaScaling-LICENSE.txt','PRIVACY.txt','ChihayaScaling.png') {
+    $files[$file] = Join-Path $out $file
+}
+foreach ($lib in 'ninaui','nlohmann-json','yaml-cpp') {
+    $files["licenses/$lib.txt"] = Join-Path $Installed "share/$lib/copyright"
+}
+
+# Package only the three known models. A partial model install is a build error.
+$models = Join-Path $PSScriptRoot 'build/flyhigh/models'
+if (!(Test-Path -LiteralPath $models)) { $models = Join-Path $out 'models' }
+if (Test-Path -LiteralPath $models) {
+    foreach ($file in 'models.json','WEIGHTS_LICENSE.md','README.md') {
+        $files["models/$file"] = Join-Path $models $file
+    }
+    foreach ($dir in '','flyhighfg2/','flyhighfg2s/') {
+        foreach ($file in 'graph.json','flyhighfg.bin','flyhighfg.json') {
+            $files["models/$dir$file"] = Join-Path $models "$dir$file"
+        }
+    }
+} else {
+    Write-Warning 'Scaling only. Supply matching models in build/flyhigh/models for frame generation.'
+}
+
+$zip = Join-Path $out "$name-win-x64.zip"
+$temp = "$zip.$([guid]::NewGuid()).tmp"
+try {
+    $archive = [IO.Compression.ZipFile]::Open($temp,'Create')
+    try {
+        foreach ($file in $files.GetEnumerator()) {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.Value,$file.Key)
+        }
+    } finally { $archive.Dispose() }
+    Move-Item -LiteralPath $temp -Destination $zip -Force
+    Write-Host "Portable package $zip"
+} finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+}

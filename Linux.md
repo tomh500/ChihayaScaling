@@ -6,13 +6,13 @@
 
 ## 构建和分发
 
-已验证的依赖为 G++ 15、CMake 4.2、NinaUI 1.0.1 源码、GTK 4.22、Xlib、XComposite、Xext 和 Vulkan 1.4 开发文件。使用已有的 NinaUI 源码目录。构建 DEB 还需要 `dpkg-dev`。安装 `glslang-tools` 后用以下命令启用全部滤镜。缺少编译器时可以显式指定 `-DCHI_FILTERS=OFF` 只构建双线性与最近邻。
+已验证的依赖为 G++ 15、CMake 4.2、NinaUI 1.0.2 源码、GTK 4.22、Xlib、XComposite、Xext 和 Vulkan 1.4 开发文件。使用已有的 NinaUI 源码目录。构建 DEB 还需要 `dpkg-dev`。安装 `glslang-tools` 后用以下命令启用全部滤镜。缺少编译器时可以显式指定 `-DCHI_FILTERS=OFF` 只构建双线性与最近邻。
 
 ```sh
-./BuildForLinux.sh
+bash build.sh g++
 ```
 
-脚本使用 GCC 的 C++ 编译器 `g++`，默认从同级 `../NinaUI` 读取源码。其他位置可用 `NINA_SOURCE=/path/to/NinaUI ./BuildForLinux.sh`。产物位于 `build/linux`，可以直接运行 `./build/linux/ChihayaScaling`。Windows 继续使用 Visual Studio 打开 `ChihayaScaling.slnx` 手动构建。
+`build.sh` 调用 `BuildForLinux.sh`，默认从同级 `../NinaUI` 读取源码。其他位置可用 `NINA_SOURCE=/path/to/NinaUI bash build.sh g++`，或在 `build/nina-source.txt` 写一行 Linux 路径。Windows 的 `build.bat g++` 需要 WSL，它在发行版内执行同一脚本。可用 `CHIHAYA_WSL` 或 `build/wsl-distro.txt` 指定发行版。Windows 原生包继续用 Visual Studio 打开 `ChihayaScaling.slnx` 生成。
 产物在 `build/linux`。两种包均在 Linux `/tmp` 创建临时目录，避免 WSL 的 Windows 挂载路径把系统目录打包成全员可写。打包完成后清理临时目录。
 
 - `ChihayaScaling-linux-x86_64.tar.gz` 解压后在目录内运行 `./ChihayaScaling`。保留旁边的 `strings.tsv`。ELF 动态链接系统 GTK4、Vulkan、X11 等运行库，需安装适配显卡的 Vulkan 驱动。

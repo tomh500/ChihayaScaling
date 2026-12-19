@@ -264,9 +264,13 @@ function Test-StartBehavior {
             !$launch.request.auto_crop) {throw "Wrong target, crop or deadline at $elapsed ms"}
         $live=Wait-UiEvent {param($s) $s.state -eq "running"} "client capture"
         [ChihayaControls]::Page(7)
-        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or [ChihayaControls]::Enabled(804,514)) {
-            throw "Plus not applied or editable while capturing"
+        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or ![ChihayaControls]::Enabled(804,514)) {
+            throw "Plus not applied or control unavailable while capturing"
         }
+        [ChihayaControls]::Click(804,514)
+        $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations -eq $false} "live Plus off"
+        [ChihayaControls]::Click(804,514)
+        $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations} "live Plus on"
         $pixels=[ChihayaControls]::ClientPixels($other.Handle)
         if ($live.width -ne $pixels[0] -or $live.height -ne $pixels[1]) {throw "Expected $($pixels -join 'x'), got $($live.width)x$($live.height)"}
         [ChihayaControls]::Page(0)
@@ -387,7 +391,7 @@ try {
         throw 'UI and engine Plus mode mismatch'
     }
     $result['target-selection']=$disabled -and $selected -and $r.pid -eq $PID -and $r.hwnd -eq "$($form.Handle)"
-    $result['preset-to-engine']=$r.model -eq "flyhighfg2s" -and $r.fast -and $r.target -eq 120 -and
+    $result['preset-to-engine']=$r.model -eq "flyhighfg2" -and $r.fast -and $r.target -eq 120 -and
         $r.internal -eq 480 -and $r.queue -eq 3 -and $r.filter -eq 0 -and $r.strength -eq 0.85
     $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^[0-9a-f]+:[0-9a-f]+$' -and
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
