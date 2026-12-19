@@ -1,0 +1,55 @@
+#requires -Version 7.4
+$ErrorActionPreference='Stop'
+. "$PSScriptRoot/Acceptance.ps1"
+
+foreach ($boundary in 0.8,1.0,1.25) {
+    $interval=Measure-PairedRatio (@($boundary)*5)
+    if (!$interval.equivalent) {throw "Inclusive boundary failed: $boundary"}
+}
+foreach ($case in @(
+    @{ratios=@(1.0)*4;expected='insufficient'}
+    @{ratios=@(1.26)*5;expected='superior'}
+    @{ratios=@(0.79)*5;expected='inferior'}
+    @{ratios=@(0.5,2,1,1,1);expected='inconclusive'}
+    @{ratios=@(1,1,0,1,1);expected='invalid'}
+    @{ratios=@(1,1,[double]::NaN,1,1);expected='invalid'}
+)) {
+    $interval=Measure-PairedRatio $case.ratios
+    if ($interval.equivalent -or $interval.verdict -ne $case.expected) {throw $case.expected}
+}
+$interval=Measure-PairedRatio @(0.9,1.0,1.0,1.0,1.1)
+if ([Math]::Abs($interval.geometricMean-[Math]::Pow(0.99,0.2)) -gt 1e-10 -or
+    $interval.lower -ge 0.94 -or $interval.upper -le 1.06 -or !$interval.equivalent) {throw 'Paired interval'}
+
+$cases=@{}
+$thresholds=@{protocol=16;config=24;capture=36;image=36;generation=54;ui=0}
+$sizes=@{protocol=20;config=30;capture=40;image=40;generation=60;ui=10}
+foreach ($name in $sizes.Keys) {
+    for ($i=0;$i -lt $sizes[$name];$i++) {
+        $cases["$name/$i"]=if ($i -lt $thresholds[$name]) {'pass'} else {'untested'}
+    }
+}
+$result=Get-BehaviorVerdict $cases
+if (!$result.pass -or $null -ne $result.groups.ui.pass -or $result.groups.capture.untested -ne 4) {throw 'Group boundary'}
+foreach ($name in 'protocol','config','capture','image','generation') {
+    $cases["$name/0"]='fail'
+    if ((Get-BehaviorVerdict $cases).pass) {throw "Missing gate: $name"}
+    $cases["$name/0"]='pass'
+}
+$player=@{source='test';blackScreen='pass';hang='pass';inputLoss='pass';crash='pass'
+          imageCorruption='pass';recovery='pass';startStop='pass';inputResponse='pass';longSession='pass'
+          presentP95=@{source='test';referenceMs=10;candidateMs=11}}
+$data=@{candidateSha256='test';plusOptimizations=$false;renderers=@{dx12=$player}}
+if ((Get-PlayerVerdict $null 'test' dx12 @()).status -ne 'pending') {throw 'Missing player data'}
+if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'passed') {throw 'P95 boundary'}
+if ((Get-PlayerVerdict $data 'test' dx12 @('timeout')).status -ne 'failed') {throw 'Critical timeout'}
+foreach ($key in 'blackScreen','hang','inputLoss','crash','imageCorruption','recovery','startStop','inputResponse','longSession') {
+    $player[$key]='fail'
+    if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'failed') {throw $key}
+    $player[$key]='pass'
+}
+$player.presentP95.candidateMs=11.01
+if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'failed') {throw 'P95 regression'}
+$player.presentP95.candidateMs=0
+if ((Get-PlayerVerdict $data 'test' dx12 @()).status -ne 'pending') {throw 'Invalid P95'}
+'Acceptance checks passed'

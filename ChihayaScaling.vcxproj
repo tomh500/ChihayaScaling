@@ -233,6 +233,11 @@
     <None Include="linux\package.sh" />
     <None Include="linux\strings.tsv" />
     <None Include="tests\Switch.ps1" />
+    <None Include="tests\Acceptance.ps1" />
+    <None Include="tests\Acceptance.Tests.ps1" />
+    <None Include="tests\Parity.ps1" />
+    <None Include="tests\Performance.ps1" />
+    <None Include="tests\Smoke.ps1" />
     <None Include="tests\Frayxel.ps1" />
     <None Include="LICENSE" />
     <None Include="ChihayaScaling-LICENSE.txt" />

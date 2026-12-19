@@ -104,7 +104,10 @@ $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 
 function Read-EngineLine {
     $line=$p.StandardOutput.ReadLineAsync()
-    if (!$line.Wait(10000) -or !$line.Result) { throw "Engine timed out or quit" }
+    if (!$line.Wait(10000) -or !$line.Result) {
+        if (!$ReferenceEngine) {throw 'Candidate critical: engine timed out or quit'}
+        throw "Engine timed out or quit"
+    }
     return $line.Result | ConvertFrom-Json
 }
 function Invoke-EngineRequest($request) {
@@ -266,8 +269,14 @@ try {
         if ((Invoke-EngineRequest @{command="stop"}).state -ne "idle") { throw "Stop failed" }
     }
     $null=Invoke-EngineRequest @{command="shutdown"}
-    if (!$p.WaitForExit(10000)) { throw "Engine shutdown timed out" }
-    if ($p.ExitCode) { throw "Engine exited with code $($p.ExitCode)" }
+    if (!$p.WaitForExit(10000)) {
+        if (!$ReferenceEngine) {throw 'Candidate critical: engine shutdown timed out'}
+        throw "Engine shutdown timed out"
+    }
+    if ($p.ExitCode) {
+        if (!$ReferenceEngine) {throw "Candidate critical: engine exited with code $($p.ExitCode)"}
+        throw "Engine exited with code $($p.ExitCode)"
+    }
 } finally {
     if ($placedCursor -and [Windows.Forms.Cursor]::Position -eq $placedCursor) { [Windows.Forms.Cursor]::Position=$savedCursor }
     if ($Motion -or $Scenes) { foreach ($bmp in $patterns) { $bmp.Dispose() } }
