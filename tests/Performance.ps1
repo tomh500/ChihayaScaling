@@ -12,7 +12,8 @@ param(
     [string]$BasedCandidate="",
     [ValidateRange(1,12)][int]$Pairs=5,
     [guid]$RoundId=[guid]::NewGuid(),
-    [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI')]
+    [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI',
+        'fsfg-lite','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly
 )
@@ -29,6 +30,14 @@ if ($ModelOnly) {
 }
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
+$rife=$Model.StartsWith('rife-')
+$lite=$Model -eq 'fsfg-lite'
+if (($rife -or $lite) -and !$ModelOnly) {
+    throw "$Model requires -ModelOnly"
+}
+if ($lite) {
+    $FsfgHeight=240
+}
 if ($frayxel -and !$ModelOnly) {
     throw 'Frayxel requires -ModelOnly'
 }
@@ -51,7 +60,7 @@ if ($ComparePlus -or $PlusOptimizations) {$runs.plus=$Candidate}
 $hashes=@{}
 foreach ($path in ($runs.Values | Select-Object -Unique)) {
     $hashes[$path]=(Get-FileHash $path).Hash
-    if ($FsfgHeight) {
+    if ($FsfgHeight -and !$lite) {
         foreach ($file in 'graph.json','manifest.json','motion.bin') {
             $src=Join-Path (Split-Path $ReferenceEngine) "models/fsfg-base/$file"
             $dst=Join-Path (Split-Path $path) "models/fsfg-base/$file"
@@ -59,7 +68,11 @@ foreach ($path in ($runs.Values | Select-Object -Unique)) {
         }
         continue
     }
-    if ($frayxel) {
+    if ($lite) {
+        $files=@('graph.json','manifest.json','motion.bin')
+    } elseif ($rife) {
+        $files=@('manifest.json','weights.bin')
+    } elseif ($frayxel) {
         if ($Model -ne 'frayxelai') {
             continue
         }
@@ -119,8 +132,19 @@ function Measure-Preview($exe,$name,$variant) {
             if ($options.fx_dx11) {
                 $fxApi='dx11'
             }
+        } elseif ($rife) {
+            $options.fg_engine='rife'
+            $options.internal=360
+            $options.contrail='off'
+            # 上游按 32 / 64 像素分别对齐，720p 输入均缩到宽 640。
+            $alignedHeight=352
+            if ($Model -eq 'rife-v4.26') {
+                $alignedHeight=384
+            }
         } elseif ($FsfgHeight) {
-            $options.model='fsfg-base'
+            if (!$lite) {
+                $options.model='fsfg-base'
+            }
             $options.fg_engine='fluxscale'
             $options.internal=$FsfgHeight
             $options.factor=$Multiplier
@@ -159,21 +183,34 @@ function Measure-Preview($exe,$name,$variant) {
                             $wrongModel=$g.engine -ne 'frayxel' -or $g.api -ne $fxApi -or
                                 $g.model -ne "Frayxel $($Model.Substring(7))" -or $g.factor -ne $Multiplier -or
                                 $g.width -ne 1280 -or $g.height -ne 720 -or $g.wide -or $g.pixel
+                        } elseif ($rife) {
+                            $g=$s.generation
+                            $displayName=$Model.Replace('rife-', 'RIFE ')
+                            $wrongModel=$g.model -notin $Model,$displayName -or $g.width -ne 640 -or $g.height -ne $alignedHeight -or
+                                (($variant -eq 'reference' -or $null -ne $g.engine) -and $g.engine -ne 'rife')
                         } elseif ($FsfgHeight) {
                             $wrongModel=$wrongModel -or $s.generation.height -ne $FsfgHeight -or
                                 $s.generation.anchor -ne 'contours' -or !$s.generation.linear -or $s.generation.k -ne 1
+                            if ($lite -and $s.generation.width -ne 424) {
+                                $wrongModel=$true
+                            }
                         } else {
                             $wrongModel=$wrongModel -or $s.generation.width -ne 1280 -or $s.generation.height -ne 720 -or $s.generation.blend -ne 'soft'
                         }
                         $wrongDispatch=$false
                         if ($variant -in 'base','plus') {
                             $wrongDispatch=$s.plus_optimizations -ne ($variant -eq 'plus')
-                            if (!$FsfgHeight) {
+                            if (!$FsfgHeight -and !$rife) {
                                 $nodes=$s.generation.plus_nodes
                                 $wrongDispatch=$wrongDispatch -or $null -eq $nodes -or $nodes -lt 0 -or
                                     (($variant -eq 'base' -or $frayxel) -and $nodes -ne 0) -or
                                     (!$ModelOnly -and $variant -eq 'plus' -and $nodes -eq 0)
                             }
+                        }
+                        if ($rife -or $lite) {
+                            $wrongDispatch=$wrongDispatch -or $s.gpu_fallback -or
+                                ($variant -eq 'reference' -and $s.backend -ne 'DX12') -or
+                                ($variant -ne 'reference' -and $s.compute_api -ne 'D3D12')
                         }
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $wrongModel -or $wrongDispatch -or
                             $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
@@ -208,7 +245,7 @@ function Measure-Preview($exe,$name,$variant) {
         if ($ModelOnly -and ($samples | Measure-Object output_fps -Average).Average -le 0) {
             throw "Missing output FPS from $variant $name"
         }
-        if ($ModelOnly -and !$FsfgHeight -and !$frayxel -and $variant -eq 'plus' -and $s.generation.plus_nodes -eq 0) {
+        if ($ModelOnly -and !$FsfgHeight -and !$frayxel -and !$rife -and $variant -eq 'plus' -and $s.generation.plus_nodes -eq 0) {
             Write-Warning "$Model Plus used the shared graph (plus_nodes=0)"
         }
         [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
@@ -266,6 +303,10 @@ try {
     foreach ($row in $rows) {
         $row | Add-Member -NotePropertyName upstream -NotePropertyValue $spec.upstream
         $row | Add-Member -NotePropertyName referenceVersion -NotePropertyValue $spec.referenceVersion
+        if ($rife) {
+            # 上游 RIFE 用 Instant 计量提交路径，不能据此判定 GPU 性能达标。
+            $row | Add-Member -NotePropertyName timingNote -NotePropertyValue 'Reference RIFE uses host elapsed time including submission. Ratio is diagnostic only.'
+        }
         $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
     }
     # 保留原有单轮 percent 给 Plus 规则。普通版另起独立进程交替先后次序，避免复用同一个参照。

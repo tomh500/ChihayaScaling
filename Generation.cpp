@@ -171,7 +171,7 @@ int convolutionMode(const Config &cfg) {
         return plusKernel;
     }
     // R3 的解码层在 DX12 上复用固定步长卷积，保留逐行累加顺序。下采样仍走通用核。
-    if (!cfg.autotune && cfg.model == "fsfg-base" && cfg.renderer == "dx12") {
+    if (!cfg.autotune && isFsfg(cfg.model) && cfg.renderer == "dx12") {
         return unitStrideKernel;
     }
     // 自动调优只在计算次序、边缘处理相同的两种兼容核之间选线程分组。
@@ -191,6 +191,9 @@ void prepareKernel(ID3D11Device *d, Network &net, int i) {
 
 // 普通帧和复用上一帧特征时的计划要一起改。常量、权重、特征图地址都不用动。
 void selectKernel(Network &net, int mode) {
+    if (net.rife) {
+        return;
+    }
     net.kernelCount = std::max(plusKernel, mode + 1);
     net.plusNodes = 0;
     auto select = [&](Dispatch &step) {
@@ -221,11 +224,149 @@ void selectKernel(Network &net, int mode) {
     }
 }
 
-Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) try {
-    wchar_t exe[32768];
-    valid(GetModuleFileNameW(nullptr, exe, 32768) > 0);
-    auto path = fs::path(exe).parent_path() / "models";
-    const bool flux = cfg.model == "fsfg-base";
+static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &cfg, const fs::path &path) {
+    auto manifest = readJson(path / "manifest.json");
+    valid(manifest.at("format") == 1 && manifest.at("model") == cfg.model);
+    auto binary = path / "weights.bin";
+    auto bytes = fs::file_size(binary);
+    valid(bytes && bytes <= 32 * 1024 * 1024 && bytes % 16 == 0);
+    Network net;
+    net.rife = true;
+    net.model = cfg.model;
+    net.kernelCount = std::size(graphKernels);
+    net.rawWeights.resize(bytes / 4);
+    std::ifstream input(binary, std::ios::binary);
+    valid(bool(input.read(reinterpret_cast<char *>(net.rawWeights.data()), std::streamsize(bytes))));
+
+    int align = 32;
+    std::vector<int> channels{192, 128, 64, 32};
+    if (cfg.model == "rife-v4.26") {
+        align = 64;
+        channels = {192, 128, 96, 64, 32};
+        valid(manifest.at("blocks").size() == channels.size());
+    }
+    int target = 736;
+    if (cfg.fast) {
+        target = 544;
+    }
+    if (cfg.internal == 1) {
+        target = height;
+        if (std::max(width, height) > 1920) {
+            target = int(std::round(height * 1920.0 / std::max(width, height)));
+        }
+    } else if (cfg.internal == 128 || cfg.internal == 192 || cfg.internal == 240 || cfg.internal == 288 ||
+               cfg.internal == 360 || cfg.internal == 480 || cfg.internal == 600 || cfg.internal == 800) {
+        target = cfg.internal;
+    }
+    double ratio = std::clamp(double(target) / height, 0.05, 1.0);
+    auto aligned = [&](int size) {
+        return std::max(64, (int(std::round(size * ratio)) + align / 2) / align * align);
+    };
+    const int w = aligned(width), h = aligned(height);
+    net.width = w;
+    net.height = h;
+    net.passes = int(channels.size());
+    // 地址单位为四通道 FP16。两个卷积工作区各最多一张图，打包输入与反卷积输出不同时存活。
+    valid(int64_t(w) * h * 17 * 2 <= (1 << 27));
+    const int n = w * h, flow = n * 4, mask = n * 5, a = n * 8, b = n * 9, temp = n * 10;
+    net.arenaBytes = n * 17 * 8;
+    auto emit = [&](int shaderId, Args p, int z = 1) {
+        Dispatch step{shaderId, (p.w + 7) / 8, (p.h + 7) / 8, z, {}, p};
+        if (d) {
+            step.args = buffer(d, sizeof p, D3D11_BIND_CONSTANT_BUFFER, &p);
+        }
+        net.plan.push_back(std::move(step));
+    };
+    auto conv = [&](const std::string &key, int src, int dst, int x, int y, int in, int out, int stride,
+                    bool residual = false) {
+        const auto &layer = manifest.at("layers").at(key);
+        Args p;
+        p.a = src;
+        p.dst = dst;
+        p.iw = x;
+        p.ih = y;
+        p.channels = in;
+        p.count = out;
+        p.stride = stride;
+        p.param = residual;
+        int taps = 9, groups = out;
+        if (stride < 0) {
+            taps = 16;
+            p.w = x * -stride;
+            p.h = y * -stride;
+            if (stride == -4) {
+                groups *= 4;
+            }
+        } else {
+            p.w = x / stride;
+            p.h = y / stride;
+        }
+        auto address = [&](const char *field, const char *length, unsigned expected) {
+            auto base = layer.at(field).get<uint64_t>();
+            valid(base % 16 == 0 && base <= bytes && expected <= bytes - base && layer.at(length) == expected);
+            return int(base / 16);
+        };
+        p.kernel = address("w_offset", "w_bytes", groups * taps * in * 32);
+        p.bias = address("b_offset", "b_bytes", groups * 16);
+        emit(rifeConvKernel, p, out);
+    };
+    Args image;
+    image.w = w;
+    image.h = h;
+    emit(rifeInputKernel, image);
+    for (int i = 0; i < 2; ++i) {
+        conv("encode.cnn0", i * n, a, w, h, 1, 4, 2);
+        conv("encode.cnn1", a, b, w / 2, h / 2, 4, 4, 1);
+        conv("encode.cnn2", b, a, w / 2, h / 2, 4, 4, 1);
+        conv("encode.cnn3", a, (i + 2) * n, w / 2, h / 2, 4, 1, -2);
+    }
+    net.phaseStart = int(net.plan.size());
+    for (int i = 0; i < net.passes; ++i) {
+        int scale = 1 << (net.passes - i - 1);
+        int x = w / scale, y = h / scale, groups = channels[i] / 4;
+        if (manifest.contains("blocks")) {
+            const auto &block = manifest.at("blocks").at(i);
+            valid(block.at("channels") == channels[i] && block.at("scale") == scale);
+        }
+        Args p;
+        p.w = x;
+        p.h = y;
+        p.iw = w;
+        p.ih = h;
+        p.dst = temp;
+        p.a = flow;
+        p.b = mask;
+        p.scale = float(scale);
+        p.channels = 4;
+        if (i) {
+            p.channels = 7;
+        }
+        emit(rifePackKernel, p);
+        std::string prefix = "block" + std::to_string(i) + ".";
+        conv(prefix + "conv0.0", temp, a, x, y, p.channels, groups / 2, 2);
+        conv(prefix + "conv0.1", a, b, x / 2, y / 2, groups / 2, groups, 2);
+        int src = b, dst = a;
+        for (int j = 0; j < 8; ++j) {
+            conv(prefix + "res." + std::to_string(j), src, dst, x / 4, y / 4, groups, groups, 1, true);
+            std::swap(src, dst);
+        }
+        conv(prefix + "lastconv", src, temp, x / 4, y / 4, groups, 4, -4);
+        std::swap(p.w, p.iw);
+        std::swap(p.h, p.ih);
+        emit(rifeUnpackKernel, p);
+    }
+    net.render.w = width;
+    net.render.h = height;
+    net.render.iw = w;
+    net.render.ih = h;
+    net.render.a = flow;
+    net.render.b = mask;
+    return net;
+}
+
+static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config &cfg, fs::path path) {
+    const bool flux = isFsfg(cfg.model);
+    const bool baseR3 = cfg.model == "fsfg-base";
     if (flux || cfg.model == "flyhighfg2" || cfg.model == "flyhighfg2s") {
         path /= cfg.model;
     }
@@ -236,8 +377,14 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     if (flux) {
         manifest = readJson(path / "manifest.json");
         binary = path / "motion.bin";
-        valid(manifest.at("meta").at("model") == cfg.model && manifest.at("meta").at("train_step") == 29988);
-        n = 677480;
+        valid(manifest.at("meta").at("model") == cfg.model);
+        if (baseR3) {
+            valid(manifest.at("meta").at("train_step") == 29988);
+            n = 677480;
+        } else {
+            valid(manifest.at("meta").at("train_step") == 20000);
+            n = 217496;
+        }
     } else {
         manifest = readJson(path / "flyhighfg.json");
         valid(graph.at("meta").at("model") == manifest.at("meta").at("model"));
@@ -324,7 +471,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     }
     // R3 的可见度固定为 [v, 0, -10000]，残差全零。只在图尾完整匹配时省去五张常数平面。
     bool compact = false;
-    if (flux && cfg.plusOptimizations && ops.size() >= 5 && ops.back().at("op") == "render_pix") {
+    if (baseR3 && cfg.plusOptimizations && ops.size() >= 5 && ops.back().at("op") == "render_pix") {
         const auto *tail = ops.data() + ops.size() - 5;
         compact = tail[0].at("op") == "zeros_like" && tail[0].at("out") == Json{"x89"} &&
                   tail[1].at("op") == "fill_t" && tail[1].at("out") == Json{"x90"} && tail[1].at("value") == -10000 &&
@@ -352,7 +499,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             ops.erase(head + 5);
         }
     }
-    const bool add5 = flux && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ADD5");
+    const bool add5 = baseR3 && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ADD5");
     std::set<std::string> scaledFlows;
     if (compact) {
         scaledFlows = r3ScaledFlows(ops, h, cfg, net.linear, add5);
@@ -654,7 +801,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     // R3 的图尾依次写入可见度的 0、-10000 和三通道零残差。evaluate 的
     // op=0 和 op=10,param=0 都不读取输入或相位，拼接也只给它们分配独占区间。
     // 将三次写入放在首个时间平面之前，4 倍插帧的后两个相位可直接复用。
-    if (flux && cfg.renderer == "dx12" && !cfg.plusOptimizations && !net.linear &&
+    if (baseR3 && cfg.renderer == "dx12" && !cfg.plusOptimizations && !net.linear &&
         net.phaseStart > 0 && net.plan.size() >= size_t(net.phaseStart) + 3 && experiment(L"CHIHAYA_R3_SHARE")) {
         auto tail = net.plan.end() - 3;
         auto &fill = tail[1].constants;
@@ -851,6 +998,23 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
         render.dst = address(render.dst);
     }
     net.arenaBytes = used * 4;
+    net.render = render;
+    net.rawWeights = std::move(weights);
+    return net;
+}
+
+Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) try {
+    wchar_t exe[32768];
+    valid(GetModuleFileNameW(nullptr, exe, 32768) > 0);
+    auto path = fs::path(exe).parent_path() / "models";
+    Network net;
+    if (isRife(cfg.model)) {
+        net = rifeGraph(d, width, height, cfg, path / cfg.model);
+    } else {
+        net = flyHighGraph(d, width, height, cfg, path);
+    }
+    auto &render = net.render;
+    auto &weights = net.rawWeights;
     int pixelBytes = 3 * 4;
     if (cfg.nativeHdr) {
         pixelBytes = 3 * 8;
@@ -862,11 +1026,10 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
                       uint64_t(width) * height * (pixelBytes + !cfg.regions.empty());
     if (!d) {
         render.offset = !cfg.regions.empty();
-        net.render = render;
-        net.rawWeights = std::move(weights);
         return net;
     }
     auto weightsBuffer = buffer(d, UINT(weights.size() * 4), D3D11_BIND_SHADER_RESOURCE, weights.data(), 16);
+    std::vector<float>().swap(weights);
     check(d->CreateShaderResourceView(weightsBuffer.get(), nullptr, net.weights.put()));
     if (!cfg.regions.empty()) {
         auto mask = protectionMask(cfg.regions, width, height);
@@ -885,7 +1048,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     }
     net.output = buffer(d, sizeof render, D3D11_BIND_CONSTANT_BUFFER, &render);
     net.time = buffer(d, 16, D3D11_BIND_CONSTANT_BUFFER);
-    auto arena = buffer(d, used * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+    auto arena = buffer(d, net.arenaBytes, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
     check(d->CreateShaderResourceView(arena.get(), nullptr, net.maps.put()));
     check(d->CreateUnorderedAccessView(arena.get(), nullptr, net.arena.put()));
     // 只编译当前 DX11 计算图实际使用的入口。跨帧复用还需要 evaluate 做拷贝。
@@ -897,16 +1060,25 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     }
     if (cfg.scene) {
         const char *steps[] = {"compare", "cells", "movement", "summarize"};
-        for (int i = 0; i < 4; ++i) {
-            auto cs = shader(steps[i], false, IDR_SCENE);
-            check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detector[i].put()));
+        if (net.rife) {
+            auto cs = shader("rifeDiff");
+            check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detector[0].put()));
+        } else {
+            for (int i = 0; i < 4; ++i) {
+                auto cs = shader(steps[i], false, IDR_SCENE);
+                check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detector[i].put()));
+            }
         }
         net.stats = buffer(d, 4 * (10 + 96 * 54 * 2 + 216), D3D11_BIND_UNORDERED_ACCESS);
         check(d->CreateUnorderedAccessView(net.stats.get(), nullptr, net.results.put()));
         D3D11_BUFFER_DESC staging{40, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ};
         check(d->CreateBuffer(&staging, nullptr, net.readback.put()));
     }
-    auto ps = shader("generate", true);
+    const char *entry = "generate";
+    if (net.rife) {
+        entry = "rifeGenerate";
+    }
+    auto ps = shader(entry, true);
     check(d->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, net.generate.put()));
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1102,9 +1274,16 @@ bool sceneCut(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceView *
     ID3D11ShaderResourceView *inputs[] = {a, b};
     ctx->CSSetShaderResources(0, 2, inputs);
     constexpr UINT groups[][3] = {{6, 3, 1}, {12, 9, 1}, {12, 9, 2}, {4, 1, 1}};
-    for (int i = 0; i < 4; ++i) {
-        ctx->CSSetShader(net.detector[i].get(), nullptr, 0);
-        ctx->Dispatch(groups[i][0], groups[i][1], groups[i][2]);
+    if (net.rife) {
+        auto args = net.output.get();
+        ctx->CSSetConstantBuffers(0, 1, &args);
+        ctx->CSSetShader(net.detector[0].get(), nullptr, 0);
+        ctx->Dispatch(1, 1, 1);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            ctx->CSSetShader(net.detector[i].get(), nullptr, 0);
+            ctx->Dispatch(groups[i][0], groups[i][1], groups[i][2]);
+        }
     }
     result = nullptr;
     ctx->CSSetUnorderedAccessViews(0, 1, &result, nullptr);
@@ -1132,6 +1311,10 @@ bool sceneCut(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceView *
     return classifyScene(net, s);
 }
 bool classifyScene(Network &net, const UINT *s) {
+    if (net.rife) {
+        net.mean = s[0] / 1000000.;
+        return s[0] > 280000;
+    }
     double mean = s[0] / (48. * 27 * 765), textured = std::max(1u, s[7]);
     double lost = s[8] / textured, astray = s[9] / textured;
     double moving = std::max({0.01, net.moving[0], net.moving[1], net.moving[2]});

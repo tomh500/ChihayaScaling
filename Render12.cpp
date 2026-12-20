@@ -763,13 +763,20 @@ void Render12::prepareModel(Network &net) {
             format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
         a.middle = a.texture(4, a.w, a.h, format);
-        a.generate = a.graphics("generate", format, true);
+        const char *entry = "generate";
+        if (net.rife) {
+            entry = "rifeGenerate";
+        }
+        a.generate = a.graphics(entry, format, true);
         // 调优重建计算图时沿用管线，第一次就准备好兼容卷积的两种线程分组。
         auto count = net.kernelCount;
-        if (c.autotune && !c.plusOptimizations) {
+        if (!net.rife && c.autotune && !c.plusOptimizations) {
             count = unitStrideKernel + 1;
         }
         for (size_t i = 0; i < count; ++i) {
+            if (net.rife && i < rifeInputKernel) {
+                continue;
+            }
             if (i == plusKernel && !c.plusOptimizations) {
                 continue;
             }
@@ -781,8 +788,12 @@ void Render12::prepareModel(Network &net) {
         }
         if (c.scene) {
             const char *steps[] = {"compare", "cells", "movement", "summarize"};
-            for (int i = 0; i < 4; ++i) {
-                a.detector[i] = a.compute(steps[i], IDR_SCENE);
+            if (net.rife) {
+                a.detector[0] = a.compute("rifeDiff");
+            } else {
+                for (int i = 0; i < 4; ++i) {
+                    a.detector[i] = a.compute(steps[i], IDR_SCENE);
+                }
             }
             a.stats = a.buffer(4 * (10 + 96 * 54 * 2 + 216), D3D12_HEAP_TYPE_DEFAULT, dest, true);
             a.readback = a.buffer(40, D3D12_HEAP_TYPE_READBACK, dest);
@@ -871,7 +882,7 @@ void Render12::prepareMode(const Config &cfg) {
         }
         a.alternate = a.graphics(cfg.scaleShader(), format);
     }
-    if (!cfg.fg || cfg.frayxel || cfg.fsrGenerate || cfg.renderer != "dx12") {
+    if (!cfg.fg || cfg.frayxel || cfg.fsrGenerate || isRife(cfg.model) || cfg.renderer != "dx12") {
         return;
     }
     int i = convolutionMode(cfg);
@@ -975,10 +986,16 @@ bool Render12::cut(Network &net, double budgetMs) {
     cmd->SetComputeRootDescriptorTable(3, a.srv(a.frame(a.current)));
     cmd->SetComputeRootDescriptorTable(8, a.view(27));
     constexpr UINT groups[][3] = {{6, 3, 1}, {12, 9, 1}, {12, 9, 2}, {4, 1, 1}};
-    for (int i = 0; i < 4; ++i) {
-        cmd->SetPipelineState(a.detector[i].get());
-        cmd->Dispatch(groups[i][0], groups[i][1], groups[i][2]);
-        a.barrier(a.stats);
+    if (net.rife) {
+        cmd->SetComputeRoot32BitConstants(0, 20, &net.render, 0);
+        cmd->SetPipelineState(a.detector[0].get());
+        cmd->Dispatch(1, 1, 1);
+    } else {
+        for (int i = 0; i < 4; ++i) {
+            cmd->SetPipelineState(a.detector[i].get());
+            cmd->Dispatch(groups[i][0], groups[i][1], groups[i][2]);
+            a.barrier(a.stats);
+        }
     }
     a.transition(a.stats, uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
     cmd->CopyBufferRegion(a.readback.get(), 0, a.stats.get(), 0, 40);

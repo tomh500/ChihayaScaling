@@ -1180,7 +1180,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     }
     Meter meter;
     Governor gov;
-    gov.lowRes = c.model == "fsfg-base";
+    gov.lowRes = isFsfg(c.model);
     PassThrough recovery;
     const bool staged = gov.lowRes && c.responsive && !c.pacer && !c.hdr && !c.cursorWarp;
     unsigned pairSamples = 0;
@@ -1232,6 +1232,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             model = "2";
         } else if (c.model == "fsfg-base") {
             model = "fsfg-r3";
+        } else if (c.model == "fsfg-lite" || isRife(c.model)) {
+            model = c.model.c_str();
         }
         LARGE_INTEGER driver{};
         adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
@@ -1450,7 +1452,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     };
     // R3 的紧凑图会改变通道数、权重和显存地址，单换卷积核不能恢复兼容图。
     // 使用当前调度过的 motion.internal，避免切换时意外恢复初始分辨率。
-    const bool rebuildR3 = c.fg && !c.frayxel && !c.fsrGenerate && c.model == "fsfg-base";
+    const bool rebuildR3 = c.fg && !c.frayxel && !c.fsrGenerate && isFsfg(c.model);
     std::unique_ptr<Network> pendingGraph;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
@@ -1555,7 +1557,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             prevDropped = skipped;
             late = false;
             gov = {};
-            gov.lowRes = c.model == "fsfg-base";
+            gov.lowRes = isFsfg(c.model);
             recovery = {};
             meter = {};
             count = 0;
@@ -2340,6 +2342,9 @@ int testModels() {
         models.emplace_back("fsfg-base", true);
         models.emplace_back("fsfg-base", false);
     }
+    if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-lite")) {
+        models.emplace_back("fsfg-lite", false);
+    }
     for (auto [name, plus] : models) {
         Config c(Json{{"model", name}, {"static_hud", true}, {"renderer", "dx11-enhanced"}});
         pattern(a, 88);
@@ -2350,7 +2355,7 @@ int testModels() {
         pure.renderer = "dx11";
         pure.plusOptimizations = plus;
         // 在同一 DX11 设备上验证 DX12 选中的 R3 兼容核，避免跨设备读回差异。
-        const bool exact = c.model == "fsfg-base" && !plus;
+        const bool exact = isFsfg(c.model) && !plus;
         wchar_t addOption[2]{};
         const bool add5 = c.model == "fsfg-base" &&
                           GetEnvironmentVariableW(L"CHIHAYA_R3_ADD5", addOption, 2) == 1 && addOption[0] == L'1';

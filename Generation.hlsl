@@ -29,6 +29,176 @@ cbuffer Step : register(b0) {
 cbuffer Time : register(b1) { float t, previousPair, linearPhase, padding; };
 #endif
 
+// Practical-RIFE 使用像素优先的四通道组。复用原来的结构化缓冲区，位转换保留半精度原码。
+#ifndef CHI_SPIRV
+float4 rifeHalf(uint2 v) {
+    return float4(f16tof32(v.x),f16tof32(v.x>>16),f16tof32(v.y),f16tof32(v.y>>16));
+}
+float4 rifeRead(int i) {
+    return rifeHalf(asuint(float2(mem[2*i],mem[2*i+1])));
+}
+void rifeWrite(int i,float4 v) {
+    uint4 bits=f32tof16(v);
+    mem[2*i]=asfloat(bits.x|(bits.y<<16));
+    mem[2*i+1]=asfloat(bits.z|(bits.w<<16));
+}
+float4 rifeSample(int base,float2 p,int groups,bool outputMap) {
+    p=clamp(p,0,int2(iw,ih)-1);
+    int2 q=int2(p);
+    float2 f=frac(p);
+    int a=base+(q.y*iw+q.x)*groups;
+    int dx=min(1,iw-1-q.x)*groups;
+    int dy=min(1,ih-1-q.y)*iw*groups;
+    float4 v[4];
+    [unroll] for (int k=0;k<4;k++) {
+        int i=a+(k&1)*dx+(k>>1)*dy;
+        if (outputMap) {
+            v[k]=rifeHalf(asuint(float2(maps[2*i],maps[2*i+1])));
+        } else {
+            v[k]=rifeRead(i);
+        }
+    }
+    return lerp(lerp(v[0],v[1],f.x),lerp(v[2],v[3],f.x),f.y);
+}
+[numthreads(8,8,1)]
+void rifeInput(uint3 id:SV_DispatchThreadID) {
+    if (any(id.xy>=uint2(width,height))) {
+        return;
+    }
+    int i=id.y*width+id.x;
+    float2 uv=(float2(id.xy)+.5)/float2(width,height);
+    rifeWrite(i,float4(first.SampleLevel(bilinear,uv,0).rgb,0));
+    rifeWrite(i+width*height,float4(second.SampleLevel(bilinear,uv,0).rgb,0));
+}
+[numthreads(8,8,1)]
+void rifeConv(uint3 id:SV_DispatchThreadID) {
+    if (any(id.xy>=uint2(width,height))) {
+        return;
+    }
+    int2 p=int2(id.xy);
+    int group=id.z, taps=9, side=3;
+    int2 origin=p*stride-1, parity=0;
+    if (stride<0) {
+        // 四倍上采样将末层反卷积的四个子像素直接散到最终位置。
+        int2 q=p;
+        if (stride==-4) {
+            group+=((p.y&1)*2+(p.x&1))*4;
+            q=p>>1;
+        }
+        parity=q&1;
+        origin=(q>>1)+parity-1;
+        taps=16;
+        side=2;
+    }
+    float4 result=weights[bias+group];
+    [loop] for (int y=0;y<side;y++) {
+        [loop] for (int x=0;x<side;x++) {
+            int2 q=origin+int2(x,y);
+            if (any(q<0) || any(q>=int2(iw,ih))) {
+                continue;
+            }
+            int tap=y*3+x;
+            if (stride<0) {
+                int2 k=3-parity-2*int2(x,y);
+                tap=k.y*4+k.x;
+            }
+            int src=input0+(q.y*iw+q.x)*channels;
+            int start=kernel+(group*taps+tap)*channels*2;
+            [loop] for (int c=0;c<channels;c++) {
+                float4 v=rifeRead(src+c);
+                uint4 u=asuint(weights[start+c*2]);
+                uint4 r=asuint(weights[start+c*2+1]);
+                result+=float4(dot(rifeHalf(u.xy),v),dot(rifeHalf(u.zw),v),
+                               dot(rifeHalf(r.xy),v),dot(rifeHalf(r.zw),v));
+            }
+        }
+    }
+    int i=(p.y*width+p.x)*count+id.z;
+    if (param) {
+        result+=rifeRead(input0+i);
+    }
+    if (stride>0) {
+        result=max(result,result*.2);
+    }
+    rifeWrite(dst+i,result);
+}
+[numthreads(8,8,1)]
+void rifePack(uint3 id:SV_DispatchThreadID) {
+    if (any(id.xy>=uint2(width,height))) {
+        return;
+    }
+    float2 p=(float2(id.xy)+.5)*float2(iw,ih)/float2(width,height)-.5;
+    int i=dst+(id.y*width+id.x)*channels, n=iw*ih;
+    float4 flow=0, m=0;
+    if (channels==7) {
+        flow=rifeSample(input0,p,1,false);
+        m=rifeSample(input1,p,3,false);
+        float4 v=rifeSample(input1+1,p,3,false);
+        float4 u=rifeSample(input1+2,p,3,false);
+        rifeWrite(i+4,float4(m.yzw,v.x));
+        rifeWrite(i+5,float4(v.yzw,u.x));
+        rifeWrite(i+6,flow/scale);
+    }
+    float4 a=rifeSample(0,p+flow.xy,1,false);
+    float4 b=rifeSample(n,p+flow.zw,1,false);
+    float4 fa=rifeSample(n*2,p+flow.xy,1,false);
+    float4 fb=rifeSample(n*3,p+flow.zw,1,false);
+    rifeWrite(i,float4(a.rgb,b.r));
+    rifeWrite(i+1,float4(b.gb,fa.xy));
+    rifeWrite(i+2,float4(fa.zw,fb.xy));
+    rifeWrite(i+3,float4(fb.zw,t,m.x));
+}
+[numthreads(8,8,1)]
+void rifeUnpack(uint3 id:SV_DispatchThreadID) {
+    if (any(id.xy>=uint2(width,height))) {
+        return;
+    }
+    float2 p=(float2(id.xy)+.5)*float2(iw,ih)/float2(width,height)-.5;
+    int i=id.y*width+id.x;
+    float4 flow=rifeSample(dst,p,4,false)*scale;
+    if (channels==7) {
+        flow+=rifeRead(input0+i);
+    }
+    rifeWrite(input0+i,flow);
+    rifeWrite(input1+i*3,rifeSample(dst+1,p,4,false));
+    rifeWrite(input1+i*3+1,rifeSample(dst+2,p,4,false));
+    rifeWrite(input1+i*3+2,float4(rifeSample(dst+3,p,4,false).x,0,0,0));
+}
+#ifndef OUTPUT_PIXEL
+groupshared float rifeErrors[256];
+[numthreads(16,16,1)]
+void rifeDiff(uint3 id:SV_DispatchThreadID,uint i:SV_GroupIndex) {
+    uint2 size=uint2(iw,ih);
+    uint2 p=(id.xy*size+size/2u)/16u;
+    float2 uv=(p+.5)/size;
+    float3 a=f16tof32(f32tof16(first.SampleLevel(bilinear,uv,0).rgb));
+    float3 b=f16tof32(f32tof16(second.SampleLevel(bilinear,uv,0).rgb));
+    float3 d=abs(a-b);
+    rifeErrors[i]=(d.x+d.y+d.z)/3;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll] for (uint stepSize=128;stepSize>0;stepSize>>=1) {
+        if (i<stepSize) {
+            rifeErrors[i]+=rifeErrors[i+stepSize];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (i==0) {
+        mem[0]=asfloat(uint(saturate(rifeErrors[0]/256)*1000000));
+    }
+}
+#endif
+float4 rifeGenerate(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_Target {
+    float2 size=float2(iw,ih);
+    float2 p=uv*size-.5;
+    float4 flow=rifeSample(input0,p,1,true);
+    float mask=rifeSample(input1,p,3,true).x;
+    float3 a=first.SampleLevel(bilinear,uv+flow.xy/size,0).rgb;
+    float3 b=second.SampleLevel(bilinear,uv+flow.zw/size,0).rgb;
+    float alpha=1/(1+exp(-clamp(mask,-20,20)));
+    return float4(saturate(a*alpha+b*(1-alpha)),1);
+}
+#endif
+
 int indexAt(int base,int2 p,int c) {
     p=clamp(p,0,int2(iw,ih)-1);
     return base+(c*ih+p.y)*iw+p.x;
@@ -64,7 +234,10 @@ float3 downsample(Texture2D<float4> frame,int2 p) {
             float weight=wy*(1-abs((dx-1.5)/4));
             float2 uv=min(float2(x,y)+0.5,float2(sx,sy)-0.5)/float2(sx,sy);
             float3 color=frame.SampleLevel(bilinear,uv,0).bgr;
-            sum+=weight*(bias!=0?analysisView(color):color);
+            if (bias!=0) {
+                color=analysisView(color);
+            }
+            sum+=weight*color;
             total+=weight;
         }
     }
@@ -88,7 +261,7 @@ void correctMotion(int2 p) {
             int2 q=clamp(p+int2(j%3,j/3)-1,0,int2(width,height)-1);
             int k=input0+q.y*width+q.x;
             float2 d=float2(mem[k+2*n]-mem[k],mem[k+3*n]-mem[k+n]);
-            votes+=all(abs(d-candidate)<.75)?1:0;
+            votes+=int(all(abs(d-candidate)<.75));
         }
         if (votes>=6) {
             float original=0, corrected=0;
@@ -149,7 +322,10 @@ void inputPlanes(uint3 id : SV_DispatchThreadID) {
 
 // 四个相邻像素共享权重，四个输出通道共用每一行输入。
 float pixelAt(int row, int x) {
-    return x>=0 && x<iw ? mem[row+x] : 0;
+    if (x>=0 && x<iw) {
+        return mem[row+x];
+    }
+    return 0;
 }
 void convolveRow(uint3 id, int stepSize) {
     int x=id.x*4,y=id.y,c=id.z*4;
@@ -160,7 +336,10 @@ void convolveRow(uint3 id, int stepSize) {
     int start=kernel+id.z*channels*9;
     // 拼接输入可能包含全零的初始隐藏状态。跳过这些通道，仍按原来的跨度访问权重和输入。
     [loop] for (int ci=0;ci<channels-param;++ci) {
-        int i=ci<offset ? ci : ci+param;
+        int i=ci;
+        if (ci>=offset) {
+            i+=param;
+        }
         [unroll] for (int j=0;j<3;++j) {
             int sy0=p.y+j;
             if (sy0<0 || sy0>=ih) continue;
@@ -187,7 +366,14 @@ void convolveRow(uint3 id, int stepSize) {
     [unroll] for (int plane=0;plane<4;++plane) {
         if (c+plane>=count) break;
         float4 v=sum[plane];
-        if (slope>=0) v=v<0 ? v*scalarWeight(slope+c+plane) : v;
+        if (slope>=0) {
+            float gain=scalarWeight(slope+c+plane);
+            [unroll] for (int lane=0;lane<4;lane++) {
+                if (v[lane]<0) {
+                    v[lane]*=gain;
+                }
+            }
+        }
         int base=dst+((c+plane)*height+y)*width+x;
         [unroll] for (int l=0;l<4;++l) if (x+l<width) mem[base+l]=v[l];
     }
@@ -218,7 +404,11 @@ float4 feature4(uint start,uint n,uint cell,uint block) {
 [numthreads(256,1,1)]
 void matchCells(uint3 group : SV_GroupID,uint tid : SV_GroupIndex) {
     uint n=width*height, dir=group.y, row=tid/16, lane=tid%16;
-    uint pos=group.x*16+row, a=dir==0?input0:input1, b=dir==0?input1:input0;
+    uint pos=group.x*16+row, a=input0, b=input1;
+    if (dir!=0) {
+        a=input1;
+        b=input0;
+    }
     float4 q=0;
     if (pos<n) q=feature4(a,n,pos,lane);
     queries[row*17+lane]=q;
@@ -323,8 +513,21 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
         break;
     }
     case 8: v=readAt(input0,p+float2(mem[input1+i],mem[input1+n+i]),c); break;
-    case 9: v=mem[input0+j]*2*(param==0?t:1-t); break;
-    case 10: v=param==0?value:t; break;
+    case 9: {
+        float phase=t;
+        if (param!=0) {
+            phase=1-t;
+        }
+        v=mem[input0+j]*2*phase;
+        break;
+    }
+    case 10: {
+        v=value;
+        if (param!=0) {
+            v=t;
+        }
+        break;
+    }
     case 11: {
         float scores[9], top=-1e30, denom=0;
         int2 q=p/2;
@@ -370,20 +573,40 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
         }
         float2 acc=d-prior;
         float den=dot(d,d);
-        float bend=den>value ? dot(acc,d)/max(den,0.001) : 0;
-        if (!param) v=clamp(bend,-1000,1000);
-        else if (c<8) {
-            float2 motion=c<2 ? fa : c<4 ? fb : c<6 ? prior : acc;
+        float bend=0;
+        if (den>value) {
+            bend=dot(acc,d)/max(den,0.001);
+        }
+        if (!param) {
+            v=clamp(bend,-1000,1000);
+        } else if (c<8) {
+            float2 motion=acc;
+            if (c<2) {
+                motion=fa;
+            } else if (c<4) {
+                motion=fb;
+            } else if (c<6) {
+                motion=prior;
+            }
             v=clamp(motion[c%2]*scale/16,-4,4);
-        } else if (c==8) v=clamp(bend,-20,20)/4;
-        else if (c==9) v=den>value ? 1 : 0;
-        else v=log(1+length(c==10?d:prior)*scale);
+        } else if (c==8) {
+            v=clamp(bend,-20,20)/4;
+        } else if (c==9) {
+            v=float(den>value);
+        } else if (c==10) {
+            v=log(1+length(d)*scale);
+        } else {
+            v=log(1+length(prior)*scale);
+        }
         break;
     }
     case 19: {
         float sum=0;
         [unroll] for(int k=0;k<9;k++) sum+=mem[indexAt(input0,p+int2(k%3,k/3)-1,0)];
-        float phase=param==1?0.5:t;
+        float phase=t;
+        if (param==1) {
+            phase=0.5;
+        }
         v=clamp(phase+clamp((phase*phase-phase)*sum/18,-0.3,0.3),0.02,0.98);
         break;
     }
@@ -442,9 +665,12 @@ bool movingAround(int2 p) {
     [loop] for(uint k=0;k<40 && moved==0;++k) {
         uint i=k%8;
         if(i>=4)++i;
-        int radius=k<8?1:(2<<(k/8));
+        int radius=1;
+        if (k>=8) {
+            radius=2<<(k/8);
+        }
         int2 delta=int2(i%3,i/3)-1;
-        moved=changed(pixel(p+delta*radius))?1u:0u;
+        moved=uint(changed(pixel(p+delta*radius)));
     }
     return moved!=0;
 }
@@ -458,7 +684,7 @@ void detectHud(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint li:SV_G
         if(!changed(p) && hasDetail(p)) {
             uint last=hudState[i];
             uint age=min(255u,(last&255u)+1u);
-            uint seen=min(2u,((last>>8)&3u)+(movingAround(p)?1u:0u));
+            uint seen=min(2u,((last>>8)&3u)+uint(movingAround(p)));
             value=age|(seen<<8);
             if(seen==2)InterlockedAdd(strong,1);
         }
@@ -468,7 +694,11 @@ void detectHud(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint li:SV_G
     if(li==0){
         uint j=width*height+group.y*((width+7)/8)+group.x;
         int old=hudState[j];
-        hudState[j]=clamp(old+(strong>=12?1:-2),0,7);
+        int change=-2;
+        if (strong>=12) {
+            change=1;
+        }
+        hudState[j]=clamp(old+change,0,7);
     }
 }
 groupshared uint nearLock;
@@ -616,12 +846,18 @@ float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
         bool sa=touchesHud(a);
         bool sb=touchesHud(b);
         if(sa && sb)return float4(raw,1);
-        if(sa || sb){residual=0;wa=sa?0:1;}
+        if (sa || sb) {
+            residual=0;
+            wa=float(!sa);
+        }
     }
     float3 rgb=lerp(lerp(cb,ca,wa)+residual,raw,w.w);
     if(op&2)rgb=lerp(rgb,0.5*(first[here].rgb+second[here].rgb),pinWeight(here,error));
     rgb=lerp(rgb,raw,held);
-    return float4((op&32)?rgb:saturate(rgb),1);
+    if (!(op&32)) {
+        rgb=saturate(rgb);
+    }
+    return float4(rgb,1);
 }
 #ifdef CHI_SPIRV
 [[vk::binding(9)]] RWStructuredBuffer<uint> composed;

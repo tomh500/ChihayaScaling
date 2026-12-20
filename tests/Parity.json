@@ -1,13 +1,14 @@
 {
-  "upstream": "17913158a52ce4c2940904a4c5d95024b4b42e6f",
-  "referenceBuild": "17913158a52ce4c2940904a4c5d95024b4b42e6f",
-  "referenceVersion": "0.2.7",
+  "upstream": "441e82aa85c65339fc4629eec725959f14b5c112",
+  "referenceBuild": "441e82aa85c65339fc4629eec725959f14b5c112",
+  "referenceVersion": "0.2.8",
   "source": "f1c4db41bcc291429d3142b73ff17f2dc55eb02a",
   "sourceModelsTree": "3e7000926a2985171606ed068ca0e06aa64102a1",
   "sourceShadersTree": "4dce42e63f9d389569a6706af551a7aaa726a539",
   "sourceEngineTree": "0a37bc2302c6300243fa9b92689907ce88ae280e",
   "fluxScaleVendorTree": "d3b59e571af8c1ce5d73a87ec23e11201411e02b",
-  "referenceSha256": "2BC531810960E3F71A7054DB24D154310EDF8881087476BCDD65A81597B7FA51",
+  "fluxScaleModelsTree": "083185e92cd1624d200c28ce30e4018c16df0277",
+  "referenceSha256": "5981FE3A562CA3A06C783E3639C7783ADC4DA30E7A4C6B3C4BBB19C4CCACC638",
   "protocol": [
     {"id":"ready","line":null},
     {"id":"hello","line":"{\"command\":\"hello\",\"id\":1}"},

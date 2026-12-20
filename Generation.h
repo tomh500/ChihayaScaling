@@ -22,15 +22,17 @@ struct GraphKernel {
     int resource = IDR_GENERATION;
 };
 inline constexpr int convolutionKernel = 1, plusKernel = 4, unitStrideKernel = 5;
+inline constexpr int rifeInputKernel = 6, rifeConvKernel = 7, rifePackKernel = 8, rifeUnpackKernel = 9;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
-    {"convolutionUnit"}};
+    {"convolutionUnit"}, {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
     Args constants;
 };
 struct Network {
+    bool rife = false;
     Args render;
     std::vector<float> rawWeights;
     UINT arenaBytes = 0;

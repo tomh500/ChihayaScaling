@@ -680,6 +680,8 @@ Config::Config(const Json &j) {
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
     if (fg && isRife(model)) {
+        // Vulkan 图目前只注册了 FlyHigh 和 FSFG 的内核。
+        require(renderer != "vulkan");
         // 协议调用也遵守 RIFE 的限制，保留自适应模式和显式分辨率。
         hdr = cursorWarp = autotune = smart = pacer = warmup = contrail = pin = false;
         slicePair = evenSource = halfFast = autoSpread = arrival = false;

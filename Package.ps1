@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
     }
 } else {
     # FSFG is supplied locally under CC BY-NC 4.0 and excluded from the archive.
-    if (Get-ChildItem -LiteralPath $models -ErrorAction SilentlyContinue | Where-Object Name -notin 'frayxel','fsfg-base') {
+    if (Get-ChildItem -LiteralPath $models -ErrorAction SilentlyContinue | Where-Object Name -notin 'frayxel','fsfg-base','fsfg-lite','rife-v4.22-lite','rife-v4.26') {
         throw 'Incomplete FlyHigh model files'
     }
     Write-Warning 'FlyHigh unavailable. Supply matching models in build/flyhigh/models.'
