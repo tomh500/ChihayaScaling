@@ -2063,6 +2063,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             }
             if (c.frayxel) {
                 report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes());
+                report["generation"]["input_path"] = output12->frayxelInput();
             } else if (c.fsrGenerate) {
                 report["generation"] = {{"model", "fsr3"}, {"width", a.w}, {"height", a.h}, {"factor", 2}};
             } else if (c.fg) {

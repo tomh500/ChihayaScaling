@@ -72,6 +72,57 @@ struct FrayxelDx : Frayxel {
     com_ptr<ID3D11UnorderedAccessView> views[3];
     Texture images[4];
     Pipeline convert;
+    bool fullCopy{}, directInput{};
+    com_ptr<ID3D11Resource> capture[2];
+    com_ptr<ID3D11ShaderResourceView> captureView[2];
+    // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
+    void selectInput(const Config &c, const Texture (&frames)[2]) {
+        const wchar_t *key = L"CHIHAYA_FRAY_STANDARD";
+        if (c.fxAi) {
+            key = L"CHIHAYA_FRAY_AI";
+        } else if (c.fxPerformance) {
+            key = L"CHIHAYA_FRAY_PERFORMANCE";
+        }
+        wchar_t value[2]{};
+        if (GetEnvironmentVariableW(key, value, 2) != 1 || value[0] != L'1' ||
+            c.hdr || c.fxWide || c.fxPixel || factor != 2) {
+            return;
+        }
+        fullCopy = true;
+        if (!c.plusOptimizations) {
+            return;
+        }
+        // SDK dev13 的 BGRA8 和 RGBA8 输入都配 RGBA8 输出，其他格式保留转换。
+        auto format = frames[0].res->GetDesc().Format;
+        if (format != bgra && format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            return;
+        }
+        uint32_t flags{};
+        if (s12) {
+            directInput = api12.queryFormat(s12, format, &flags) == FXRT_OK && (flags & 1);
+            return;
+        }
+        if (api11.queryFormat(s11, format, &flags) != FXRT_OK || !(flags & 1)) {
+            return;
+        }
+        // On12 在建流时包装两张轮换纹理。部分失败时仍有原来的转换纹理可用。
+        com_ptr<ID3D11Device> dev;
+        ctx->GetDevice(dev.put());
+        D3D11_RESOURCE_FLAGS bind{};
+        bind.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        for (int i = 0; i < 2; ++i) {
+            if (FAILED(bridge->CreateWrappedResource(frames[i].res.get(), &bind, common, common,
+                                                     IID_PPV_ARGS(capture[i].put()))) ||
+                FAILED(dev->CreateShaderResourceView(capture[i].get(), nullptr, captureView[i].put()))) {
+                for (int j = 0; j <= i; ++j) {
+                    captureView[j] = nullptr;
+                    capture[j] = nullptr;
+                }
+                return;
+            }
+        }
+        directInput = true;
+    }
     int phase{};
     ~FrayxelDx() {
         if (s11) {
@@ -154,10 +205,14 @@ struct FrayxelDx : Frayxel {
             throw std::runtime_error("engine.frayxelMode");
         }
     }
-    int submit11(double pts, bool reset, unsigned &mask) {
+    int submit11(double pts, bool reset, unsigned &mask, int index) {
         FxRtInput11 in{};
         input(in, pts, reset);
         in.current = srv.get();
+        if (directInput) {
+            resources[0] = capture[index].get();
+            in.current = captureView[index].get();
+        }
         for (unsigned i = 1; i < factor; ++i) {
             in.outputs[i - 1] = views[i - 1].get();
         }
@@ -498,13 +553,19 @@ struct Render12::Data {
         auto view = rtv(dst);
         cmd->OMSetRenderTargets(1, &view, FALSE, nullptr);
     }
-    void draw(const Pipeline &pipeline, const Texture &src, const Texture &dst, float ratio = 0) {
+    void draw(const Pipeline &pipeline, const Texture &src, const Texture &dst, float ratio = 0,
+              bool fullCopy = false) {
         transition(dst.res, common, target);
-        const float black[] = {0, 0, 0, 1};
-        cmd->ClearRenderTargetView(rtv(dst), black, 0, nullptr);
-        float k = fitScale(float(dst.w), float(dst.h), float(src.w), float(src.h), ratio);
-        float rw = std::min(float(dst.w), src.w * k), rh = std::min(float(dst.h), src.h * k);
-        viewport(dst, (dst.w - rw) / 2, (dst.h - rh) / 2, rw, rh);
+        if (fullCopy && src.w == dst.w && src.h == dst.h) {
+            // copyFrame 逐像素写满颜色与 alpha，无需先清屏或计算黑边。
+            viewport(dst, 0, 0, float(dst.w), float(dst.h));
+        } else {
+            const float black[] = {0, 0, 0, 1};
+            cmd->ClearRenderTargetView(rtv(dst), black, 0, nullptr);
+            float k = fitScale(float(dst.w), float(dst.h), float(src.w), float(src.h), ratio);
+            float rw = std::min(float(dst.w), src.w * k), rh = std::min(float(dst.h), src.h * k);
+            viewport(dst, (dst.w - rw) / 2, (dst.h - rh) / 2, rw, rh);
+        }
         cmd->SetGraphicsRootSignature(blit.get());
         cmd->SetPipelineState(pipeline.get());
         float options[] = {float(src.w), float(src.h), c.strength, float(c.nativeHdr)};
@@ -597,6 +658,7 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
             fx.images[i] = a.texture(ids[i], w, h, rgba, false, nullptr, i != 0);
         }
         fx.open(d, a.queue.get(), cfg, w, h);
+        fx.selectInput(cfg, a.input);
     }
     if (cfg.fsr3()) {
         // 桌面预览可能比源窗口小。此时运行原生尺寸的时域重建，再由呈现阶段缩小。
@@ -1037,12 +1099,22 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
 unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
     auto &a = *data;
     auto &fx = *a.fx;
-    a.begin();
-    a.draw(fx.convert, a.frame(a.current), fx.images[0], 1);
+    auto *source = &fx.images[0];
+    if (fx.directInput) {
+        source = &a.input[a.current];
+        if (fx.s12) {
+            a.begin();
+        }
+    } else {
+        a.begin();
+        a.draw(fx.convert, a.frame(a.current), fx.images[0], 1, fx.fullCopy);
+    }
     unsigned mask = 0;
     if (fx.s11) {
-        a.submit();
-        int rc = fx.submit11(pts, reset, mask);
+        if (!fx.directInput) {
+            a.submit();
+        }
+        int rc = fx.submit11(pts, reset, mask, a.current);
         // On12 也提交到 a.queue。额外信号覆盖最后一次 Flush，异常退出前同样等待它。
         a.signal();
         if (rc < 0) {
@@ -1053,9 +1125,9 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         FxRtInput12 in{};
         fx.input(in, pts, reset);
         in.commands = a.cmd.get();
-        in.current = fx.images[0].res.get();
+        in.current = source->res.get();
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        a.transition(fx.images[0].res, common, read);
+        a.transition(source->res, common, read);
         for (unsigned i = 1; i < fx.factor; ++i) {
             in.outputs[i - 1] = fx.images[i].res.get();
             a.transition(fx.images[i].res, common, uav);
@@ -1065,7 +1137,7 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         if (rc < 0) {
             Frayxel::check(rc);
         }
-        a.transition(fx.images[0].res, read, common);
+        a.transition(source->res, read, common);
         for (unsigned i = 1; i < fx.factor; ++i) {
             a.transition(fx.images[i].res, uav, common);
         }
@@ -1093,6 +1165,16 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
 }
 void Render12::selectPhase(int phase) {
     data->fx->phase = phase;
+}
+const char *Render12::frayxelInput() const {
+    auto &fx = *data->fx;
+    if (fx.directInput) {
+        return "direct";
+    }
+    if (fx.fullCopy) {
+        return "full-copy";
+    }
+    return "legacy";
 }
 uint64_t Render12::frayxelBytes() const {
     auto &fx = *data->fx;
