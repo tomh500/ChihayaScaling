@@ -296,6 +296,17 @@ void evaluate(uint3 id : SV_DispatchThreadID) {
     float v=0;
     switch(op) {
     case 2: v=readAt(input0,(p+0.5)*0.5-0.5,c); break;
+    // R3 Plus 的光流换算放在插值或残差相加之后，直接写入下一层需要的像素单位。
+    case 24: {
+        precise float flow = readAt(input0, (p + 0.5) * 0.5 - 0.5, c);
+        v = flow * 2.0;
+        break;
+    }
+    case 25: {
+        precise float flow = mem[input0 + j] + mem[input1 + j];
+        v = flow * 2.0;
+        break;
+    }
     case 3: v=readAt(input0,p*2+0.5,c); break;
     case 4: v=mem[input0+j]+mem[input1+j]; break;
     case 5: v=mem[input0+j]*scale; break;

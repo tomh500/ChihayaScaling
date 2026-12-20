@@ -30,6 +30,67 @@ bool experiment(const wchar_t *name) {
     return GetEnvironmentVariableW(name, option, 2) == 1 && option[0] == L'1';
 }
 
+// R3 的光流以当前层的像素为单位。升一级后位移乘二，保持先插值再换算的顺序。
+// 只合并有唯一生产者和唯一消费者的临时平面，保留图中其他切片的原始单位。
+std::set<std::string> r3ScaledFlows(const std::vector<Json> &ops, int h, const Config &cfg, bool linear, bool add5) {
+    std::set<std::string> fused;
+    if (cfg.renderer != "dx11" && cfg.renderer != "dx11-enhanced" && cfg.renderer != "dx12") {
+        return fused;
+    }
+    if (h < 128 || h > 800 || cfg.factor < 2 || cfg.factor > 4 || !experiment(L"CHIHAYA_R3_PYRAMID")) {
+        return fused;
+    }
+    // 小图的单次解码先只合并三级上采样。大图或多次解码额外省去末级的四通道中间图。
+    // ADD5 需要末级原始加法与可见度成对出现，显式选择它时保留该对。
+    bool scaleHead = false;
+    if (h > 192 || (!linear && cfg.factor >= 3)) {
+        scaleHead = !add5;
+    }
+    auto match = [&](const char *key, const Json &source, const char *result, bool head) {
+        const Json *producer = nullptr;
+        const Json *consumer = nullptr;
+        for (const auto &op : ops) {
+            for (const auto &out : op.at("out")) {
+                if (out == key) {
+                    if (producer || consumer) {
+                        return;
+                    }
+                    producer = &op;
+                }
+            }
+            for (const auto &in : op.at("in")) {
+                if (in == key) {
+                    if (!producer || consumer) {
+                        return;
+                    }
+                    consumer = &op;
+                }
+            }
+        }
+        if (!producer || !consumer || producer->at("in") != source || producer->at("out") != Json{key} ||
+            consumer->at("op") != "scale" || consumer->at("in") != Json{key} || consumer->at("out") != Json{result} ||
+            consumer->value("factor", 0.f) != 2.f) {
+            return;
+        }
+        if (head) {
+            if (producer->at("op") != "add") {
+                return;
+            }
+        } else if (producer->at("op") != "interpolate" || producer->value("scale", 0.f) != 2.f ||
+                   producer->value("antialias", true)) {
+            return;
+        }
+        fused.emplace(key);
+    };
+    match("x28", Json{"x24"}, "x29", false);
+    match("x49", Json{"x45"}, "x50", false);
+    match("x69", Json{"x65"}, "x70", false);
+    if (scaleHead) {
+        match("x85", Json{"x70", "x83"}, "flow_tq", true);
+    }
+    return fused;
+}
+
 com_ptr<ID3D11Buffer> buffer(ID3D11Device *d, UINT bytes, UINT flags, const void *init = nullptr, UINT stride = 4) {
     D3D11_BUFFER_DESC desc{bytes, D3D11_USAGE_DEFAULT, flags};
     if (flags != D3D11_BIND_CONSTANT_BUFFER) {
@@ -291,6 +352,11 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             ops.erase(head + 5);
         }
     }
+    const bool add5 = flux && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ADD5");
+    std::set<std::string> scaledFlows;
+    if (compact) {
+        scaledFlows = r3ScaledFlows(ops, h, cfg, net.linear, add5);
+    }
     std::map<std::string, Tensor> env;
     struct Block {
         int size, alias = -1, physical = 0;
@@ -458,6 +524,9 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             c = arg(1).c;
         } else if (name == "interpolate") {
             p.op = 2;
+            if (scaledFlows.contains(key)) {
+                p.op = 24;
+            }
             x *= 2;
             y *= 2;
         } else if (name == "avgpool") {
@@ -466,7 +535,14 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             y /= 2;
         } else if (name == "add") {
             p.op = 4;
+            if (scaledFlows.contains(key)) {
+                p.op = 25;
+            }
         } else if (name == "neg" || name == "scale") {
+            if (!scaledFlows.empty() && scaledFlows.contains(op.at("in").at(0).get<std::string>())) {
+                env[key] = a;
+                continue;
+            }
             p.op = 5;
             p.scale = op.value("factor", -1.f);
         } else if (name == "luma") {
@@ -678,7 +754,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     // R3 解码器先加四通道光流，再加一通道可见度。前者已在 concat 中紧邻后者，
     // 另一侧也是同一卷积的连续切片。把逆序分配的两个独占输出改成正序，
     // 让原加法核直接覆盖五个通道。后续读者仍用各自逻辑地址，无需复制。
-    if (flux && cfg.renderer == "dx12" && net.phaseStart > 0 && experiment(L"CHIHAYA_R3_ADD5")) {
+    if (add5 && net.phaseStart > 0) {
         for (size_t i = net.phaseStart; i + 1 < net.plan.size(); ++i) {
             auto &first = net.plan[i];
             const auto &second = net.plan[i + 1];
