@@ -276,7 +276,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     }
     // R3 最后一层的 x82[5:13] 只生成未使用的 x87。严格匹配剩余消费者，
     // 在配对性能验证完成之前，仅允许显式选择这个候选。
-    if (compact && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
+    if (compact && cfg.renderer != "vulkan" && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
         auto head = ops.end() - 8;
         net.r3Head5 = head[0].at("op") == "conv2d" && head[0].at("out") == Json{"x82"} &&
                 head[0].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&

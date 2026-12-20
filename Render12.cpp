@@ -199,6 +199,7 @@ struct Render12::Data {
         hud[2];
     Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
     Resource weights, arena, history, stats, zeros, readback, coefficients;
+    Resource nextWeights, nextArena;
     com_ptr<ID3D12QueryHeap> timestamps;
     UINT64 frequency = 0;
     bool clear = true;
@@ -665,6 +666,11 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
 }
 
 void Render12::model(Network &net) {
+    prepareModel(net);
+    commitModel();
+}
+
+void Render12::prepareModel(Network &net) {
     auto &a = *data;
     auto &c = a.c;
     if (!a.generate) {
@@ -735,8 +741,23 @@ void Render12::model(Network &net) {
     a.slots[a.index].uploads.push_back(weights);
     a.submit();
     a.wait(a.serial);
-    a.weights = std::move(weights);
-    a.arena = std::move(arena);
+    // 此槽的上传已经完成。即使暂停中撤销切换，也不必等下一次复用槽位。
+    a.slots[a.index].uploads.clear();
+    // 上传完成后保留旧描述符，帧边界确认最新请求时才一起替换。
+    a.nextWeights = std::move(weights);
+    a.nextArena = std::move(arena);
+    net.rawWeights = {};
+}
+
+void Render12::discardModel() {
+    data->nextWeights = nullptr;
+    data->nextArena = nullptr;
+}
+
+void Render12::commitModel() {
+    auto &a = *data;
+    a.weights = std::move(a.nextWeights);
+    a.arena = std::move(a.nextArena);
     a.structured(22, a.weights, false, 16);
     a.structured(23, a.arena, false);
     a.structured(24, a.history, false);
@@ -745,7 +766,6 @@ void Render12::model(Network &net) {
     if (a.stats) {
         a.structured(27, a.stats, true);
     }
-    net.rawWeights = {};
     for (auto &slot : a.slots) {
         slot.pending = false;
     }

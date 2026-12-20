@@ -1448,7 +1448,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     auto inactive = [&] {
         return host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
     };
-    // 先准备缺少的管线。任何一步失败都继续使用原来的着色器和计算图。
+    // R3 的紧凑图会改变通道数、权重和显存地址，单换卷积核不能恢复兼容图。
+    // 使用当前调度过的 motion.internal，避免切换时意外恢复初始分辨率。
+    const bool rebuildR3 = c.fg && !c.frayxel && !c.fsrGenerate && c.model == "fsfg-base";
+    std::unique_ptr<Network> pendingGraph;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
     auto prepare = [&](const Config &next) {
@@ -1457,11 +1460,33 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         } else if ((c.filter == 3 || c.filter == 4) && !alternate.ps) {
             alternate = makePass(d.get(), next.scaleShader(), a.w, a.h, next.strength, next.nativeHdr);
         }
-        if (!native && c.fg) {
+        if (rebuildR3) {
+            auto options = motion;
+            options.plusOptimizations = next.plusOptimizations;
+            auto *device = d.get();
+            if (native) {
+                device = nullptr;
+            }
+            pendingGraph = std::make_unique<Network>(loadNetwork(device, a.w, a.h, options));
+            if (native) {
+                output12->prepareModel(*pendingGraph);
+            }
+        } else if (!native && c.fg) {
             prepareKernel(d.get(), net, convolutionMode(next));
         }
     };
     auto commit = [&](const Config &next) {
+        if (pendingGraph) {
+            if (native) {
+                output12->commitModel();
+            }
+            net = std::move(*pendingGraph);
+            pendingGraph.reset();
+            havePair = false;
+            meter = {};
+            guard = {};
+            budget = {};
+        }
         if (output12) {
             output12->switchMode();
         } else if (c.filter == 3 || c.filter == 4) {
@@ -1471,6 +1496,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     };
     while (!stop.stop_requested() && alive(hwnd, pid) && !surfaceRequest->closed) {
         bool switched = updateMode(host, stop, c, net, prepare, commit);
+        if (pendingGraph) {
+            // 用户再次点击、发出停止或者准备失败，当前会话仍持有完整的旧图。
+            if (native) {
+                output12->discardModel();
+            }
+            pendingGraph.reset();
+        }
         if (inactive()) {
             focus = Clock::now();
             if (!paused || switched || manual != host.pause.load()) {

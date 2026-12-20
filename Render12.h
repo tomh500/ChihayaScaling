@@ -13,6 +13,9 @@ struct Render12 {
     ~Render12();
     winrt::com_ptr<IDXGISwapChain1> chain;
     void model(Network&);
+    void prepareModel(Network&);
+    void commitModel();
+    void discardModel();
     void prepareMode(const Config&);
     void switchMode();
     void input(ID3D11Texture2D*);
