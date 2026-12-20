@@ -15,7 +15,7 @@ int settingsProbe() {
                 profile = preset(std::move(profile), test.at("preset"));
             }
             std::cout << request(profile).dump() << '\n';
-        } catch (const std::runtime_error& e) {
+        } catch (const std::runtime_error &e) {
             if (std::string_view(e.what()) != "badProfile") {
                 throw;
             }
@@ -29,8 +29,8 @@ int testCore() {
     if (!testSwitch()) {
         return 106;
     }
-    Json fx={{"FrameEngine",2},{"FxMode",2},{"FxBackend",0},{"Mode",4},{"Hdr",true},{"Warp",true},
-             {"Autotune",true},{"FxPixel",true},{"FxWide",true},{"FrameModel",2}};
+    Json fx = {{"FrameEngine", 2}, {"FxMode", 2},      {"FxBackend", 0},  {"Mode", 4},      {"Hdr", true},
+               {"Warp", true},     {"Autotune", true}, {"FxPixel", true}, {"FxWide", true}, {"FrameModel", 2}};
     Config flow(request(fx));
     if (!flow.frayxel || !flow.fxPerformance || flow.renderer != "dx12" || flow.factor != 4 || flow.hdr ||
         flow.cursorWarp || flow.pacer || flow.autotune || flow.fxPixel || flow.fxWide) {
@@ -41,33 +41,40 @@ int testCore() {
     auto vkRequest = request(fx);
 #ifdef CHI_VULKAN
     Config vk(vkRequest);
-    if (!vk.frayxel || !vk.fxPerformance || vk.renderer != "vulkan" || vk.factor != 4 || vk.hdr ||
-        vk.cursorWarp || vk.pacer || vk.autotune || vk.fxPixel || vk.fxWide) {
+    if (!vk.frayxel || !vk.fxPerformance || vk.renderer != "vulkan" || vk.factor != 4 || vk.hdr || vk.cursorWarp ||
+        vk.pacer || vk.autotune || vk.fxPixel || vk.fxWide) {
         return 113;
     }
 #else
     try {
         Config unsupported(vkRequest);
         return 114;
-    } catch (const std::runtime_error& e) {
+    } catch (const std::runtime_error &e) {
         if (std::string_view(e.what()) != "badProfile") {
             return 115;
         }
     }
 #endif
-    fx.update({{"FrameEngine",1},{"FxVersion",2}});
+    fx.update({{"FrameEngine", 1}, {"FxVersion", 2}});
     Config ai(request(fx));
     if (!ai.fx11 || !ai.fxAi || ai.fxPerformance || ai.factor != 2 || ai.fxPixel || ai.fxWide ||
-        ai.renderer != "dx12" || request(preset(fx, 0))["fg_engine"] != "flyhigh") {
+        ai.renderer != "dx12" || request(preset(fx, 0))["fg_engine"] != "frayxel") {
         return 110;
     }
+    for (int i = 7; i <= 9; ++i) {
+        Config r3(request(settings({{"Generate", true}, {"FrameEngine", 3}, {"MotionSize", i}})));
+        if (r3.model != "fsfg-base" || r3.internal != 288 - (i - 7) * 48 || r3.passes != 1 || r3.crosswind ||
+            r3.vernier || r3.contrail) {
+            return 121;
+        }
+    }
     for (auto key : {"hdr", "adaptive", "pacer", "fx_pixel", "fx_wide", "fx_performance"}) {
-        auto r=request(fx);
-        r[key]=true;
+        auto r = request(fx);
+        r[key] = true;
         try {
             Config invalid(r);
             return 111;
-        } catch (const std::runtime_error& e) {
+        } catch (const std::runtime_error &e) {
             if (std::string_view(e.what()) != "engine.frayxelMode") {
                 return 112;
             }
@@ -122,8 +129,8 @@ int testCore() {
         if ((std::string_view(normal.scaleShader()) != plus.scaleShader()) != (filter == 3 || filter == 4)) {
             return 98;
         }
-        if (filter == 4 && (std::string_view(normal.scaleShader()) != "easu" ||
-                            std::string_view(plus.scaleShader()) != "easuPlus")) {
+        if (filter == 4 &&
+            (std::string_view(normal.scaleShader()) != "easu" || std::string_view(plus.scaleShader()) != "easuPlus")) {
             return 98;
         }
     }
@@ -209,33 +216,38 @@ int testCore() {
         request({{"Backend", 1}, {"Hdr", true}})["hdr"] != false) {
         return 101;
     }
-    for (const auto& [name, limit] : {std::pair{"flyhighfg", 3}, {"flyhighfg2", 2}, {"flyhighfg2s", 1}}) {
+    for (const auto &[name, limit] : {std::pair{"flyhighfg", 3}, {"flyhighfg2", 2}, {"flyhighfg2s", 1}}) {
         for (int k = 0; k <= 3; ++k) {
             if (Config(Json{{"model", name}, {"passes", k}}).passes != std::min(k, limit)) {
                 return 102;
             }
         }
     }
-    Json features = {{"Fast",true},{"Crosswind",true},{"Vernier",true},{"AnchorMode",1},
-                     {"StaticHud",true},{"Ladder",true},{"Hdr",true},{"NativeHdr",true}};
-    auto fsrProfile = settings({{"Fsr3Generate",true},{"Fsr3Upscale",true},{"Mode",3},{"Filter",4},{"FrameModel",2}});
+    Json features = {{"Fast", true},      {"Crosswind", true}, {"Vernier", true}, {"AnchorMode", 1},
+                     {"StaticHud", true}, {"Ladder", true},    {"Hdr", true},     {"NativeHdr", true}};
+    auto fsrProfile =
+        settings({{"Fsr3Generate", true}, {"Fsr3Upscale", true}, {"Mode", 3}, {"Filter", 4}, {"FrameModel", 2}});
     Config amd(request(fsrProfile));
-    if (!amd.fsrGenerate || !amd.fsrUpscale || amd.renderer!="dx12" || amd.factor!=2 || amd.filter!=1 ||
-        amd.model!="fsr3" || amd.smart || amd.autotune || amd.pacer || amd.adaptive) return 171;
-    fsrProfile.update({{"Generate",false},{"SuperResolutionEnabled",false}});
-    if (Config(request(fsrProfile)).fsr3() || Config(request(preset(fsrProfile,1))).fsr3() ||
-        fsrProfile["Filter"]!=4 || fsrProfile["FrameModel"]!=2) return 172;
+    if (!amd.fsrGenerate || !amd.fsrUpscale || amd.renderer != "dx12" || amd.factor != 2 || amd.filter != 1 ||
+        amd.model != "fsr3" || amd.smart || amd.autotune || amd.pacer || amd.adaptive) {
+        return 171;
+    }
+    fsrProfile.update({{"Generate", false}, {"SuperResolutionEnabled", false}});
+    if (Config(request(fsrProfile)).fsr3() || Config(request(preset(fsrProfile, 1))).fsr3() ||
+        fsrProfile["Filter"] != 4 || fsrProfile["FrameModel"] != 2) {
+        return 172;
+    }
     Config advanced(request(features));
     if (!advanced.crosswind || !advanced.vernier || !advanced.nativeHdr || advanced.anchor != "hold" ||
         !advanced.ladder || !advanced.warmup || advanced.passes != 0) {
         return 103;
     }
-    features.update({{"LinearTime",2},{"Warp",true},{"FrameModel",2}});
+    features.update({{"LinearTime", 2}, {"Warp", true}, {"FrameModel", 2}});
     Config gated(request(features));
     if (gated.crosswind || gated.vernier || gated.nativeHdr || gated.ladder || gated.warmup) {
         return 104;
     }
-    Json hud{{"fast",true},{"static_hud",true}};
+    Json hud{{"fast", true}, {"static_hud", true}};
     if (Config(hud).anchor != "contours" || Config(hud).passes != 1) {
         return 107;
     }
@@ -250,7 +262,7 @@ int testCore() {
             return 105;
         }
     }
-    const char* modelNames[] = {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"};
+    const char *modelNames[] = {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"};
     for (int i = 0; i <= lsfg4Id; ++i) {
         Config config(request({{"FrameModel", i}}));
         if (config.model != modelNames[i] || isLsfg(config.model) != (i >= firstLsfg && i != retiredLsfg)) {
@@ -260,20 +272,23 @@ int testCore() {
     try {
         settings({{"FrameModel", lsfg4Id + 1}});
         return 102;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error &) {
     }
     if (request({{"FrameModel", retiredLsfg}})["model"] != "lsfg1" || isLsfg("lsfg1")) {
         return 103;
     }
     // LS 模型与 AMD、Frayxel 的开关分开保存，切回后原选择仍可恢复。
-    Json legacy = {{"FrameModel", lsfg4Id}, {"Filter", firstLsFilter}, {"Fsr3Generate", true},
-                   {"Fsr3Upscale", true}, {"Renderer", "dx12"}};
+    Json legacy = {{"FrameModel", lsfg4Id},
+                   {"Filter", firstLsFilter},
+                   {"Fsr3Generate", true},
+                   {"Fsr3Upscale", true},
+                   {"Renderer", "dx12"}};
     Config amdWithLs(request(legacy));
     if (amdWithLs.lossless() || !amdWithLs.fsrGenerate || !amdWithLs.fsrUpscale) {
         return 116;
     }
-    legacy.update({{"FrameEngine", 1}, {"Fsr3Generate", false}, {"Fsr3Upscale", false},
-                   {"SuperResolutionEnabled", false}});
+    legacy.update(
+        {{"FrameEngine", 1}, {"Fsr3Generate", false}, {"Fsr3Upscale", false}, {"SuperResolutionEnabled", false}});
     Config frayxel(request(legacy));
     if (frayxel.lossless() || !frayxel.frayxel) {
         return 117;
@@ -286,14 +301,17 @@ int testCore() {
     try {
         Config mixed(request({{"Filter", firstLsFilter}, {"FrameEngine", 1}}));
         return 119;
-    } catch (const std::runtime_error& e) {
+    } catch (const std::runtime_error &e) {
         if (std::string_view(e.what()) != "engine.lsMix") {
             return 120;
         }
     }
     for (bool generate : {false, true}) {
-        Json profile = settings({{"Renderer", "vulkan"}, {"Hdr", true}, {"Generate", generate},
-                                 {"FrameModel", firstLsfg}, {"SuperResolutionEnabled", !generate},
+        Json profile = settings({{"Renderer", "vulkan"},
+                                 {"Hdr", true},
+                                 {"Generate", generate},
+                                 {"FrameModel", firstLsfg},
+                                 {"SuperResolutionEnabled", !generate},
                                  {"Filter", firstLsFilter}});
         Config wgc(request(profile));
         if (!wgc.lossless() || !wgc.hdr || profile["Renderer"] != "vulkan" || profile["Backend"] != 1) {
@@ -321,7 +339,7 @@ int testCore() {
     try {
         settings({{"Filter", lastLsFilter + 1}});
         return 105;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error &) {
     }
     auto competitive = request(preset(settings({{"Mode", 4}}), 0));
     if (competitive["pacer"] != false || competitive["adaptive"] != false || competitive["factor"] != 2 ||
@@ -335,7 +353,7 @@ int testCore() {
     try {
         settings({{"Regions", {{1, 1, 0, 1}}}});
         return 11;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error &) {
     }
     auto dir = fs::temp_directory_path() /
                (L"ChihayaTest-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
@@ -398,7 +416,7 @@ int testCore() {
     try {
         restoreProfiles(dir, bad);
         return 25;
-    } catch (const std::runtime_error&) {
+    } catch (const std::runtime_error &) {
     }
     if (fs::exists(dir / "game-A.yml")) {
         return 26;
@@ -422,11 +440,17 @@ int testCore() {
         return 22;
     }
     fs::remove(dir / "Legacy/default.json");
-    for (auto& entry : fs::directory_iterator(dir)) {
+    for (auto &entry : fs::directory_iterator(dir)) {
         fs::remove(entry.path());
     }
     fs::remove(dir);
     Guard g;
+    g.sample(20, 0);
+    g.account(25, 0, 0, 20);
+    if (g.skip(0)) {
+        return 122;
+    }
+    g.resetTiming();
     if (g.sample(75, 2) != 25 || !g.skip(31)) {
         return 15;
     }

@@ -49,7 +49,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 ## 构建与模型
 
-日常首选 Visual Studio 打开 `ChihayaScaling.slnx`，选 `Release | x64` 后生成解决方案。`ChihayaScaling.vcxproj` 的 `RecordProduct` 收集程序和资源，`PackagePortable` 调用 [Package.ps1](Package.ps1)，生成 `x64/Release/ChihayaScalingPlus-win-x64.zip`（dev）。脚本在解决方案资源管理器的「构建」筛选器下。CI 自己标记 Nightly 并打包。
+日常首选 Visual Studio 打开 `ChihayaScaling.slnx`，选 `Release | x64` 后生成解决方案。`ChihayaScaling.vcxproj` 的 `RecordProduct` 收集程序和资源，`PackagePortable` 调用 [Package.ps1](Package.ps1)，生成 `x64/Release/ChihayaScaling-win-x64.zip`（dev）。脚本在解决方案资源管理器的「构建」筛选器下。CI 自己标记 Nightly 并打包。
 
 | 入口 | 产物与要求 |
 | --- | --- |
@@ -107,7 +107,7 @@ Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spi
 
 ## 构建名称
 
-用 Visual Studio 打开 `ChihayaScaling.slnx`，选择 `Release | x64`。`based` 生成 `FluxScale-Chihaya.exe`，`base` 生成 `ChihayaScaling.exe`，`dev` 和 `main` 生成 `ChihayaScalingPlus.exe`。切换分支后重新加载工程。分离 HEAD 的 CI 构建可显式传入 `/p:ProductBranch=dev` 等分支名。`ChihayaScaling.product` 记录本次产物名，供本地测试脚本定位程序。
+用 Visual Studio 打开 `ChihayaScaling.slnx`，选择 `Release | x64`。`based` 生成 `FluxScale-Chihaya.exe`，`base` 生成 `ChihayaScaling.exe`，`dev` 和 `main` 生成 `ChihayaScaling.exe`。切换分支后重新加载工程。分离 HEAD 的 CI 构建可显式传入 `/p:ProductBranch=dev` 等分支名。`ChihayaScaling.product` 记录本次产物名，供本地测试脚本定位程序。
 
 ## 测试
 

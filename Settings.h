@@ -83,9 +83,18 @@ struct Config {
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);
 // Called once per second, with the measured GPU cost per input interval.
 struct Governor {
+    bool lowRes = false;
     int hot = 0, cool = 0, wait = 0;
     bool shed = false;
     int step(int h, int size, double load) {
+        if (lowRes && std::isfinite(load) && load >= 1.5 && !wait && size > 128) {
+            hot = cool = 0;
+            wait = 2;
+            if (size > 288) {
+                return 192;
+            }
+            return 128;
+        }
         if (wait) {
             --wait;
             return 0;
@@ -113,6 +122,14 @@ struct Governor {
                 next = 480;
             } else if (size == 480) {
                 next = 360;
+            } else if (lowRes && size == 360) {
+                next = 288;
+            } else if (size == 288) {
+                next = 240;
+            } else if (size == 240) {
+                next = 192;
+            } else if (lowRes && size == 192) {
+                next = 128;
             } else {
                 shed = true;
             }
@@ -120,13 +137,21 @@ struct Governor {
             cool = 0;
             if (shed) {
                 shed = false;
+            } else if (lowRes && size == 128 && h >= 192) {
+                next = 192;
+            } else if (size == 192 && h >= 240) {
+                next = 240;
+            } else if (size == 240 && h >= 288) {
+                next = 288;
+            } else if (size == 288 && h >= 360) {
+                next = 360;
             } else if (size == 360 && h >= 480) {
                 next = 480;
             } else if (size == 480 && h >= 600) {
                 next = 600;
             } else if (size == 600 && h >= 800) {
                 next = 800;
-        }
+            }
         }
         if (next) {
             wait = 5;
@@ -154,10 +179,12 @@ std::vector<unsigned char> protectionMask(const Json& regions, int w, int h);
 // Render guard, matching FluxScale engine/render/guard.rs.
 struct Guard {
     double period = 0;
+    double excess = 0;
     int cooldown = 0, strikes = 0, bypassed = 0;
 
     void resetTiming() {
         period = 0;
+        excess = 0;
         cooldown = strikes = 0;
     }
     double sample(double dt, int dropped) {
@@ -182,12 +209,70 @@ struct Guard {
     void account(double cost, double age, double surface, double gpu) {
         double p = std::max(8., period);
         if (cost > p * 1.15 || cost + age > p * 1.55 || surface > p * 0.9) {
+            // 呈现等待与计算会重叠。轻微超时累计满一个源帧周期才跳过一次。
+            if (gpu > 0 && gpu <= p * 1.4 && cost <= p * 1.5 && cost + age <= p * 1.9 && surface <= p * 1.3) {
+                double demand = std::max({gpu, cost, surface, cost + age - p * .55});
+                excess += std::clamp(demand / p - 1., .1, .5);
+                strikes = std::max(0, strikes - 1);
+                if (excess >= 1) {
+                    cooldown = 1;
+                    excess -= 1;
+                }
+                return;
+            }
+            excess = 0;
             strikes = std::min(4, strikes + 1);
             bool spare = gpu > 0 && gpu <= p * 0.8;
             cooldown = strikes - (spare && cost < p * 1.5 && surface < p * 1.5);
-        } else if (strikes) {
-            --strikes;
+        } else {
+            excess = std::max(0., excess - .25);
+            strikes = std::max(0, strikes - 1);
+        }
     }
+};
+struct PassThrough {
+    int remaining = 0, failures = 0, timely = 0, clean = 0;
+    bool bypass = false, probe = false;
+
+    int limit(int factor) const {
+        if (!failures) {
+            return factor;
+        }
+        return std::min(factor, 2 + int(timely >= 2));
+    }
+    void generated(bool stalled) {
+        if (!stalled) {
+            if (++timely >= 4) {
+                failures = timely = 0;
+            }
+            return;
+        }
+        timely = clean = 0;
+        failures = std::min(5, failures + 1);
+        remaining = 12 << std::max(0, failures - 2);
+    }
+    bool direct(double wait, double age, double dt, int lost) {
+        if (!probe && !bypass && !remaining && (wait > 45 || (lost && age > 35 && dt > 45))) {
+            remaining = 12;
+            clean = 0;
+        }
+        if (remaining && !probe) {
+            if (!lost && dt >= 2 && dt <= 45 && std::max(age, wait) < std::min(dt, 22.)) {
+                ++clean;
+                if (failures < 2 && clean >= 2 && bypass) {
+                    remaining = 0;
+                }
+            } else {
+                clean = 0;
+            }
+        }
+        if (remaining && !probe) {
+            --remaining;
+            bypass = true;
+            return true;
+        }
+        probe = std::exchange(bypass, false);
+        return probe;
     }
 };
 } // namespace chihaya

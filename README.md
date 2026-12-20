@@ -12,6 +12,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Nina%201.0-1c1c1f?style=flat-square&labelColor=57606a" alt="Nina License 1.0"></a>
 </p>
 
+### FluxScale 实验插帧
+
+Windows 版可选择 FSFG Base R3。请将 [FluxScale 的模型目录](https://github.com/kldhsh123/FluxScale/tree/1791315/models/fsfg-base) 中的 `graph.json`、`manifest.json` 和 `motion.bin` 放到程序同级的 `models/fsfg-base/`。权重由 kldhsh123 按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 单独授权，商业使用须另获许可。便携包不附带该模型。
+
+快速模式默认使用 240p 运动估计，其他模式默认使用 480p。降低运动估计分辨率可以减少计算量，可能增加运动边缘的重影。高负载下 4 倍插帧可能达不到目标帧率。提高 GPU 优先级可能降低游戏原生帧率，默认关闭，开启时可能需要管理员授权。
+
 ### AMD FSR 3.1.6 实验功能
 
 支持该组件的 Windows x64 构建中，可在插帧模型里选 AMD FSR 3.1.6 2 倍，在缩放滤镜里选 AMD FSR 3.1.6 时域超分。两项独立，可同时打开。选择时界面切到 DX12 和 SDR。原有 FSR 1 仍可选。

@@ -13,17 +13,17 @@ struct Args {
     int channels = 0, stride = 1, kernel = 0, bias = 0;
     int slope = -1, param = 0, offset = 0, count = 0;
     float scale = 1, value = 0, sx = 0, sy = 0;
-    bool operator==(const Args&) const = default;
+    bool operator==(const Args &) const = default;
 };
 static_assert(sizeof(Args) == 80);
 
 struct GraphKernel {
-    const char* name;
+    const char *name;
     int resource = IDR_GENERATION;
 };
 inline constexpr int convolutionKernel = 1, plusKernel = 4, unitStrideKernel = 5;
 inline constexpr GraphKernel graphKernels[] = {
-    {"evaluate"}, {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
+    {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
     {"convolutionUnit"}};
 struct Dispatch {
     int shader, x, y, z;
@@ -48,9 +48,17 @@ struct Network {
     std::vector<Dispatch> plan, carried;
     size_t kernelCount = plusKernel;
     int plusNodes = 0;
+    int r3MergedAdds = 0;
+    int r3PyramidFusions = 0;
+    bool r3Head5 = false, r3SharedTail = false;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
-    const Dispatch& step(size_t i) const { return previousPair && i < carried.size() ? carried[i] : plan[i]; }
+    const Dispatch &step(size_t i) const {
+        if (previousPair && i < carried.size()) {
+            return carried[i];
+        }
+        return plan[i];
+    }
     com_ptr<ID3D11ComputeShader> kernels[std::size(graphKernels)];
     com_ptr<ID3D11PixelShader> generate;
     com_ptr<ID3D11SamplerState> sampler;
@@ -58,15 +66,15 @@ struct Network {
     com_ptr<ID3D11UnorderedAccessView> arena;
     com_ptr<ID3D11Buffer> time, output;
 };
-void resetHud(ID3D11DeviceContext*, Network&);
-bool testMatch(ID3D11Device*, ID3D11DeviceContext*);
-void detectHud(ID3D11DeviceContext*, const Network&, int, int);
-bool sceneCut(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*, double);
-bool classifyScene(Network&, const UINT*);
-Network loadNetwork(ID3D11Device*, int, int, const Config&);
-int convolutionMode(const Config&);
-void prepareKernel(ID3D11Device*, Network&, int);
-void selectKernel(Network&, int);
-void interpolate(ID3D11DeviceContext*, Network&, ID3D11ShaderResourceView*, ID3D11ShaderResourceView*,
-                 ID3D11VertexShader*, ID3D11RenderTargetView*, int, int, int, int, ID3D11Query* split = nullptr);
+void resetHud(ID3D11DeviceContext *, Network &);
+bool testMatch(ID3D11Device *, ID3D11DeviceContext *);
+void detectHud(ID3D11DeviceContext *, const Network &, int, int);
+bool sceneCut(ID3D11DeviceContext *, Network &, ID3D11ShaderResourceView *, ID3D11ShaderResourceView *, double);
+bool classifyScene(Network &, const UINT *);
+Network loadNetwork(ID3D11Device *, int, int, const Config &);
+int convolutionMode(const Config &);
+void prepareKernel(ID3D11Device *, Network &, int);
+void selectKernel(Network &, int);
+void interpolate(ID3D11DeviceContext *, Network &, ID3D11ShaderResourceView *, ID3D11ShaderResourceView *,
+                 ID3D11VertexShader *, ID3D11RenderTargetView *, int, int, int, int, ID3D11Query *split = nullptr);
 } // 命名空间 chihaya

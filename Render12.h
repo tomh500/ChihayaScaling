@@ -13,6 +13,9 @@ struct Render12 {
     ~Render12();
     winrt::com_ptr<IDXGISwapChain1> chain;
     void model(Network&);
+    void prepareModel(Network&);
+    void commitModel();
+    void discardModel();
     void prepareMode(const Config&);
     void switchMode();
     void input(ID3D11Texture2D*);
@@ -21,10 +24,11 @@ struct Render12 {
     bool cut(Network&, double);
     void reset();
     void finish();
-    void generate(Network&, int, int, double&, double&);
+    void generate(Network&, int, int, double&, double&, double* extra = nullptr, bool sample = true);
     unsigned frayxel(double pts,bool reset,double& pair,double& mid);
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
+    const char* frayxelInput() const;
     void output(bool generated, Overlay&, HWND, bool);
 };
 } // 命名空间 chihaya
