@@ -72,7 +72,8 @@ struct FrayxelDx : Frayxel {
     com_ptr<ID3D11UnorderedAccessView> views[3];
     Texture images[4];
     Pipeline convert;
-    bool fullCopy{}, directInput{};
+    bool fullCopy{}, directInput{}, queued{};
+    UINT64 pendingFence{};
     com_ptr<ID3D11Resource> capture[2];
     com_ptr<ID3D11ShaderResourceView> captureView[2];
     // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
@@ -84,10 +85,11 @@ struct FrayxelDx : Frayxel {
             key = L"CHIHAYA_FRAY_PERFORMANCE";
         }
         wchar_t value[2]{};
-        if (GetEnvironmentVariableW(key, value, 2) != 1 || value[0] != L'1' ||
+        if (GetEnvironmentVariableW(key, value, 2) != 1 || (value[0] != L'1' && value[0] != L'2') ||
             c.hdr || c.fxWide || c.fxPixel || factor != 2) {
             return;
         }
+        queued = value[0] == L'2';
         fullCopy = true;
         if (!c.plusOptimizations) {
             return;
@@ -130,6 +132,10 @@ struct FrayxelDx : Frayxel {
             api11.destroy(s11);
         }
         if (s12) {
+            // Data 析构已等到队列完成或设备移除。异常退出时也尝试归还最后一个槽。
+            if (pendingFence) {
+                api12.retire(s12, 0);
+            }
             api12.destroy(s12);
         }
     }
@@ -312,6 +318,14 @@ struct Render12::Data {
             throw std::runtime_error("engine.lost");
         }
     }
+    void retireFrayxel() {
+        if (fx && fx->pendingFence) {
+            wait(fx->pendingFence);
+            Frayxel::check(fx->api12.retire(fx->s12, 0));
+            fx->pendingFence = 0;
+            fx->timing(fx->api12, fx->s12);
+        }
+    }
     void begin() {
         index = (index + 1) % 6;
         auto &slot = slots[index];
@@ -323,10 +337,13 @@ struct Render12::Data {
         cmd->SetDescriptorHeaps(1, &heap);
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     }
-    void submit() {
+    void execute() {
         check(cmd->Close());
         ID3D12CommandList *list = cmd.get();
         queue->ExecuteCommandLists(1, &list);
+    }
+    void submit() {
+        execute();
         signal();
         slots[index].done = serial;
     }
@@ -841,6 +858,7 @@ void Render12::reset() {
 }
 void Render12::finish() {
     data->wait(data->serial);
+    data->retireFrayxel();
 }
 
 // 缓存两套 PSO。上一帧可能还在显卡队列里，只交换引用就不用等 GPU 停下来。
@@ -1121,6 +1139,7 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
 unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
     auto &a = *data;
     auto &fx = *a.fx;
+    a.retireFrayxel();
     auto *source = &fx.images[0];
     if (fx.directInput) {
         source = &a.input[a.current];
@@ -1133,21 +1152,30 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
     }
     unsigned mask = 0;
     if (fx.s11) {
-        if (!fx.directInput) {
-            a.submit();
-        }
-        int rc = fx.submit11(pts, reset, mask, a.current);
-        // On12 也提交到 a.queue。额外信号覆盖最后一次 Flush，异常退出前同样等待它。
-        a.signal();
+        auto submit = [&](bool restart) {
+            // On12 与转换命令共用队列。Flush 后的同一个信号可覆盖两次提交，
+            // 即使 SDK 返回失败，也要先登记分配器的安全复用时间。
+            bool combined = fx.queued && !fx.directInput;
+            if (combined) {
+                a.execute();
+            } else if (!fx.directInput) {
+                a.submit();
+            }
+            int result = fx.submit11(pts, restart, mask, a.current);
+            a.signal();
+            if (combined) {
+                a.slots[a.index].done = a.serial;
+            }
+            return result;
+        };
+        int rc = submit(reset);
         if (fx.directInput && (rc == FXRT_INVALID || rc == FXRT_UNSUPPORTED)) {
             // 格式查询通过后，驱动仍可能拒绝共享纹理。Release 和 Flush 已完成，
             // 在同一队列重画一次并重置历史，后续帧继续使用原来的 RGBA8 包装。
             fx.directInput = false;
             a.begin();
             a.draw(fx.convert, a.frame(a.current), fx.images[0], 1, fx.fullCopy);
-            a.submit();
-            rc = fx.submit11(pts, true, mask, a.current);
-            a.signal();
+            rc = submit(true);
         }
         if (rc < 0) {
             Frayxel::check(rc);
@@ -1181,12 +1209,14 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
             }
             throw;
         }
-        // 先用一个槽，确保 retire 后才能在下一个输入上覆盖这组三张输出。
+        // 呈现和生成在同一队列有序执行。试验路径让 CPU 提前录制呈现，
+        // 下次输入前再等槽 0，计时相应延后一帧；纹理与围栏由会话持有。
         if (rc != FXRT_NOT_READY) {
             Frayxel::check(fx.api12.submitted(fx.s12, 0, a.done.get(), a.serial));
-            a.wait(a.serial);
-            Frayxel::check(fx.api12.retire(fx.s12, 0));
-            fx.timing(fx.api12, fx.s12);
+            fx.pendingFence = a.serial;
+            if (!fx.queued) {
+                a.retireFrayxel();
+            }
             mask = out.validMask & in.outputMask;
         }
     }
@@ -1200,6 +1230,15 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.queued && fx.s12) {
+        if (fx.directInput) {
+            return "direct-deferred";
+        }
+        return "full-copy-deferred";
+    }
+    if (fx.queued && !fx.directInput) {
+        return "full-copy-combined";
+    }
     if (fx.directInput) {
         return "direct";
     }
