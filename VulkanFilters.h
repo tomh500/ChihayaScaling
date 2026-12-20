@@ -3,6 +3,7 @@
 #include "screen.spv.h"
 #include "enhance.spv.h"
 #include "lanczosPlus.spv.h"
+#include "lanczos.spv.h"
 #include "bicubic.spv.h"
 #include "easu.spv.h"
 #include "rcas.spv.h"
@@ -23,7 +24,9 @@ struct VulkanFilters {
     VkDescriptorPool pool{};
     VkDescriptorSet sets[2]{};
     VkPipelineLayout layout{};
-    VkPipeline pipelines[6]{};
+    // 前面各项与 ScaleFilter 从 Enhance 起的顺序相同，末项仅给 FSR 第二遍使用。
+    static constexpr unsigned rcasIndex=unsigned(ScaleFilter::Lanczos)-unsigned(ScaleFilter::Enhance)+1;
+    VkPipeline pipelines[rcasIndex+1]{};
     VkImage intermediate{};
     VkDeviceMemory local{},host{};
     VkBuffer uniform{};
@@ -162,7 +165,9 @@ struct VulkanFilters {
         if (pipelines[id]) return pipelines[id];
         struct Shader {const char* entry; std::span<const uint32_t> code;};
         static const Shader shaders[]={{"enhance",shader_enhance},{"lanczosPlus",shader_lanczosPlus},
-            {"bicubic",shader_bicubic},{"easu",shader_easu},{"nis",shader_nis},{"rcas",shader_rcas}};
+            {"bicubic",shader_bicubic},{"easu",shader_easu},{"nis",shader_nis},
+            {"lanczos",shader_lanczos},{"rcas",shader_rcas}};
+        static_assert(std::size(shaders)==rcasIndex+1);
         const Shader pair[]={{"screen",shader_screen},shaders[id]};
         VkPipelineShaderStageCreateInfo stages[2]{};
         for (int i=0;i<2;++i) {
@@ -239,7 +244,9 @@ struct VulkanFilters {
         };
         bool fsr=filter==ScaleFilter::Fsr;
         render(unsigned(filter)-unsigned(ScaleFilter::Enhance),0,!fsr);
-        if (fsr) render(5,1,true);
+        if (fsr) {
+            render(rcasIndex,1,true);
+        }
     }
 };
 }

@@ -14,6 +14,7 @@ struct Layer {
 };
 struct Overlay {
     CropRect crop{};
+    int rawW = 0, rawH = 0;
     Layer stats, pointer;
     uint64_t draws = 0;
     HCURSOR lastCursor{};
@@ -28,9 +29,12 @@ void drawOverlay(ID3D11Device*, ID3D11DeviceContext*, Overlay&, const Config&, H
                  int, int, bool);
 struct ClipGuard {
     RECT old{}, applied{};
-    bool active = false, hidden = false;
-    void apply(HWND);
+    bool active = false, hidden = false, initialized = false;
+    HWND layer{};
+    POINT last{LONG_MIN, LONG_MIN};
+    void update(HWND, HWND, const Config&, Overlay&, int, int);
+    void suspend();
     void restore();
-    ~ClipGuard() { restore(); }
+    ~ClipGuard();
 };
 } // namespace chihaya

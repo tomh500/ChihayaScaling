@@ -1,0 +1,70 @@
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$out = Split-Path -LiteralPath $Exe
+$name = [IO.Path]::GetFileNameWithoutExtension($Exe)
+$files = [ordered]@{}
+foreach ($file in "$name.exe",'yaml-cpp.dll','NOTICE.txt','LICENSE','ChihayaScaling-LICENSE.txt','PRIVACY.txt','ChihayaScaling.png') {
+    $files[$file] = Join-Path $out $file
+}
+foreach ($lib in 'ninaui','nlohmann-json','yaml-cpp') {
+    $files["licenses/$lib.txt"] = Join-Path $Installed "share/$lib/copyright"
+}
+if ($FsrEnabled -eq 'true') {
+    foreach ($file in 'amd_fidelityfx_upscaler_dx12.dll','amd_fidelityfx_framegeneration_dx12.dll',
+                      'licenses/amd-fsr/license.md','licenses/amd-fsr/3rdpartynotice.md') {
+        $files[$file] = Join-Path $out $file
+    }
+}
+
+# Package only the three known models. A partial model install is a build error.
+$models = Join-Path $PSScriptRoot 'build/flyhigh/models'
+if (!(Test-Path -LiteralPath $models)) { $models = Join-Path $out 'models' }
+if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
+    foreach ($file in 'models.json','WEIGHTS_LICENSE.md','README.md') {
+        $files["models/$file"] = Join-Path $models $file
+    }
+    foreach ($dir in '','flyhighfg2/','flyhighfg2s/') {
+        foreach ($file in 'graph.json','flyhighfg.bin','flyhighfg.json') {
+            $files["models/$dir$file"] = Join-Path $models "$dir$file"
+        }
+    }
+} else {
+    # FSFG is supplied locally under CC BY-NC 4.0 and excluded from the archive.
+    if (Get-ChildItem -LiteralPath $models -ErrorAction SilentlyContinue | Where-Object Name -notin 'frayxel','fsfg-base','fsfg-lite','rife-v4.22-lite','rife-v4.26') {
+        throw 'Incomplete FlyHigh model files'
+    }
+    Write-Warning 'FlyHigh unavailable. Supply matching models in build/flyhigh/models.'
+}
+if ($Vulkan -eq 'true') {$files['frayxel_vk.dll']=Join-Path $out 'frayxel_vk.dll'}
+foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','NOTICE-Frayxel.txt','models/frayxel/motion.json') {
+    $files[$file] = Join-Path $out $file
+}
+
+$zip = Join-Path $out "$name-win-x64.zip"
+$temp = "$zip.$([guid]::NewGuid()).tmp"
+try {
+    $archive = [IO.Compression.ZipFile]::Open($temp,'Create')
+    try {
+        foreach ($file in $files.GetEnumerator()) {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file.Value,$file.Key)
+        }
+    } finally { $archive.Dispose() }
+    # Lossless Scaling is supplied by the user's Steam installation only.
+    $check = [IO.Compression.ZipFile]::OpenRead($temp)
+    try {
+        if ($check.Entries.Count -ne $files.Count) { throw 'Unexpected package contents' }
+        foreach ($entry in $check.Entries) {
+            if ($entry.Name -match '^(Lossless.*|steam_api.*|fluxscale-engine)\.(dll|exe)$') {
+                throw "External runtime must not be redistributed: $($entry.Name)"
+            }
+            if (!$files.Contains($entry.FullName) -or !$entry.Length) {
+                throw "Unexpected or empty package entry: $($entry.FullName)"
+            }
+        }
+    } finally { $check.Dispose() }
+    Move-Item -LiteralPath $temp -Destination $zip -Force
+    Write-Host "Portable package $zip"
+} finally {
+    if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
+}

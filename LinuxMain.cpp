@@ -275,8 +275,8 @@ static void testFilters(Display* d) {
     auto gc=XCreateGC(d,src,0,nullptr);
     std::cout<<s.vk->deviceName()<<std::endl;
     // A unique marker per filter rejects stale presents. Test a non-symmetric step separately.
-    const char* names[]={"enhance","lanczosPlus","bicubic","easu+rcas","nis"};
-    for (int i=0;i<5;++i) {
+    const char* names[]={"enhance","lanczosPlus","bicubic","easu+rcas","nis","lanczos"};
+    for (int i = 0; i < int(std::size(names)); ++i) {
         auto filter=ScaleFilter(int(ScaleFilter::Enhance)+i);
         unsigned marker=0x2050c0+i*0x100000;
         XSetForeground(d,gc,marker);
@@ -295,8 +295,10 @@ static void testFilters(Display* d) {
             auto edge=sample(159,135)&255;
             ok=sample(40,30)==marker && sample(40,135)==0x303030 && sample(280,135)==0xc0c0c0 &&
                edge>=48 && edge<120;
-            if (filter==ScaleFilter::LanczosPlus || filter==ScaleFilter::Bicubic)
-                ok=ok && edge>=76 && edge<=79;
+            if (filter == ScaleFilter::Lanczos || filter == ScaleFilter::LanczosPlus ||
+                filter == ScaleFilter::Bicubic) {
+                ok = ok && edge >= 76 && edge <= 79;
+            }
             if (ok) std::cout<<"PASS "<<names[i]<<" edge="<<edge<<std::endl;
             if (n==59) std::cerr<<names[i]<<" marker="<<std::hex<<sample(40,30)<<std::dec<<" edge="<<edge<<'\n';
             XDestroyImage(image);

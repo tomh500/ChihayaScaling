@@ -78,7 +78,6 @@
     <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
-    <TargetName Condition="'$(ProductBranch)'=='dev' or '$(ProductBranch)'=='main'">ChihayaScalingPlus</TargetName>
     <ReleaseVersion>0.1.0</ReleaseVersion>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
@@ -88,6 +87,19 @@
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
+  <Target Name="PrepareFrayxel" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)PrepareFrayxel.ps1&quot; -Output &quot;$(OutDir).&quot; -Vulkan &quot;$(VULKAN_SDK)&quot; -Dxc &quot;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\dxc.exe&quot;" />
+  </Target>
+  <PropertyGroup>
+    <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>
+    <FsrEnabled Condition="'$(Platform)'=='x64' and '$(FsrSdkRoot)'!=''">true</FsrEnabled>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(FsrEnabled)'=='true'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(FsrSdkRoot)\Kits\FidelityFX;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>CHI_FSR3;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <Target Name="ValidateChannel" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(BuildChannel)'=='Nightly' and '$(Configuration)'!='Debug' and '$(GITHUB_ACTIONS)'!='true'" Text="Local Nightly requires Configuration=Debug." />
     <Error Condition="'$(BuildChannel)'=='Nightly' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))" Text="Nightly requires a Git revision. Set BuildRevision to the commit SHA." />
@@ -106,6 +118,7 @@
       <AdditionalDependencies>delayimp.lib;bcrypt.lib;pdh.lib;d3d12.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;dwmapi.lib;windowsapp.lib;comctl32.lib;msimg32.lib;gdiplus.lib;d2d1.lib;dwrite.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <Manifest>
+      <AdditionalManifestFiles>$(ProjectDir)ChihayaScaling.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
   </ItemDefinitionGroup>
@@ -206,12 +219,43 @@
       <DelayLoadDLLs>vulkan-1.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(SteamHelperRoot)'!=''">
+    <ClCompile Include="$(SteamHelperRoot)\SteamHelper.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
   <ItemGroup>
+    <None Include="build.bat" />
+    <None Include="build.sh" />
+    <None Include="BuildForLinux.sh" />
+    <None Include="Package.ps1" />
+    <None Include="PrepareFrayxel.ps1" />
+    <None Include="NOTICE-Frayxel.txt" />
+    <ClInclude Include="Frayxel.h" />
+    <None Include="CMakeLists.txt" />
+    <None Include="LinuxMain.cpp" />
+    <None Include="linux\CheckPermissions.cmake" />
+    <None Include="linux\package.sh" />
+    <None Include="linux\strings.tsv" />
+    <None Include="tests\Switch.ps1" />
+    <None Include="tests\Acceptance.ps1" />
+    <None Include="tests\Acceptance.Tests.ps1" />
+    <None Include="tests\Parity.ps1" />
+    <None Include="tests\Performance.ps1" />
+    <None Include="tests\Smoke.ps1" />
+    <None Include="tests\Frayxel.ps1" />
+    <None Include="LICENSE" />
+    <None Include="ChihayaScaling-LICENSE.txt" />
+    <None Include="NOTICE.txt" />
+    <None Include="PRIVACY.txt" />
+    <Image Include="ChihayaScaling.png" />
+    <Image Include="ComparisonEmbedded.png" />
     <ClInclude Include="VulkanOutput.h" />
     <ClInclude Include="VulkanFilters.h" />
     <ClInclude Include="VulkanGraph.h" />
     <None Include="VulkanShaders.ps1" />
-    <ClCompile Include="VulkanOutput.cpp" Condition="'$(ChihayaVulkan)'=='true'">
+    <ClCompile Include="VulkanOutput.cpp">
+      <ExcludedFromBuild Condition="'$(ChihayaVulkan)'!='true'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClInclude Include="ChihayaScaling.h" />
@@ -222,6 +266,10 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Windows.cpp" />
+    <ClCompile Include="Lsfg.cpp">
+      <AdditionalIncludeDirectories Condition="'$(SteamHelperRoot)'!=''">$(SteamHelperRoot);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(SteamHelperRoot)'!=''">CHI_STEAM_HELPER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="Hud.cpp" />
     <ClCompile Include="Crop.cpp" />
     <ClCompile Include="Preview.cpp" />
@@ -232,9 +280,13 @@
     <ClInclude Include="Camera.h" />
     <ClCompile Include="Render.cpp" />
     <ClCompile Include="Render12.cpp" />
+    <ClCompile Include="Fsr3.cpp" />
+    <ClInclude Include="Fsr3.h" />
+    <None Include="FsrMotion.hlsl" />
     <ClInclude Include="Render12.h" />
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
+    <None Include="ChihayaScaling.manifest" />
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />
     <None Include="GenerationPlus.hlsl" />
@@ -270,8 +322,13 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
-    <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll;$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_framegeneration_dx12.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\docs\license.md;$(FsrSdkRoot)\3rdpartynotice.md" DestinationFolder="$(OutDir)licenses\amd-fsr" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;PRIVACY.txt;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+  </Target>
+  <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(GITHUB_ACTIONS)'!='true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -Vulkan &quot;$(ChihayaVulkan)&quot; -FsrEnabled &quot;$(FsrEnabled)&quot;" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

@@ -16,6 +16,8 @@
 #endif
 #ifdef _WIN32
 #include "VulkanGraph.h"
+#include "Frayxel.h"
+#include "build/frayxel-src/native/frayxel_rt_vk.h"
 #endif
 
 namespace chihaya {
@@ -23,6 +25,40 @@ static void checkVk(VkResult result) {
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         throw std::runtime_error("Vulkan " + std::to_string(result));
 }
+#ifdef _WIN32
+// 在本机 RTX 5070 上，单独反复创建和销毁逻辑设备也会每次多出 5 个句柄。
+// 仅缓存宿主独占的实例和设备。窗口、交换链、图和所有帧资源仍按会话销毁。
+struct VulkanDevice {
+    VkInstance instance{};
+    VkDevice device{};
+    VkPhysicalDevice physical{};
+    uint32_t family{};
+    ~VulkanDevice() {
+        if (device) {
+            vkDestroyDevice(device, nullptr);
+        }
+        if (instance) {
+            vkDestroyInstance(instance, nullptr);
+        }
+    }
+};
+struct FrayxelVk : Frayxel {
+    VkDevice device{};
+    FxRtApiVk api{};
+    FxRtStreamVk* stream{};
+    VkImage images[4]{};
+    VkDeviceMemory memory[4]{};
+    ~FrayxelVk() {
+        if (stream) {
+            api.destroy(stream);
+        }
+        for (unsigned i = 0; i < factor; ++i) {
+            vkDestroyImage(device,images[i],nullptr);
+            vkFreeMemory(device,memory[i],nullptr);
+        }
+    }
+};
+#endif
 struct VulkanOutput::State {
     VkInstance instance{};
     VkSurfaceKHR surface{};
@@ -44,8 +80,10 @@ struct VulkanOutput::State {
     VkPhysicalDeviceMemoryProperties memory{};
     std::string name;
 #ifdef _WIN32
+    std::shared_ptr<VulkanDevice> owner;
     VkPhysicalDevice physical{};
     std::unique_ptr<VulkanGraph> graph;
+    std::unique_ptr<FrayxelVk> fx;
     const void* previous{};
     int phase{},factor{};
 #endif
@@ -57,6 +95,7 @@ struct VulkanOutput::State {
             vkDeviceWaitIdle(device);
 #ifdef _WIN32
             graph.reset();
+            fx.reset();
 #endif
 #ifdef CHI_FILTERS
             filters.reset();
@@ -71,10 +110,14 @@ struct VulkanOutput::State {
             vkFreeMemory(device,gpu,nullptr);
             vkFreeMemory(device,host,nullptr);
             vkDestroySwapchainKHR(device,swap,nullptr);
+#ifndef _WIN32
             vkDestroyDevice(device,nullptr);
+#endif
         }
         if (surface) vkDestroySurfaceKHR(instance,surface,nullptr);
+#ifndef _WIN32
         if (instance) vkDestroyInstance(instance,nullptr);
+#endif
     }
     void allocate(VkMemoryRequirements req,VkMemoryPropertyFlags flags,VkDeviceMemory& out) {
         for (uint32_t i=0;i<memory.memoryTypeCount;++i) {
@@ -91,6 +134,11 @@ struct VulkanOutput::State {
 VulkanOutput::~VulkanOutput() = default;
 const char* VulkanOutput::deviceName() const {return state->name.c_str();}
 #ifdef _WIN32
+void VulkanOutput::prepareMode(ScaleFilter filter) {
+    if (filter >= ScaleFilter::Enhance) {
+        state->filters->pipeline(unsigned(filter) - unsigned(ScaleFilter::Enhance));
+    }
+}
 void VulkanOutput::model(Network& net,const Config& cfg) {
     state->graph=std::make_unique<VulkanGraph>();
     state->graph->init(*state,net,cfg);
@@ -100,10 +148,150 @@ void VulkanOutput::interpolate(const void* previous,int phase,int factor) {
     state->phase=phase;
     state->factor=factor;
 }
-double VulkanOutput::pairMs() const {return state->graph ? state->graph->pair : 0;}
-double VulkanOutput::midMs() const {return state->graph ? state->graph->mid : 0;}
+double VulkanOutput::pairMs() const {
+    if (state->fx) {
+        return state->fx->pair;
+    }
+    if (state->graph) {
+        return state->graph->pair;
+    }
+    return 0;
+}
+double VulkanOutput::midMs() const {
+    if (state->fx) {
+        return state->fx->mid;
+    }
+    if (state->graph) {
+        return state->graph->mid;
+    }
+    return 0;
+}
+void VulkanOutput::selectPhase(int phase) {state->phase=phase;}
+uint64_t VulkanOutput::frayxelBytes() const {
+    auto& f=*state->fx;
+    if (f.api.imageBytes) {
+        return f.api.imageBytes(f.stream);
+    }
+    return 0;
+}
+void VulkanOutput::openFrayxel(const Config& c) {
+    auto& s=*state;
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(s.physical,&features);
+    if (!features.shaderStorageImageWriteWithoutFormat) {
+        throw std::runtime_error("engine.frayxelMode");
+    }
+    auto& f=*(s.fx=std::make_unique<FrayxelVk>());
+    f.device=s.device;
+    f.load(L"frayxel_vk.dll","fxGetRealtimeApiVulkan",f.api);
+    FxRtCaps caps{sizeof caps};
+    f.check(f.api.getCaps(s.physical,s.device,s.owner->family,&caps));
+    auto cfg=f.options(c,caps,s.input.width,s.input.height);
+    f.check(f.api.create(s.physical,s.device,s.owner->family,&cfg,0,&f.stream));
+    uint32_t flags{};
+    f.check(f.api.queryFormat(f.stream,VK_FORMAT_R8G8B8A8_UNORM,&flags));
+    if ((flags & 3) != 3) {
+        throw std::runtime_error("engine.frayxelMode");
+    }
+    for (unsigned i = 0; i < f.factor; ++i) {
+        VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ic.imageType=VK_IMAGE_TYPE_2D;
+        ic.format=VK_FORMAT_R8G8B8A8_UNORM;
+        ic.extent={s.input.width,s.input.height,1};
+        ic.mipLevels=ic.arrayLayers=1;
+        ic.samples=VK_SAMPLE_COUNT_1_BIT;
+        ic.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        if (i == 0) {
+            ic.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        } else {
+            ic.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+        }
+        checkVk(vkCreateImage(s.device,&ic,nullptr,&f.images[i]));
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(s.device,f.images[i],&req);
+        s.allocate(req,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,f.memory[i]);
+        checkVk(vkBindImageMemory(s.device,f.images[i],f.memory[i],0));
+    }
+}
+unsigned VulkanOutput::frayxel(const void* pixels,double pts,bool reset) {
+    auto& s=*state;
+    auto& f=*s.fx;
+    checkVk(vkWaitForFences(s.device,1,&s.fence,VK_TRUE,5000000000ULL));
+    auto dst=static_cast<uint32_t*>(s.mapped);
+    auto src=static_cast<const uint32_t*>(pixels);
+    // Windows DIB 给出 BGRA，SDK 的同格式输入和输出统一使用 RGBA8。
+    for (size_t i = 0; i < size_t(s.input.width) * s.input.height; ++i) {
+        dst[i] = 0xff000000u | (src[i] & 0xff00u) | ((src[i] & 255) << 16) | ((src[i] >> 16) & 255);
+    }
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    checkVk(vkBeginCommandBuffer(s.cmd,&begin));
+    auto barrier=[&](unsigned i,VkImageLayout from,VkImageLayout to,VkAccessFlags before,VkAccessFlags after) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.image=f.images[i];
+        b.oldLayout=from;
+        b.newLayout=to;
+        b.srcAccessMask=before;
+        b.dstAccessMask=after;
+        b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+        vkCmdPipelineBarrier(s.cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0,0,nullptr,0,nullptr,1,&b);
+    };
+    constexpr auto write=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier(0,VK_IMAGE_LAYOUT_UNDEFINED,write,0,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    copy.imageExtent={s.input.width,s.input.height,1};
+    vkCmdCopyBufferToImage(s.cmd,s.upload,f.images[0],write,1,&copy);
+    barrier(0,write,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_ACCESS_TRANSFER_WRITE_BIT,VK_ACCESS_SHADER_READ_BIT);
+    FxRtInputVk in{};
+    f.input(in,pts,reset);
+    in.width=s.input.width;
+    in.height=s.input.height;
+    in.format=VK_FORMAT_R8G8B8A8_UNORM;
+    in.commands=s.cmd;
+    in.current=f.images[0];
+    for (unsigned i = 1; i < f.factor; ++i) {
+        in.outputs[i-1]=f.images[i];
+        barrier(i,VK_IMAGE_LAYOUT_UNDEFINED,VK_IMAGE_LAYOUT_GENERAL,0,VK_ACCESS_SHADER_WRITE_BIT);
+    }
+    FxRtResult out{sizeof out};
+    int rc=f.api.record(f.stream,&in,&out);
+    if (rc < 0) {
+        f.check(rc);
+    }
+    if (rc == FXRT_NOT_READY) {
+        checkVk(vkEndCommandBuffer(s.cmd));
+        return 0;
+    }
+    for (unsigned i = 1; i < f.factor; ++i) {
+        barrier(i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+    }
+    try {
+        checkVk(vkEndCommandBuffer(s.cmd));
+        VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        submit.commandBufferCount=1;
+        submit.pCommandBuffers=&s.cmd;
+        checkVk(vkResetFences(s.device,1,&s.fence));
+        checkVk(vkQueueSubmit(s.queue,1,&submit,s.fence));
+    } catch (...) {
+        f.api.cancel(f.stream,0);
+        throw;
+    }
+    f.check(f.api.submitted(f.stream,0,s.fence));
+    // 呈现也复用这条围栏。先等 GPU 写完并归还 SDK 的槽，才能重置围栏。
+    checkVk(vkWaitForFences(s.device,1,&s.fence,VK_TRUE,5000000000ULL));
+    f.check(f.api.retire(f.stream,0));
+    f.timing(f.api,f.stream);
+    return out.validMask & in.outputMask;
+}
 #endif
+#ifdef _WIN32
+VulkanOutput::VulkanOutput(std::shared_ptr<VulkanDevice>& cache,uintptr_t window,unsigned width,unsigned height,bool vsync,float scale)
+#else
 VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigned height,bool vsync,float scale)
+#endif
     : state(std::make_unique<State>()) {
     auto& s=*state;
     s.input={width,height};
@@ -114,15 +302,30 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
 #endif
     const char* extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,platform};
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+#ifdef _WIN32
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion=VK_API_VERSION_1_1;
+    ci.pApplicationInfo=&app;
+#endif
     ci.enabledExtensionCount=2;
     ci.ppEnabledExtensionNames=extensions;
-    checkVk(vkCreateInstance(&ci,nullptr,&s.instance));
 #ifdef _WIN32
+    if (cache && cache->device && vkDeviceWaitIdle(cache->device) != VK_SUCCESS) {
+        cache.reset();
+    }
+    if (!cache) {
+        auto next=std::make_shared<VulkanDevice>();
+        checkVk(vkCreateInstance(&ci,nullptr,&next->instance));
+        cache=std::move(next);
+    }
+    s.owner=cache;
+    s.instance=cache->instance;
     VkWin32SurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     surface.hinstance=GetModuleHandleW(nullptr);
     surface.hwnd=reinterpret_cast<HWND>(window);
     checkVk(vkCreateWin32SurfaceKHR(s.instance,&surface,nullptr,&s.surface));
 #else
+    checkVk(vkCreateInstance(&ci,nullptr,&s.instance));
     VkXlibSurfaceCreateInfoKHR surface{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
     surface.dpy=static_cast<Display*>(display);
     surface.window=window;
@@ -170,7 +373,26 @@ VulkanOutput::VulkanOutput(void* display,uintptr_t window,unsigned width,unsigne
     dc.queueCreateInfoCount=dc.enabledExtensionCount=1;
     dc.pQueueCreateInfos=&q;
     dc.ppEnabledExtensionNames=&ext;
+#ifdef _WIN32
+    // 新窗口可能位于另一块卡上。先照常查询呈现能力，再决定能否复用原队列。
+    VkPhysicalDeviceFeatures supported{},enabled{};
+    vkGetPhysicalDeviceFeatures(physical,&supported);
+    enabled.shaderStorageImageWriteWithoutFormat=supported.shaderStorageImageWriteWithoutFormat;
+    dc.pEnabledFeatures=&enabled;
+    if (!cache->device || cache->physical != physical || cache->family != family) {
+        VkDevice next{};
+        checkVk(vkCreateDevice(physical,&dc,nullptr,&next));
+        if (cache->device) {
+            vkDestroyDevice(cache->device, nullptr);
+        }
+        cache->device=next;
+        cache->physical=physical;
+        cache->family=family;
+    }
+    s.device=cache->device;
+#else
     checkVk(vkCreateDevice(physical,&dc,nullptr,&s.device));
+#endif
     vkGetDeviceQueue(s.device,family,0,&s.queue);
     VkSurfaceCapabilitiesKHR caps{};
     checkVk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,s.surface,&caps));
@@ -260,7 +482,9 @@ void VulkanOutput::present(const void* bgra,unsigned pitch,ScaleFilter filter,fl
     auto& s=*state;
     bool shader=filter>=ScaleFilter::Enhance;
 #ifdef CHI_FILTERS
-    if (filter>ScaleFilter::Nis) throw std::runtime_error("Invalid Vulkan filter");
+    if (filter > ScaleFilter::Lanczos) {
+        throw std::runtime_error("Invalid Vulkan filter");
+    }
 #else
     if (shader) throw std::runtime_error("Vulkan filters unavailable");
 #endif
@@ -302,6 +526,16 @@ void VulkanOutput::present(const void* bgra,unsigned pitch,ScaleFilter filter,fl
             s.previous=nullptr;
         }
     }
+#endif
+#ifdef _WIN32
+    if (s.fx && s.phase) {
+        VkImageBlit region{};
+        region.srcSubresource=region.dstSubresource=copy.imageSubresource;
+        region.srcOffsets[1]=region.dstOffsets[1]={int(s.input.width),int(s.input.height),1};
+        vkCmdBlitImage(s.cmd,s.fx->images[s.phase],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       s.image,write,1,&region,VK_FILTER_NEAREST);
+        s.phase=0;
+    } else
 #endif
     vkCmdCopyBufferToImage(s.cmd,source,s.image,write,1,&copy);
 #ifdef CHI_FILTERS

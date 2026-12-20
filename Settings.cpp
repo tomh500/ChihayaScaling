@@ -13,35 +13,50 @@ namespace chihaya {
 namespace {
 const Json defaults = Json::parse(R"({
     "Generate":true, "Sharp":true, "Full":true, "Mode":0, "Target":120, "Fast":false,
-    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":false, "Cursor":false,
+    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":true, "Cursor":false,
     "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
     "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
     "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":1, "Corner":0, "Color":0,
-    "CustomPreset":false,
+    "CustomPreset":false, "Fsr3Upscale":false, "Fsr3Generate":false,
     "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
-    "Independent":false, "PointerScale":100, "ProcessName":null, "WindowKey":null,
-    "SuperResolutionEnabled":true, "FrameModel":0, "MotionSize":0, "BlendMode":0,
+    "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
+    "SuperResolutionEnabled":true, "FrameModel":1, "MotionSize":0, "BlendMode":0,
+    "FrameEngine":0, "FluxModel":0, "RifeModel":0, "FxMode":0, "FxVersion":0, "FxBackend":0, "FxWide":false, "FxPixel":false,
+    "Backend":0, "Autotune":false, "AnchorMode":0, "Crosswind":false, "Vernier":false,
+    "NativeHdr":false, "Ladder":false, "Warmup":false, "SlicePair":false, "EvenSource":false,
+    "HalfFast":false, "AutoSpread":false, "Arrival":false,
     "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
     "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
     "Countdown":0, "Regions":null, "Crop":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
     "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"auto"
 })");
 
-bool between(const Json& n, int min, int max) { return n.is_number_integer() && n >= min && n <= max; }
-bool validRect(const Json& r) {
-    if (!r.is_array() || r.size() != 4) return false;
-    for (auto& v : r)
-        if (!between(v, 0, 10000)) return false;
+bool between(const Json &n, int min, int max) {
+    return n.is_number_integer() && n >= min && n <= max;
+}
+bool validRect(const Json &r) {
+    if (!r.is_array() || r.size() != 4) {
+        return false;
+    }
+    for (auto &v : r) {
+        if (!between(v, 0, 10000)) {
+            return false;
+        }
+    }
     return r[0] < r[2] && r[1] < r[3];
 }
 void require(bool ok) {
-    if (!ok) throw std::runtime_error("badProfile");
+    if (!ok) {
+        throw std::runtime_error("badProfile");
+    }
 }
 } // namespace
 
-CropRect resolveCrop(const Json& crop, int w, int h) {
-    if (!validRect(crop) || w <= 0 || h <= 0) return {0, 0, w, h};
+CropRect resolveCrop(const Json &crop, int w, int h) {
+    if (!validRect(crop) || w <= 0 || h <= 0) {
+        return {0, 0, w, h};
+    }
     auto axis = [](int a, int b, int size) {
         int first = MulDiv(a, size, 10000), end = MulDiv(b, size, 10000);
         int minimum = std::min(64, size);
@@ -57,46 +72,106 @@ CropRect resolveCrop(const Json& crop, int w, int h) {
     return {x, y, width, height};
 }
 
-Json settings(const Json& profile) {
+Json settings(const Json &profile) {
     require(profile.is_object());
     auto s = defaults;
     s.update(profile);
-    for (auto& [key, def] : defaults.items()) {
-        auto& v = s.at(key);
-        if (def.is_boolean()) require(v.is_boolean());
-        if (def.is_number_integer()) require(between(v, INT_MIN, INT_MAX));
-        if ((def.is_null() || def.is_string()) && key != "Rows" && key != "Regions" && key != "Crop")
+    for (auto &[key, def] : defaults.items()) {
+        auto &v = s.at(key);
+        if (def.is_boolean()) {
+            require(v.is_boolean());
+        }
+        if (def.is_number_integer()) {
+            require(between(v, INT_MIN, INT_MAX));
+        }
+        if ((def.is_null() || def.is_string()) && key != "Rows" && key != "Regions" && key != "Crop") {
             require(v.is_string() || v.is_null());
+        }
     }
     struct Range {
-        const char* name;
+        const char *name;
         int min, max;
     };
-    static constexpr Range ranges[] = {
-        {"Schema", 1, 1},      {"Mode", 0, 4},       {"FrameModel", 0, 2},     {"MotionSize", 0, 6},
-        {"Filter", -1, 6},     {"Target", 24, 360},  {"Depth", 1, 3},          {"Latency", 1, 3},
-        {"Osd", 0, 2},         {"Font", 12, 36},     {"Alpha", 0, 100},        {"Fov", 10, 170},
-        {"Countdown", 0, 15},  {"Ratio", 0, 4},      {"Sync", 0, 2},           {"MotionPasses", 0, 4},
-        {"RepairMode", 0, 3},  {"Trajectory", 0, 2}, {"RenderPath", 0, 2},     {"LinearTime", 0, 2},
-        {"BlendMode", 0, 2},   {"Strength", 0, 100}, {"WarpStrength", 0, 100}, {"PointerScale", 50, 300},
-        {"CaptureCard", 0, 2}, {"Transfer", 0, 2},   {"TransferLimit", 0, 2},  {"Gpu", 0, 2},
-        {"Corner", 0, 3},      {"Color", 0, 2}};
-    for (auto [key, lo, hi] : ranges) require(between(s[key], lo, hi));
+    static constexpr Range ranges[] = {{"FrameEngine", 0, 4},
+                                       {"FluxModel", 0, 1},
+                                       {"RifeModel", 0, 1},
+                                       {"FxMode", 0, 2},
+                                       {"FxVersion", 0, 2},
+                                       {"FxBackend", 0, 2},
+                                       {"Schema", 1, 1},
+                                       {"Mode", 0, 4},
+                                       {"FrameModel", 0, lsfg4Id},
+                                       {"MotionSize", 0, 9},
+                                       {"Filter", -1, lastLsFilter},
+                                       {"Target", 24, 360},
+                                       {"Depth", 1, 3},
+                                       {"Latency", 1, 3},
+                                       {"Osd", 0, 2},
+                                       {"Font", 12, 36},
+                                       {"Alpha", 0, 100},
+                                       {"Fov", 10, 170},
+                                       {"Countdown", 0, 15},
+                                       {"Ratio", 0, 4},
+                                       {"Sync", 0, 2},
+                                       {"MotionPasses", 0, 4},
+                                       {"RepairMode", 0, 3},
+                                       {"Trajectory", 0, 2},
+                                       {"RenderPath", 0, 2},
+                                       {"LinearTime", 0, 2},
+                                       {"BlendMode", 0, 2},
+                                       {"Strength", 0, 100},
+                                       {"WarpStrength", 0, 100},
+                                       {"PointerScale", 50, 300},
+                                       {"CaptureCard", 0, 2},
+                                       {"Transfer", 0, 2},
+                                       {"TransferLimit", 0, 2},
+                                       {"Gpu", 0, 2},
+                                       {"Corner", 0, 3},
+                                       {"Color", 0, 2},
+                                       {"Backend", 0, 1},
+                                       {"AnchorMode", 0, 3}};
+    for (auto [key, lo, hi] : ranges) {
+        require(between(s[key], lo, hi));
+    }
+    if (s["FrameEngine"] == 2) {
+        s["FrameEngine"] = 1;
+        s["FxVersion"] = 1;
+    }
     require(s["Renderer"] == "auto" || s["Renderer"] == "dx12" || s["Renderer"] == "dx11-enhanced" ||
             s["Renderer"] == "dx11" || s["Renderer"] == "vulkan");
+    if (s["Cursor"] == true) {
+        s["Independent"] = false;
+    }
+    if (s["Renderer"] == "auto" && s["Backend"] == 1) {
+        s["Renderer"] = "vulkan";
+    }
+    s["Backend"] = int(s["Renderer"] == "vulkan");
     if (!s["GpuId"].is_null()) {
         static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
     }
-    auto& rows = s["Rows"];
+    auto &rows = s["Rows"];
     require(rows.is_null() || (rows.is_array() && rows.size() <= 4));
-    for (auto& row : rows) require(between(row, 0, 7));
-    auto& regions = s["Regions"];
+    for (auto &row : rows) {
+        require(between(row, 0, 7));
+    }
+    auto &regions = s["Regions"];
     require(regions.is_null() || (regions.is_array() && regions.size() <= 16));
-    for (auto& r : regions) require(validRect(r));
+    for (auto &r : regions) {
+        require(validRect(r));
+    }
     require(s["Crop"].is_null() || validRect(s["Crop"]));
-    if (s["Crop"] == Json{0, 0, 10000, 10000}) s["Crop"] = nullptr;
-    if (s["Filter"] == -1) s["Filter"] = s["Nearest"] == true ? 2 : s["Sharp"] == true ? 0 : 1;
+    if (s["Crop"] == Json{0, 0, 10000, 10000}) {
+        s["Crop"] = nullptr;
+    }
+    if (s["Filter"] == -1) {
+        s["Filter"] = 1;
+        if (s["Nearest"] == true) {
+            s["Filter"] = 2;
+        } else if (s["Sharp"] == true) {
+            s["Filter"] = 0;
+        }
+    }
     s["Nearest"] = s["Filter"] == 2;
     s["Sharp"] = s["Filter"] == 0;
     return s;
@@ -105,24 +180,44 @@ Json settings(const Json& profile) {
 Json preset(Json s, int index) {
     s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
-    for (auto key :
-         {"Full", "SuperResolutionEnabled", "Generate", "RenderPath", "LinearTime", "MotionPasses", "RepairMode",
-          "Smart", "FollowRefresh", "SceneGuard", "Warp", "MiddleWarp", "Ratio", "BlendMode", "HudPin", "Trajectory"})
+    for (auto key : {"Full",         "SuperResolutionEnabled",
+                     "Generate",     "FrameEngine",
+                     "RenderPath",   "LinearTime",
+                     "MotionPasses", "RepairMode",
+                     "Smart",        "FollowRefresh",
+                     "SceneGuard",   "Warp",
+                     "MiddleWarp",   "Ratio",
+                     "BlendMode",    "HudPin",
+                     "Trajectory",   "Cursor",
+                     "Independent",  "AnchorMode",
+                     "Crosswind",    "Vernier",
+                     "NativeHdr",    "Ladder",
+                     "Warmup",       "SlicePair",
+                     "EvenSource",   "HalfFast",
+                     "AutoSpread",   "Arrival"}) {
         s[key] = defaults.at(key);
+    }
     struct Preset {
         int model, size, mode, target, latency, depth, sync, filter, strength;
     };
-    static constexpr Preset options[] = {{2, 2, 0, 144, 1, 2, 1, 1, 0},
-                                         {2, 3, 0, 120, 1, 3, 0, 0, 85},
+    static constexpr Preset options[] = {{1, 2, 0, 144, 1, 2, 1, 1, 0},
+                                         {1, 3, 0, 120, 1, 3, 0, 0, 85},
                                          {1, 1, 1, 120, 2, 3, 0, 4, 60},
-                                         {1, 1, 0, 60, 3, 3, 0, 3, 0}};
+                                         {1, 0, 1, 60, 3, 3, 0, 3, 0}};
     require(index >= 0 && index < 4);
     auto p = options[index];
+    if (index == 0) {
+        s.update({{"FrameEngine", 1}, {"FxMode", 0}, {"FxVersion", 0}});
+    } else if (index == 3) {
+        s.update({{"FrameEngine", 4}, {"RifeModel", 0}});
+    }
     s.update({{"FrameModel", p.model},
+              {"Fsr3Upscale", false},
+              {"Fsr3Generate", false},
               {"MotionSize", p.size},
               {"Mode", p.mode},
               {"Target", p.target},
-              {"Fast", index < 2},
+              {"Fast", index != 2},
               {"Responsive", index == 0},
               {"Latency", p.latency},
               {"Depth", p.depth},
@@ -130,99 +225,198 @@ Json preset(Json s, int index) {
               {"Filter", p.filter},
               {"Strength", p.strength},
               {"HudPin", index != 3},
-              {"Trajectory", index == 3 ? 1 : 0}});
+              {"Trajectory", int(index == 3)}});
     return settings(s);
 }
 
-Json request(const Json& profile) {
+Json request(const Json &profile) {
     auto s = settings(profile);
+    // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
+    bool fx = s["Generate"] == true && s["FrameEngine"] == 1 && s["Fsr3Generate"] != true;
+    bool flux = s["FrameEngine"] == 3 && s["Fsr3Generate"] != true;
+    bool rife = s["Generate"] == true && s["FrameEngine"] == 4 && s["Fsr3Generate"] != true;
+    bool ai = fx && s["FxVersion"] == 2;
+    bool dx11 = fx && (ai || s["FxBackend"] == 1);
+    // 切到独立的引擎时保留用户存档的 LS 选择，仅在发给本次会话的副本里清除。
+    if ((fx || s["Fsr3Generate"] == true) && s["FrameModel"] >= firstLsfg) {
+        s["FrameModel"] = 1;
+    }
+    if (s["Fsr3Upscale"] == true) {
+        s["Filter"] = 1;
+    }
+    const char *engine = "flyhigh";
+    if (fx) {
+        engine = "frayxel";
+        bool vk = !ai && s["FxBackend"] == 2;
+        if (vk) {
+            s["Renderer"] = "vulkan";
+        } else {
+            s["Renderer"] = "dx12";
+        }
+        s["Backend"] = int(vk);
+        s["Mode"] = 0;
+        if (!ai && s["FxMode"] != 0) {
+            s["Mode"] = s["FxMode"].get<int>() + 1;
+        }
+        for (auto key : {"Hdr", "Warp", "Autotune", "Smart", "FollowRefresh"}) {
+            s[key] = false;
+        }
+    }
+    if (rife) {
+        for (auto key : {"Hdr", "Warp", "Autotune", "Smart"}) {
+            s[key] = false;
+        }
+        if (s["Mode"] == 4) {
+            s["Mode"] = 1;
+        }
+    }
     int mode = s["Mode"], sync = s["Sync"];
-    int filter = s["SuperResolutionEnabled"] == true ? s["Filter"].get<int>() : 1;
+    int filter = 1;
+    double sharpness = 0;
+    if (s["SuperResolutionEnabled"] == true) {
+        filter = s["Filter"];
+        sharpness = s["Strength"].get<int>() / 100.;
+    }
+    int factor = 2;
+    if (mode == 2 || mode == 3) {
+        factor = mode + 1;
+    }
     bool dxgi = s["Dxgi"];
-    auto pick = [&](const char* key, Json choices) { return choices.at(s[key].get<size_t>()); };
-    auto flag = [&](const char* key) { return pick(key, {nullptr, true, false}); };
+    auto pick = [&](const char *key, Json choices) {
+        return choices.at(s[key].get<size_t>());
+    };
+    auto flag = [&](const char *key) {
+        return pick(key, {nullptr, true, false});
+    };
     Json gpu = s["GpuId"];
-    if (gpu.is_null()) gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
-    return {{"command", "start"},
-            {"renderer", s["Renderer"]},
-            {"dxgi", dxgi},
-            {"crop", s["Crop"]},
-            {"hdr", !dxgi && s["Hdr"] == true},
-            {"screen", s["Screen"]},
-            {"osd", s["Osd"]},
-            {"osd_rows", s["Rows"]},
-            {"static_hud", s["StaticHud"]},
-            {"corner", s["Corner"]},
-            {"color", s["Color"]},
-            {"font", s["Font"]},
-            {"opacity", s["Alpha"]},
-            {"filter", filter},
-            {"strength", s["SuperResolutionEnabled"] == true ? s["Strength"].get<int>() / 100. : 0.},
-            {"warp_strength", s["WarpStrength"].get<int>() / 100.},
-            {"responsive", s["Responsive"]},
-            {"nearest", filter == 2},
-            {"sharp", filter == 0},
-            {"factor", mode == 2   ? 3
-                       : mode == 3 ? 4
-                                   : 2},
-            {"warp", s["Warp"]},
-            {"fov", s["Fov"]},
-            {"pacer", mode == 4},
-            {"fg", s["Generate"]},
-            {"full", s["Full"]},
-            {"adaptive", mode == 1},
-            {"model", pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s"})},
-            {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1})},
-            {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
-            {"fast_render", flag("RenderPath")},
-            {"linear", flag("LinearTime")},
-            {"passes", s["MotionPasses"].get<int>() - 1},
-            {"repair", s["RepairMode"].get<int>() - 1},
-            {"scene", s["SceneGuard"]},
-            {"smart", s["Smart"]},
-            {"follow_refresh", s["FollowRefresh"]},
-            {"regions", s["Regions"]},
-            {"pin", s["HudPin"]},
-            {"middles", s["MiddleWarp"]},
-            {"contrail", pick("Trajectory", {"mouse", "on", "off"})},
-            {"target", s["Target"]},
-            {"fast", s["Fast"]},
-            {"ratio", pick("Ratio", {0, 1, 1.5, 2, -1})},
-            {"vrr", sync == 2},
-            {"nosync", sync == 1},
-            {"latency", s["Latency"]},
-            {"queue", s["Depth"]},
-            {"gpu", gpu},
-            {"capture_gpu", dxgi ? Json(1) : s["CaptureCard"]},
-            {"transfer", s["Transfer"]},
-            {"transfer_size", s["TransferLimit"]},
-            {"gpu_fallback", s["FallbackEnabled"]},
-            {"independent", !dxgi && s["Independent"] == true},
-            {"cursor_scale", s["PointerScale"].get<int>() / 100.},
-            {"clip", s["Clip"]},
-            {"cursor", s["Cursor"]},
-            {"show", s["Show"]}};
+    if (gpu.is_null()) {
+        gpu = pick("Gpu", {nullptr, "high-performance", "low-power"});
+    }
+    // DLL 自行捕获和呈现。仅在请求副本中解除本地 Vulkan 限制，保留切回时的偏好。
+    auto model = pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"});
+    if (flux) {
+        engine = "fluxscale";
+        model = pick("FluxModel", {"fsfg-base", "fsfg-lite"});
+    } else if (rife) {
+        engine = "rife";
+        model = pick("RifeModel", {"rife-v4.22-lite", "rife-v4.26"});
+    }
+    if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
+        s["Renderer"] = "auto";
+        s["Backend"] = 0;
+    }
+    Json captureGpu = s["CaptureCard"];
+    if (dxgi) {
+        captureGpu = 1;
+    }
+    Json result = {{"command", "start"},
+                   {"renderer", s["Renderer"]},
+                   {"backend", pick("Backend", {"dx12", "vulkan"})},
+                   {"autotune", s["Autotune"]},
+                   {"dxgi", dxgi},
+                   {"crop", s["Crop"]},
+                   {"hdr", !dxgi && s["Backend"] == 0 && s["Hdr"] == true},
+                   {"screen", s["Screen"]},
+                   {"osd", s["Osd"]},
+                   {"osd_rows", s["Rows"]},
+                   {"static_hud", s["StaticHud"]},
+                   {"corner", s["Corner"]},
+                   {"color", s["Color"]},
+                   {"font", s["Font"]},
+                   {"opacity", s["Alpha"]},
+                   {"filter", filter},
+                   {"strength", sharpness},
+                   {"warp_strength", s["WarpStrength"].get<int>() / 100.},
+                   {"responsive", s["Responsive"]},
+                   {"nearest", filter == 2},
+                   {"sharp", filter == 0},
+                   {"factor", factor},
+                   {"warp", s["Warp"]},
+                   {"fov", s["Fov"]},
+                   {"pacer", mode == 4},
+                   {"fg", s["Generate"]},
+                   {"fg_engine", engine},
+                   {"fx_ai", ai},
+                   {"fx_dx11", dx11},
+                   {"fx_performance", fx && s["FxVersion"] == 1},
+                   {"fx_wide", dx11 && !ai && s["FxWide"] == true},
+                   {"fx_pixel", dx11 && !ai && s["FxPixel"] == true},
+                   {"full", s["Full"]},
+                   {"adaptive", mode == 1},
+                   {"model", model},
+                   {"internal", pick("MotionSize", {0, 2, 360, 480, 600, 800, 1, 288, 240, 192})},
+                   {"blend", pick("BlendMode", {"fh_v1", "soft", "decisive"})},
+                   {"fast_render", flag("RenderPath")},
+                   {"linear", flag("LinearTime")},
+                   {"anchor", pick("AnchorMode", {"auto", "hold", "contours", "off"})},
+                   {"crosswind", s["Crosswind"]},
+                   {"vernier", s["Vernier"]},
+                   {"native_hdr", s["NativeHdr"]},
+                   {"ladder", s["Ladder"]},
+                   {"warmup", s["Warmup"]},
+                   {"slice_pair", s["SlicePair"]},
+                   {"even_source", s["EvenSource"]},
+                   {"half_fast", s["HalfFast"]},
+                   {"auto_spread", s["AutoSpread"]},
+                   {"arrival", s["Arrival"]},
+                   {"passes", s["MotionPasses"].get<int>() - 1},
+                   {"repair", s["RepairMode"].get<int>() - 1},
+                   {"scene", s["SceneGuard"]},
+                   {"smart", s["Smart"]},
+                   {"follow_refresh", s["FollowRefresh"]},
+                   {"regions", s["Regions"]},
+                   {"pin", s["HudPin"]},
+                   {"middles", s["MiddleWarp"]},
+                   {"contrail", pick("Trajectory", {"mouse", "on", "off"})},
+                   {"target", s["Target"]},
+                   {"fast", s["Fast"]},
+                   {"ratio", pick("Ratio", {0, 1, 1.5, 2, -1})},
+                   {"vrr", sync == 2},
+                   {"nosync", sync == 1},
+                   {"latency", s["Latency"]},
+                   {"queue", s["Depth"]},
+                   {"gpu", gpu},
+                   {"capture_gpu", captureGpu},
+                   {"transfer", s["Transfer"]},
+                   {"transfer_size", s["TransferLimit"]},
+                   {"gpu_fallback", s["FallbackEnabled"]},
+                   {"independent", (!dxgi || s["Full"] == true) && s["Independent"] == true},
+                   {"cursor_scale", s["PointerScale"].get<int>() / 100.},
+                   {"clip", s["Clip"]},
+                   {"cursor", s["Cursor"]},
+                   {"show", s["Show"]}};
+    // 独立字段保留已有滤镜与模型编号，旧配置的协议结果不增加新键。
+    if (s["SuperResolutionEnabled"] == true && s["Fsr3Upscale"] == true) {
+        result["fsr3_upscale"] = true;
+    }
+    if (s["Generate"] == true && s["Fsr3Generate"] == true) {
+        result["fsr3_generate"] = true;
+    }
+    return result;
 }
 
 namespace {
-void emitYaml(YAML::Emitter& out, const Json& value) {
+void emitYaml(YAML::Emitter &out, const Json &value) {
     if (value.is_object()) {
         out << YAML::Block << YAML::BeginMap;
-        for (auto& [key, child] : value.items()) {
+        for (auto &[key, child] : value.items()) {
             out << YAML::Key;
             if (key.empty() || key.front() < 'A' || key.front() > 'Z' ||
-                key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != key.npos)
+                key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != key.npos) {
                 out << YAML::DoubleQuoted;
+            }
             out << key << YAML::Value;
             emitYaml(out, child);
         }
         out << YAML::EndMap;
     } else if (value.is_array()) {
         out << YAML::Block << YAML::BeginSeq;
-        for (auto& child : value) emitYaml(out, child);
+        for (auto &child : value) {
+            emitYaml(out, child);
+        }
         out << YAML::EndSeq;
     } else if (value.is_string()) {
-        out << YAML::DoubleQuoted << value.get_ref<const std::string&>();
+        out << YAML::DoubleQuoted << value.get_ref<const std::string &>();
     } else if (value.is_null()) {
         out << YAML::Null;
     } else {
@@ -231,25 +425,38 @@ void emitYaml(YAML::Emitter& out, const Json& value) {
 }
 
 // Aliases may refer to a large subtree, or even back to an ancestor.
-Json decodeYaml(const YAML::Node& n, size_t& budget, unsigned depth = 0) {
+Json decodeYaml(const YAML::Node &n, size_t &budget, unsigned depth = 0) {
     require(depth <= 24 && budget >= 1 + n.Scalar().size());
     budget -= 1 + n.Scalar().size();
-    if (n.IsNull()) return nullptr;
+    if (n.IsNull()) {
+        return nullptr;
+    }
     if (n.IsScalar()) {
-        const auto& text = n.Scalar();
-        if (n.Tag() == "!" || n.Tag() == "tag:yaml.org,2002:str") return text;
-        if (text == "true" || text == "True" || text == "TRUE") return true;
-        if (text == "false" || text == "False" || text == "FALSE") return false;
+        const auto &text = n.Scalar();
+        if (n.Tag() == "!" || n.Tag() == "tag:yaml.org,2002:str") {
+            return text;
+        }
+        if (text == "true" || text == "True" || text == "TRUE") {
+            return true;
+        }
+        if (text == "false" || text == "False" || text == "FALSE") {
+            return false;
+        }
         if (!text.empty() && std::string_view("-0123456789").find(text.front()) != std::string_view::npos) {
             auto v = Json::parse(text, nullptr, false);
-            if (v.is_number()) return v;
+            if (v.is_number()) {
+                return v;
+            }
         }
         return text;
     }
-    Json result = n.IsMap() ? Json::object() : Json::array();
+    Json result = Json::array();
+    if (n.IsMap()) {
+        result = Json::object();
+    }
     for (auto it = n.begin(); it != n.end(); ++it) {
         if (n.IsMap()) {
-            auto& key = it->first.Scalar();
+            auto &key = it->first.Scalar();
             require(it->first.IsScalar() && budget >= key.size() && !result.contains(key));
             budget -= key.size();
             result[key] = decodeYaml(it->second, budget, depth + 1);
@@ -261,28 +468,30 @@ Json decodeYaml(const YAML::Node& n, size_t& budget, unsigned depth = 0) {
 }
 } // namespace
 
-std::string profileYaml(const Json& profile) {
+std::string profileYaml(const Json &profile) {
     YAML::Emitter out;
     emitYaml(out, profile);
     require(out.good());
     return std::string(out.c_str(), out.size()) + "\n";
 }
 
-Json readDocument(const fs::path& path, size_t limit) {
+Json readDocument(const fs::path &path, size_t limit) {
     require(fs::file_size(path) <= limit);
     std::ifstream input(path, std::ios::binary);
-    if (path.extension() == L".json" || path.stem().extension() == L".json") return Json::parse(input);
+    if (path.extension() == L".json" || path.stem().extension() == L".json") {
+        return Json::parse(input);
+    }
     auto docs = YAML::LoadAll(input);
     require(docs.size() == 1);
     return decodeYaml(docs.front(), limit);
 }
 
-Json readProfile(const fs::path& path) {
+Json readProfile(const fs::path &path) {
     auto s = readDocument(path, 262144);
     require(s.contains("Generate"));
     return settings(s);
 }
-static void replaceDocument(const fs::path& path, const Json& document, const fs::path& backup) {
+static void replaceDocument(const fs::path &path, const Json &document, const fs::path &backup) {
     auto tmp = path.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     try {
         std::ofstream out;
@@ -304,38 +513,55 @@ static void replaceDocument(const fs::path& path, const Json& document, const fs
         throw;
     }
 }
-Json loadProfile(const fs::path& path) {
+Json loadProfile(const fs::path &path) {
     try {
         return readProfile(path);
-    } catch (const std::exception&) {
+    } catch (const std::exception &) {
         auto s = readProfile(path.wstring() + L".bak");
         replaceDocument(path, s, path.wstring() + L".corrupt-" + std::to_wstring(GetTickCount64()));
         return s;
     }
 }
-void saveDocument(const fs::path& path, const Json& document) {
-    if (path.has_parent_path()) fs::create_directories(path.parent_path());
+void saveDocument(const fs::path &path, const Json &document) {
+    if (path.has_parent_path()) {
+        fs::create_directories(path.parent_path());
+    }
     replaceDocument(path, document, path.wstring() + L".bak");
 }
-void saveProfile(const fs::path& path, const Json& profile) {
+void saveProfile(const fs::path &path, const Json &profile) {
     saveDocument(path, settings(profile));
 }
 
-Config::Config(const Json& j) {
+Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
-    if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000})
+    if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000}) {
         crop = j.at("crop");
-    requestedRenderer = j.value("renderer", "auto");
+    }
+    requestedRenderer = j.value("renderer", j.value("backend", "auto"));
+    autotune = j.value("autotune", false);
+    tuneCache = j.value("tune_cache", "");
     automaticRenderer = requestedRenderer == "auto";
-    renderer = automaticRenderer ? "dx11-enhanced" : requestedRenderer;
+    renderer = requestedRenderer;
+    if (automaticRenderer) {
+        renderer = "dx11-enhanced";
+    }
     require(automaticRenderer || renderer == "dx12" || renderer == "dx11-enhanced" || renderer == "dx11"
 #ifdef CHI_VULKAN
             || renderer == "vulkan"
 #endif
     );
-    if (j.contains("regions") && j.at("regions").is_array()) regions = j.at("regions");
-    model = j.value("model", "flyhighfg");
+    if (j.contains("regions") && j.at("regions").is_array()) {
+        regions = j.at("regions");
+    }
+    model = "flyhighfg";
+    if (j.contains("model") && j.at("model").is_string()) {
+        model = j.at("model");
+    } else if (j.value("fg_engine", "") == "fluxscale") {
+        model = "fsfg-base";
+    } else if (j.value("fg_engine", "") == "rife") {
+        model = "rife-v4.22-lite";
+    }
     responsive = j.value("responsive", false);
     followRefresh = j.value("follow_refresh", false);
     clip = j.value("clip", false);
@@ -350,65 +576,234 @@ Config::Config(const Json& j) {
     transfer = std::clamp(j.value("transfer", 0), 0, 2);
     // Renderer selection does not override an explicitly requested copy queue.
     // The compatibility UI always selects CPU transfer for plain DX11.
-    if (renderer == "dx11" && transfer == 0) transfer = 1;
+    if (renderer == "dx11" && transfer == 0) {
+        transfer = 1;
+    }
     int limitIndex = j.value("transfer_size", 0);
-    limit = limitIndex == 1 ? 1440 : limitIndex == 2 ? 1080 : 0;
+    limit = 0;
+    if (limitIndex == 1) {
+        limit = 1440;
+    } else if (limitIndex == 2) {
+        limit = 1080;
+    }
     fallback = j.value("gpu_fallback", true);
-    if (j.contains("gpu") && j.at("gpu").is_string()) gpu = j.at("gpu");
-    if (j.contains("screen") && j.at("screen").is_string()) screen = j.at("screen");
-    if (j.contains("osd_rows") && j.at("osd_rows").is_array())
-        for (auto& row : j.at("osd_rows"))
-            if (between(row, 0, 7) && rows.size() < 4) rows.push_back(row);
-    if (rows.empty()) rows = {0, 1, 2, 3};
+    if (j.contains("gpu") && j.at("gpu").is_string()) {
+        gpu = j.at("gpu");
+    }
+    if (j.contains("screen") && j.at("screen").is_string()) {
+        screen = j.at("screen");
+    }
+    if (j.contains("osd_rows") && j.at("osd_rows").is_array()) {
+        for (auto &row : j.at("osd_rows")) {
+            if (between(row, 0, 7) && rows.size() < 4) {
+                rows.push_back(row);
+            }
+        }
+    }
+    if (rows.empty()) {
+        rows = {0, 1, 2, 3};
+    }
     fast = j.value("fast", false);
     pin = j.value("pin", true);
     staticHud = j.value("static_hud", false);
     contrail = j.value("contrail", "mouse") != "off";
     auto blend = j.value("blend", "fh_v1");
-    bool quick = j.contains("fast_render") && j.at("fast_render").is_boolean() ? j.at("fast_render").get<bool>() : fast;
-    linear = quick && (j.contains("linear") && j.at("linear").is_boolean() ? j.at("linear").get<bool>() : fast);
+    auto overrideFlag = [&](const char *key) {
+        if (j.contains(key) && j.at(key).is_boolean()) {
+            return j.at(key).get<bool>();
+        }
+        return fast;
+    };
+    bool quick = isFsfg(model) || (!isRife(model) && overrideFlag("fast_render"));
+    linear = quick && overrideFlag("linear");
     coherent = quick && blend != "decisive" && blend != "soft";
     decisive = blend == "decisive" || coherent;
     internal = j.value("internal", 0);
-    passes = std::clamp(j.value("passes", 0), 0, 3);
+    ladder = j.value("ladder", false) && model == "flyhighfg2";
+    warmup = ladder || j.value("warmup", false);
+    int k = j.value("passes", -1);
+    // 快速预设缺省 K=1，显式的 0 才是要求自动选择。FG2 的档位搜索另行接管 K。
+    if (k < 0 || k > 3) {
+        k = int(fast);
+    }
+    int maxPasses = 3;
+    if (ladder) {
+        maxPasses = 0;
+    } else if (model == "flyhighfg2s") {
+        maxPasses = 1;
+    } else if (model == "flyhighfg2") {
+        maxPasses = 2;
+    }
+    passes = std::min(k, maxPasses);
+    crosswind = linear && j.value("crosswind", false);
+    vernier = linear && j.value("vernier", false);
+    // FSFG 使用一次解码和软融合。只覆盖会话副本，保留切回 FlyHigh 时的设置。
+    if (isFsfg(model)) {
+        passes = 1;
+        coherent = false;
+        decisive = false;
+        crosswind = false;
+        vernier = false;
+        contrail = false;
+        if (internal == 0 || internal == 2) {
+            internal = 480;
+            if (fast) {
+                internal = 240;
+            }
+        }
+    }
+    anchor = j.value("anchor", "auto");
+    if (!quick || !staticHud) {
+        anchor = "off";
+    } else if (anchor != "off" && anchor != "contours" && anchor != "hold") {
+        // FlyHigh 只在搜索档位时为 Auto 试算 Hold，固定档位沿用 Contours。
+        if (passes) {
+            anchor = "contours";
+        } else {
+            anchor = "hold";
+        }
+    }
     smart = j.value("smart", false);
     adaptive = j.value("adaptive", false);
     pacer = j.value("pacer", false);
+    slicePair = pacer && j.value("slice_pair", false);
+    evenSource = pacer && j.value("even_source", false);
+    halfFast = pacer && j.value("half_fast", false);
+    autoSpread = pacer && j.value("auto_spread", false);
+    arrival = pacer && j.value("arrival", false);
     full = j.value("full", false);
     fg = j.value("fg", false);
+    frayxel = fg && j.value("fg_engine", "") == "frayxel";
     cursorWarp = fg && j.value("warp", false);
     sharp = j.value("sharp", false);
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
-    require(!hdr || renderer != "vulkan");
+    if (fg && isRife(model)) {
+        // Vulkan 图目前只注册了 FlyHigh 和 FSFG 的内核。
+        require(renderer != "vulkan");
+        // 协议调用也遵守 RIFE 的限制，保留自适应模式和显式分辨率。
+        hdr = cursorWarp = autotune = smart = pacer = warmup = contrail = pin = false;
+        slicePair = evenSource = halfFast = autoSpread = arrival = false;
+    }
+    nativeHdr = hdr && fg && !cursorWarp && quick && j.value("native_hdr", false);
+    if (!frayxel && hdr && renderer == "vulkan") {
+        throw std::runtime_error("engine.hdrDx12");
+    }
+    if (dxgi && !full) {
+        independent = false;
+    }
     scene = j.value("scene", true);
     captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
     cursor = j.value("cursor", false);
     show = j.value("show", true);
     nosync = j.value("nosync", false);
     vrr = j.value("vrr", false);
-    filter = std::clamp(j.value("filter", 0), 0, 6);
-    factor = std::clamp(j.value("factor", 2), 2, 4);
+    int selected = j.value("filter", 0);
+    scaling = lsFilter(selected);
+    filter = std::clamp(selected, 0, firstLsFilter - 1);
+    if (scaling) {
+        filter = 1;
+    }
+    int maxFactor = 4;
+    if (fg && (model == "lsfg" || model == "lsfg4")) {
+        maxFactor = 20;
+    }
+    factor = std::clamp(j.value("factor", 2), 2, maxFactor);
+    lsFlowScale = std::clamp(j.value("ls_flow_scale", 100), 25, 100);
+    if (frayxel) {
+        fx11 = j.value("fx_dx11", false);
+        fxAi = j.value("fx_ai", false);
+        fxPerformance = j.value("fx_performance", false);
+        fxWide = j.value("fx_wide", false);
+        fxPixel = j.value("fx_pixel", false);
+        if (hdr || pacer || adaptive || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxWide || fxPixel)) ||
+            (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
+            throw std::runtime_error("engine.frayxelMode");
+        }
+        // SDK 的 DX11 采用 D3D11On12，不允许回退到独立的 D3D11 呈现队列。
+        if (renderer != "vulkan") {
+            renderer = "dx12";
+        }
+        automaticRenderer = cursorWarp = autotune = smart = followRefresh = false;
+        regions = Json::array();
+    }
+    // full 控制项目的预览和全屏输出。旧配置未指定 DLL 适配方式时继续保持宽高比。
+    lsFill = j.value("ls_fill", false);
     queue = std::clamp(j.value("queue", 3), 1, 3);
     latency = std::clamp(j.value("latency", 2), 1, 3);
     target = std::clamp(j.value("target", 120.), 24., 360.);
     strength = std::clamp(j.value("strength", 0.85f), 0.f, 1.5f);
     ratio = j.value("ratio", 0.f);
+    fsrUpscale = j.value("fsr3_upscale", false);
+    fsrGenerate = fg && j.value("fsr3_generate", false);
+    if (lossless() && (frayxel || fsr3() || (fg && !isLsfg(model)))) {
+        throw std::runtime_error("engine.lsMix");
+    }
+    if (fsr3()) {
+        if (automaticRenderer) {
+            renderer = "dx12";
+        }
+        if (renderer != "dx12" || hdr || captureOnly || (fsrGenerate && frayxel)) {
+            throw std::runtime_error("engine.fsrMode");
+        }
+    }
+    if (fsrUpscale) {
+        filter = 1;
+        sharp = nearest = false;
+    }
+    if (fsrGenerate) {
+        // AMD 3.x 每对真实帧只生成一个中间帧，不运行 FlyHigh 档位搜索或调优。
+        factor = 2;
+        model = "fsr3";
+        ladder = warmup = autotune = smart = pacer = adaptive = false;
+        staticHud = cursorWarp = contrail = false;
+    }
 }
 
-const char* Config::scaleShader() const {
-    // 两种渲染接口只在启动时选一次着色器。
-    // TODO(Plus)：独立版通过画质验收后，保留加速入口并删除原版 Lanczos 分支。
-    const char* filters[] = {sharp ? "enhance" : "copyFrame", "copyFrame", "copyFrame",
-                             plusOptimizations ? "lanczosPlus" : "lanczos", "easu", "nis", "bicubic"};
+Json Config::frayxelStats(int w, int h, uint64_t bytes) const {
+    const char *version = "Frayxel Standard";
+    if (fxAi) {
+        version = "Frayxel AI";
+    } else if (fxPerformance) {
+        version = "Frayxel Performance";
+    }
+    auto api = renderer;
+    Json imageBytes = bytes;
+    if (fx11) {
+        api = "dx11";
+        imageBytes = nullptr;
+    }
+    return {{"engine", "frayxel"}, {"api", api},       {"model", version},
+            {"width", w},          {"height", h},      {"wide", fxWide},
+            {"pixel", fxPixel},    {"factor", factor}, {"image_bytes", imageBytes},
+            {"plus_nodes", 0}};
+}
+
+const char *Config::scaleShader() const {
+    const char *filters[] = {"copyFrame", "copyFrame", "copyFrame", "lanczos", "easu", "nis", "bicubic"};
+    if (sharp) {
+        filters[0] = "enhance";
+    }
+    if (plusOptimizations) {
+        filters[3] = "lanczosPlus";
+        // Vulkan 只有原版 EASU，状态报告也必须对应实际使用的着色器。
+        if (renderer != "vulkan") {
+            filters[4] = "easuPlus";
+        }
+    }
     return filters[filter];
 }
 
 float fitScale(float w, float h, float a, float b, float ratio) {
     float fit = std::min(w / a, h / b);
-    if (ratio == -1 && fit >= 1) return std::floor(fit);
-    return ratio > 0 ? std::min(fit, ratio) : fit;
+    if (ratio == -1 && fit >= 1) {
+        return std::floor(fit);
+    }
+    if (ratio > 0) {
+        return std::min(fit, ratio);
+    }
+    return fit;
 }
 
 int Budget::choose(double dt, double target) {
@@ -422,7 +817,9 @@ int Budget::choose(double dt, double target) {
     return std::min(1 + extra, factor);
 }
 void Budget::account(double cost, double dt, int produced) {
-    if (!produced) return;
+    if (!produced) {
+        return;
+    }
     if (cost > std::clamp(dt, 8., 50.)) {
         factor = std::max(produced, 2);
         stable = 0;
@@ -432,19 +829,26 @@ void Budget::account(double cost, double dt, int produced) {
     }
 }
 int fitPhases(int n, double period, double pair, double mid) {
-    if (n <= 2 || pair <= 0 || mid <= 0) return n;
+    if (n <= 2 || pair <= 0 || mid <= 0) {
+        return n;
+    }
     return std::min(n, 1 + int(std::clamp(std::floor((period * 0.9 - pair) / mid), 1., 3.)));
 }
 // FlyHigh pacer/source.rs, adapted for live capture at playback rate 1.
 // A single short or long timestamp step should not change the inferred cadence.
-static double trimmed(const std::deque<double>& times, size_t minimum, size_t divisor) {
+static double trimmed(const std::deque<double> &times, size_t minimum, size_t divisor) {
     std::vector<double> v(times.begin(), times.end());
     std::sort(v.begin(), v.end());
-    size_t k = v.size() >= minimum ? std::max<size_t>(1, v.size() / divisor) : 0;
+    size_t k = 0;
+    if (v.size() >= minimum) {
+        k = std::max<size_t>(1, v.size() / divisor);
+    }
     return std::accumulate(v.begin() + k, v.end() - k, 0.) / (v.size() - 2 * k);
 }
 bool Cadence::push(double dt, double arrival) {
-    if (arrival > 0.5 && arrival < 500) wall = wall * 0.9 + arrival * 0.1;
+    if (arrival > 0.5 && arrival < 500) {
+        wall = wall * 0.9 + arrival * 0.1;
+    }
     if (!(dt > 0.5 && dt < 2000)) {
         transition = 0;
         return false;
@@ -459,10 +863,15 @@ bool Cadence::push(double dt, double arrival) {
     };
     keep(250);
     double avg = trimmed(recent, 5, 6);
-    if (samples.size() >= 8 && std::abs(avg / decoded - 1) > 0.12)
-        transition = avg > decoded ? std::max(0, transition) + 1 : std::min(0, transition) - 1;
-    else
+    if (samples.size() >= 8 && std::abs(avg / decoded - 1) > 0.12) {
+        if (avg > decoded) {
+            transition = std::max(0, transition) + 1;
+        } else {
+            transition = std::min(0, transition) - 1;
+        }
+    } else {
         transition = 0;
+    }
     bool changed = std::abs(transition) >= 4;
     if (changed) {
         keep(125);
@@ -471,21 +880,35 @@ bool Cadence::push(double dt, double arrival) {
         transition = 0;
     }
     samples.push_back(dt);
-    if (samples.size() > 32) samples.pop_front();
-    constexpr double rates[] = {24000. / 1001, 24, 25, 30000. / 1001, 30, 48000. / 1001, 48, 50,
-                                60000. / 1001, 60, 72, 75, 90, 100, 120000. / 1001, 120};
+    if (samples.size() > 32) {
+        samples.pop_front();
+    }
+    constexpr double rates[] = {
+        24000. / 1001,  24, 25, 30000. / 1001, 30, 48000. / 1001, 48, 50, 60000. / 1001, 60, 72, 75, 90, 100,
+        120000. / 1001, 120};
     double raw = 1000 / trimmed(samples, 8, 10), nearest = rates[0];
     for (double rate : rates) {
-        if (std::abs(raw / rate - 1) < std::abs(raw / nearest - 1)) nearest = rate;
-        if (samples.size() >= 8 && std::abs(1000 / decoded / rate - 1) < 1e-9 && std::abs(raw / rate - 1) <= 0.03)
+        if (std::abs(raw / rate - 1) < std::abs(raw / nearest - 1)) {
+            nearest = rate;
+        }
+        if (samples.size() >= 8 && std::abs(1000 / decoded / rate - 1) < 1e-9 && std::abs(raw / rate - 1) <= 0.03) {
             return false;
+        }
     }
-    decoded = 1000 / (std::abs(raw / nearest - 1) <= 0.015 ? nearest : raw);
-    if (changed) wall = decoded;
+    if (std::abs(raw / nearest - 1) <= 0.015) {
+        raw = nearest;
+    }
+    decoded = 1000 / raw;
+    if (changed) {
+        wall = decoded;
+    }
     return changed;
 }
 double Cadence::budgetMs() const {
-    double ms = samples.size() < 2 ? std::min(wall, decoded) : decoded;
+    double ms = decoded;
+    if (samples.size() < 2) {
+        ms = std::min(wall, decoded);
+    }
     // Once established, require two fast steps among the latest four.
     double fastest = 2000, second = 2000;
     for (size_t i = 0; i < std::min<size_t>(4, samples.size()); ++i) {
@@ -493,52 +916,81 @@ double Cadence::budgetMs() const {
         second = std::min(second, std::max(t, fastest));
         fastest = std::min(fastest, t);
     }
-    return std::min(ms, samples.size() < 8 ? fastest : second);
+    if (samples.size() < 8) {
+        return std::min(ms, fastest);
+    }
+    return std::min(ms, second);
 }
 
 // FlyHigh pacer/display.rs and rate.rs for our low-latency 4x profile.
 // The synchronous renderer has one unique input per interval and no queued mids.
 int autoFactor(double period, double displayMs, double limitHz, double pair, double mid) {
-    if (period < 1 || period > 150) return 1;
+    if (period < 1 || period > 150) {
+        return 1;
+    }
     double capacity = std::min(60., limitHz);
     if (displayMs > 0.9 && displayMs < 90) {
         constexpr double rates[] = {1000, 750, 600, 540, 500, 480, 390, 360, 300, 280, 240, 200, 185,
                                     180,  175, 170, 165, 160, 144, 120, 100, 90,  75,  72,  60,  50};
         double raw = 1000 / displayMs, nearest = rates[0];
-        for (double hz : rates)
-            if (std::abs(raw / hz - 1) < std::abs(raw / nearest - 1)) nearest = hz;
-        double nominal = std::abs(raw / nearest - 1) <= 0.03 ? nearest : std::round(raw * 100) / 100;
+        for (double hz : rates) {
+            if (std::abs(raw / hz - 1) < std::abs(raw / nearest - 1)) {
+                nearest = hz;
+            }
+        }
+        double nominal = nearest;
+        if (std::abs(raw / nearest - 1) > 0.03) {
+            nominal = std::round(raw * 100) / 100;
+        }
         capacity = std::round(std::min({raw, nominal, limitHz}) * 100) / 100;
     }
     double source = 1000 / period, reserved = capacity * 0.97;
-    if (2 * source > reserved * 1.005 && 2 * source <= capacity * 1.005) reserved = capacity;
+    if (2 * source > reserved * 1.005 && 2 * source <= capacity * 1.005) {
+        reserved = capacity;
+    }
     // FluxScale configures FlyHigh with a 3 ms initial mid cost and a 0.7 compute budget.
-    if (mid <= 0) mid = 3;
+    if (mid <= 0) {
+        mid = 3;
+    }
     int factor = 4;
-    while (factor > 2 && pair + (factor - 1) * mid > period * 0.85 * 0.7 / 0.9) --factor;
-    while (factor > 1 && factor * source > reserved * 1.005) --factor;
-    if (pair + (factor - 1) * mid > period * 1.1) return 1;
+    while (factor > 2 && pair + (factor - 1) * mid > period * 0.85 * 0.7 / 0.9) {
+        --factor;
+    }
+    while (factor > 1 && factor * source > reserved * 1.005) {
+        --factor;
+    }
+    if (pair + (factor - 1) * mid > period * 1.1) {
+        return 1;
+    }
     return factor;
 }
 std::pair<int, int> motionSize(int w, int h, bool fast, int internal) {
     double scale;
-    if (!internal && fast && std::max(w, h) > 960)
+    if (!internal && fast && std::max(w, h) > 960) {
         scale = 640. / std::max(w, h);
-    else if (internal == 360 || internal == 480 || internal == 600 || internal == 800)
+    } else if (internal == 128 || internal == 192 || internal == 240 || internal == 288 || internal == 360 ||
+               internal == 480 || internal == 600 || internal == 800) {
         scale = double(internal) / h;
-    else if (internal == 1)
+    } else if (internal == 1) {
         return {w, h};
-    else
+    } else {
         return {0, 0}; // Auto
-    auto dim = [&](int n) { return std::min(n, std::max(64, int(std::round(n * scale / 8)) * 8)); };
+    }
+    auto dim = [&](int n) {
+        return std::min(n, std::max(64, int(std::round(n * scale / 8)) * 8));
+    };
     return {dim(w), dim(h)};
 }
-std::vector<unsigned char> protectionMask(const Json& regions, int w, int h) {
+std::vector<unsigned char> protectionMask(const Json &regions, int w, int h) {
     std::vector<unsigned char> mask(size_t(w) * h);
     int count = 0;
-    for (auto& r : regions) {
-        if (++count > 16) break;
-        if (!validRect(r)) continue;
+    for (auto &r : regions) {
+        if (++count > 16) {
+            break;
+        }
+        if (!validRect(r)) {
+            continue;
+        }
         auto [l, t, right, b] = r.get<std::array<int, 4>>();
         for (int y = t * h / 10000; y < (b * h + 9999) / 10000; ++y) {
             auto row = mask.begin() + size_t(y) * w;

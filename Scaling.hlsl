@@ -7,7 +7,7 @@ struct Vertex { float4 pos : SV_POSITION; float2 uv : TEXCOORD; };
 
 Vertex screen(uint id : SV_VertexID) {
     Vertex v;
-    v.uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0);
+    v.uv = 2 * float2(id == 1, id == 2);
     v.pos = float4(2*v.uv.x - 1, 1 - 2*v.uv.y, 0, 1);
     return v;
 }
@@ -22,13 +22,18 @@ float3 reconstruct(float2 uv, float3 base) {
     float ad = length(a-d), bc = length(b-c);
     float3 first = a*(1-max(f.x,f.y)) + d*min(f.x,f.y) + b*max(f.x-f.y,0) + c*max(f.y-f.x,0);
     float3 second = a*max(1-f.x-f.y,0) + d*max(f.x+f.y-1,0) + b*min(f.x,1-f.y) + c*min(f.y,1-f.x);
-    return lerp(base, ad < bc ? first : second, 0.7*abs(ad-bc)/(ad+bc+0.08));
+    if (ad < bc) {
+        second = first;
+    }
+    return lerp(base, second, 0.7*abs(ad-bc)/(ad+bc+0.08));
 }
 
 float4 enhance(Vertex v) : SV_Target {
     float2 x = float2(1/size.x,0), y = float2(0,1/size.y);
     float3 c = sampleAt(v.uv);
-    if (abs(ddx(v.uv.x)) < x.x) c = reconstruct(v.uv,c);
+    if (abs(ddx(v.uv.x)) < x.x) {
+        c = reconstruct(v.uv,c);
+    }
     float3 l = sampleAt(v.uv-x), r = sampleAt(v.uv+x);
     float3 u = sampleAt(v.uv-y), d = sampleAt(v.uv+y);
     float3 lo = min(c,min(min(l,r),min(u,d))), hi = max(c,max(max(l,r),max(u,d)));
@@ -48,11 +53,14 @@ float4 bicubic(Vertex v) : SV_Target {
         [unroll] for (int x=0; x<4; ++x) {
             float3 c = sampleAt((floor(p)+float2(x,y)-0.5)/size);
             sum += wx[x]*wy[y]*c;
-            if (x>0 && x<3 && y>0 && y<3) { lo=min(lo,c); hi=max(hi,c); }
+            if (x>0 && x<3 && y>0 && y<3) {
+                lo=min(lo,c);
+                hi=max(hi,c);
+            }
         }
     return float4(clamp(sum,lo,hi),1);
 }
-// TODO(Plus)：独立版删除此原版入口和 scaleShader 中对应的选择逻辑。
+// 关闭性能优化时保留兼容采样次序，避免与 Plus 的合并采样混用。
 float4 lanczos(Vertex v) : SV_Target {
     float2 p = v.uv*size-0.5;
     float3 total = 0;
@@ -65,7 +73,7 @@ float4 lanczos(Vertex v) : SV_Target {
             total += sampleAt((q+0.5)/size)*k.x*k.y;
             norm += k.x*k.y;
         }
-    return float4(saturate(total/norm),1);
+    return float4(reserved>0?total/norm:saturate(total/norm),1);
 }
 
 // 4×4 Lanczos-2 核是两个归一化向量的外积。
@@ -78,8 +86,15 @@ float4 lanczosWeights(float f) {
     float4 x = float4(1+t, t, 1-t, 2-t);
     // 归一化时约去公因子 2*sin(pi*t)/pi^2。
     float4 w = float4(-c, s, c, -s) / max(x*x, 1e-12);
-    w = t < 1e-6 ? float4(0,1,0,0) : w / dot(w, float4(1,1,1,1));
-    return f > 0.5 ? w.wzyx : w;
+    if (t < 1e-6) {
+        w = float4(0,1,0,0);
+    } else {
+        w /= dot(w, float4(1,1,1,1));
+    }
+    if (f > 0.5) {
+        return w.wzyx;
+    }
+    return w;
 }
 float4 lanczosPlus(Vertex v) : SV_Target {
     float2 p = v.uv*size-0.5;
@@ -94,21 +109,42 @@ float4 lanczosPlus(Vertex v) : SV_Target {
         }
         total += row*wy[y];
     }
-    return float4(saturate(total),1);
+    return float4(reserved>0?total:saturate(total),1);
 }
 
 // AMD FSR 1, EASU followed by RCAS in a separate draw.
-float4 easu(Vertex v) : SV_Target {
+float4 easuFilter(Vertex v, bool plus) {
     float2 pos = v.uv*size-0.5, f = frac(pos);
-    float3 rgb[16]; float y[16];
+    float3 rgb[16];
+    float y[16];
+    // glslang 不接受 FXC 的数组整体强转，展开后两端都能消去重复写入。
+    [unroll] for (int p=0; p<16; ++p) {
+        rgb[p] = 0;
+        y[p] = 0;
+    }
+    float3 lo = 1, hi = 0;
+    [unroll] for (int n=0; n<4; ++n) {
+        int index = 5+n%2+4*(n/2);
+        rgb[index] = sampleAt((floor(pos)+float2(index%4,index/4)-0.5)/size);
+        lo = min(lo,rgb[index]);
+        hi = max(hi,rgb[index]);
+        y[index] = dot(rgb[index],float3(0.5,1,0.5));
+    }
+    // 中心四点决定最终钳位范围。上下界相同时，外围八点无法改变结果。
+    float3 result = lo;
+    [branch] if (!plus || any(lo != hi)) {
     [unroll] for (int i=0; i<16; ++i) {
-        if (i==0 || i==3 || i==12 || i==15) continue;
+            bool outerColumn = i%4==0 || i%4==3;
+            bool outerRow = i/4==0 || i/4==3;
+            if (outerColumn == outerRow) {
+                continue;
+            }
         rgb[i] = sampleAt((floor(pos)+float2(i%4,i/4)-0.5)/size);
         y[i] = dot(rgb[i],float3(0.5,1,0.5));
     }
     float2 dir = 0;
     float len = 0;
-    float3 lo = 1, hi = 0;
+
     [unroll] for (int k=0; k<4; ++k) {
         int i = 5+k%2+4*(k/2);
         float2 w = 1-abs(f-float2(k%2,k/2));
@@ -116,22 +152,35 @@ float4 easu(Vertex v) : SV_Target {
         float2 r = saturate(abs(b-a)/max(0.000001,max(abs(b-y[i]),abs(a-y[i]))));
         dir += (b-a)*w.x*w.y;
         len += dot(r,r)*w.x*w.y;
-        lo = min(lo,rgb[i]); hi = max(hi,rgb[i]);
     }
-    dir = dot(dir,dir)<1.0/32768 ? float2(1,0) : normalize(dir);
+        if (dot(dir,dir)<1.0/32768) {
+            dir = float2(1,0);
+        } else {
+            dir = normalize(dir);
+        }
     len *= len*0.25;
     float stretch = 1/max(abs(dir.x),abs(dir.y));
     float2 scale = float2(1+(stretch-1)*len,1-0.5*len);
     float lob = 0.5-0.29*len;
     float4 sum = 0;
     [unroll] for (int j=0; j<16; ++j) {
-        if (j==0 || j==3 || j==12 || j==15) continue;
+            if (j==0 || j==3 || j==12 || j==15) {
+                continue;
+            }
         float2 off = float2(j%4,j/4)-1-f;
         float2 q = float2(dot(off,dir),dot(off,float2(-dir.y,dir.x)))*scale;
         float d = min(dot(q,q),1/lob), a = lob*d-1, b = 0.4*d-1;
         sum += float4(rgb[j],1)*((1.5625*b*b-0.5625)*a*a);
     }
-    return float4(clamp(sum.rgb/sum.w,lo,hi),1);
+        result = clamp(sum.rgb/sum.w,lo,hi);
+    }
+    return float4(result,1);
+}
+float4 easu(Vertex v) : SV_Target {
+    return easuFilter(v, false);
+}
+float4 easuPlus(Vertex v) : SV_Target {
+    return easuFilter(v, true);
 }
 float4 rcas(Vertex v) : SV_Target {
     float2 x = float2(1/size.x,0), y = float2(0,1/size.y);
@@ -154,7 +203,10 @@ float4 edge(Patch p,int i,int j) {
     float2 hi=max(grad.xz,grad.yw), lo=min(grad.xz,grad.yw);
     bool axis=hi.x>max(max(lo.x*2.201171875,lo.y),0.0625);
     bool diag=hi.y>max(max(lo.y*2.201171875,lo.x),0.0625);
-    float2 weights=axis && diag ? hi/max(hi.x+hi.y,1e-6) : float2(1,1);
+    float2 weights=float2(1,1);
+    if (axis && diag) {
+        weights=hi/max(hi.x+hi.y,1e-6);
+    }
     return weights.xxyy*float4(axis && grad.x>=grad.y,axis && grad.y>grad.x,
                                diag && grad.z>=grad.w,diag && grad.w>grad.z);
 }
@@ -164,25 +216,46 @@ float poly(float p[6],float f) {
     int k=phase(f);
     float y=0, usm=0;
     [unroll] for (int i=0;i<6;++i) { y+=p[i]*tap(k,i); usm+=p[i]*tap(64+k,i); }
-    float a=contrast(p[1],p[2],k<=32?p[0]:p[3]), b=contrast(p[3],p[4],k<=32?p[2]:p[5]);
+    float2 ends=float2(p[3],p[5]);
+    if (k<=32) {
+        ends=float2(p[0],p[2]);
+    }
+    float a=contrast(p[1],p[2],ends.x), b=contrast(p[3],p[4],ends.y);
     float lti=1-saturate((max(a,b)/(min(a,b)+1.0/255)-2)/8);
-    float t=strength/1.5-0.5, m=t*(t>=0?1.25:1), n=t*(t>=0?1.25:1.75);
+    float t=strength/1.5-0.5, m=t, n=t*1.75;
+    if (t>=0) {
+        m=t*1.25;
+        n=m;
+    }
     float dark=1-saturate((y-0.45)/0.45);
     float gain=lerp(max(0,0.4+m*1.2),1.6+n*1.8,dark);
     float limit=max(0,y)*lerp(max(0.1,0.14+m*0.32),0.5+m*0.6,dark);
     return y+clamp(usm*gain,-limit,limit)*lti;
 }
 float diagonal(Patch p,float2 f,bool reverse) {
-    int sy=reverse?-1:1, row=reverse?5:0;
-    float fy=reverse?1-f.y:f.y, t=(f.x-fy)*0.5;
-    int signX=t>=0?1:-1;
+    int sy=1, row=0;
+    float fy=f.y;
+    if (reverse) {
+        sy=-1;
+        row=5;
+        fy=1-f.y;
+    }
+    float t=(f.x-fy)*0.5;
+    int signX=-1;
+    if (t>=0) {
+        signX=1;
+    }
     float temp[7];
     [unroll] for (int i=1;i<=4;++i) {
         temp[2*i-2]=lerp(p[row+i*sy][i],p[row+(i-signX)*sy][i+signX],abs(t));
-        if (i<4) temp[2*i-1]=lerp(p[row+(i+1)*sy][i],p[row+i*sy][i+1],0.5+t);
+        if (i<4) {
+            temp[2*i-1]=lerp(p[row+(i+1)*sy][i],p[row+i*sy][i+1],0.5+t);
+        }
     }
     float u=f.x+fy, taps[6];
-    [unroll] for (int j=0;j<6;++j) taps[j]=temp[j+(u>=1?1:0)];
+    [unroll] for (int j=0;j<6;++j) {
+        taps[j]=temp[j+int(u>=1)];
+    }
     return poly(taps,frac(u));
 }
 float4 nis(Vertex v) : SV_Target {
@@ -206,10 +279,15 @@ float4 nis(Vertex v) : SV_Target {
         [unroll] for (int b=0;b<6;++b) taps[b]=lerp(p[2][b],p[3][b],f.y);
         result+=w.y*poly(taps,f.x);
     }
-    if (w.z>0) result+=w.z*diagonal(p,f,false);
-    if (w.w>0) result+=w.w*diagonal(p,f,true);
+    if (w.z>0) {
+        result+=w.z*diagonal(p,f,false);
+    }
+    if (w.w>0) {
+        result+=w.w*diagonal(p,f,true);
+    }
     float3 rgb=sampleAt(v.uv);
-    return float4(saturate(rgb+(result-dot(rgb,luma))),1);
+    rgb+=result-dot(rgb,luma);
+    return float4(reserved>0?rgb:saturate(rgb),1);
 }
 
 float4 packHDR(Vertex v) : SV_Target {
@@ -218,7 +296,13 @@ float4 packHDR(Vertex v) : SV_Target {
 }
 float4 unpackHDR(Vertex v) : SV_Target {
     float3 c = sampleAt(v.uv)*10-1;
-    return float4(c > -1 ? sign(c)*(exp2(abs(c))-1)/4 : 0,1);
+    float3 result=0;
+    [unroll] for (int i=0;i<3;++i) {
+        if (c[i]>-1) {
+            result[i]=sign(c[i])*(exp2(abs(c[i]))-1)/4;
+        }
+    }
+    return float4(result,1);
 }
 float4 overlay(Vertex v) : SV_Target {
     return source.SampleLevel(sampler0,v.uv,0);

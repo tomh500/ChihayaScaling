@@ -1,6 +1,7 @@
 #requires -Version 7.4
 param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior, [switch]$HudOnly,
-    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly)
+    [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly,
+    [switch]$Lsfg)
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -18,6 +19,7 @@ public static class ChihayaControls {
     [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32")] static extern IntPtr ChildWindowFromPointEx(IntPtr h,Point p,int flags);
     [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32")] static extern IntPtr WindowFromPoint(Point p);
@@ -25,7 +27,8 @@ public static class ChihayaControls {
     public static void FocusTestWindow(IntPtr h) {
         if (!GetCursorPos(out var saved)) throw new Exception("Cursor unavailable");
         try {
-            var point=new Point{x=40,y=40};
+            // 合成图的前 72 行有移动的子控件。焦点测试只点击窗体自己的空白区。
+            var point=new Point{x=40,y=120};
             if (!ClientToScreen(h,ref point) || WindowFromPoint(point)!=h || !SetCursorPos(point.x,point.y))
                 throw new Exception("Test window is obscured");
             if (!GetCursorPos(out var actual) || WindowFromPoint(actual)!=h)
@@ -41,6 +44,18 @@ public static class ChihayaControls {
     [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
     [DllImport("user32")] static extern bool PostMessageW(IntPtr h,int m,int w,int l);
+    public static bool Answer(uint pid,bool yes) {
+        IntPtr h=IntPtr.Zero;
+        while ((h=FindWindowEx(IntPtr.Zero,h,null,"Lossless Scaling"))!=IntPtr.Zero) {
+            GetWindowThreadProcessId(h,out uint owner);
+            if(owner!=pid || !IsWindowVisible(h) || !GetClientRect(h,out var b)) continue;
+            var button=ChildWindowFromPointEx(h,new Point{x=(yes?460:320)*b.r/548,y=199*b.b/240},1);
+            if(button==IntPtr.Zero || button==h) continue;
+            SendMessageW(button,0xf5,0,0);
+            return true;
+        }
+        return false;
+    }
     public static void CloseMain(uint pid,string title) {
         // The preview can precede the control window in Z order.
         IntPtr h=IntPtr.Zero;
@@ -93,6 +108,7 @@ public static class ChihayaControls {
     public static void Click(int x,int y) => SendMessageW(active(x,y),0xf5,0,0);
     public static void Text(int x,int y,string text) => SendMessageW(active(x,y),12,0,text);
     public static int Index(int x,int y) => (int)SendMessageW(at(x,y),0x147,0,0);
+    public static int Count(int x,int y) => (int)SendMessageW(at(x,y),0x146,0,0);
     public static void ChooseCustom() {
         var h=active(740,36);
         SendMessageW(h,256,35,0);
@@ -130,6 +146,12 @@ public static class ChihayaControls {
 '@
 }
 if ($ControlsOnly) {return}
+if ($Lsfg) {
+    # A missing supportedOS manifest can pass Init and Activate but prevent capture.
+    $productPath=& "$PSScriptRoot/Product.ps1" $Configuration
+    $probe=& $productPath --lsfg-check | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $probe.status -ne 'lsReady') {throw "LSFG preflight: $($probe.status)"}
+}
 $root=[IO.Directory]::CreateTempSubdirectory("ChihayaUi-")
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling UI test"
@@ -167,10 +189,25 @@ function Start-TestUi {
     $p.StartInfo.UseShellExecute=$false
     $p.StartInfo.RedirectStandardInput=$p.StartInfo.RedirectStandardOutput=$true
     $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
+    if ($Lsfg) {$p.StartInfo.Environment['CHIHAYA_PROBE_LSFG']='1'}
     $null=$p.Start()
     $p.StandardInput.WriteLine($PID)
     $p.StandardInput.Close()
     return $p
+}
+function Answer-Lsfg([bool]$Yes) {
+    for ($i=0;$i -lt 140;$i++) {
+        if ([ChihayaControls]::Answer($process.Id,$Yes)) {return}
+        Start-Sleep -Milliseconds 50
+    }
+    throw "Missing LSFG prompt"
+}
+function Wait-Lsfg {
+    $s=Wait-UiEvent {param($s) !$s.lsfgChecking} "LSFG probe"
+    if (!$s.lsfgReady) {throw "LSFG unavailable ($($s.lsfgStatus))"}
+    $process.Refresh()
+    [ChihayaControls]::Attach($process.MainWindowHandle)
+    if ([ChihayaControls]::Count(280,150) -ne ($lsSeries+1) -or [ChihayaControls]::Count(720,230) -ne ($baseFilters+11)) {throw "Lossless choices"}
 }
 function Stop-TestUi {
     if (!$process) {return}
@@ -211,13 +248,28 @@ function Test-StartBehavior {
         [ChihayaControls]::Select(280,230,1)
         if (![ChihayaControls]::Visible(280,316) -or ![ChihayaControls]::Visible(390,360)) {throw "Missing adaptive controls"}
         [ChihayaControls]::Select(280,230,0)
+        [ChihayaControls]::Select(280,148,1)
+        [ChihayaControls]::Select(280,230,1)
+        [ChihayaControls]::Select(280,274,2)
+        [ChihayaControls]::Click(390,316)
+        [ChihayaControls]::Click(390,358)
+        [ChihayaControls]::Select(280,190,2)
+        if ([ChihayaControls]::Visible(280,230) -or [ChihayaControls]::Visible(280,274) -or
+            [ChihayaControls]::Visible(390,358)) {throw 'Frayxel AI exposed flow controls'}
+        [ChihayaControls]::Select(280,190,1)
+        if ([ChihayaControls]::Index(280,274) -ne 2 -or ![ChihayaControls]::Checked(390,316) -or
+            ![ChihayaControls]::Checked(390,358)) {throw 'Frayxel flow options lost'}
+        [ChihayaControls]::Select(280,148,0)
+        if ([ChihayaControls]::Index(280,190) -ne $model -or [ChihayaControls]::Index(280,230) -ne 0) {
+            throw 'FlyHigh settings lost after Frayxel'
+        }
         [ChihayaControls]::Page(1)
         [ChihayaControls]::Select(280,190,0)
         [ChihayaControls]::Page(7)
         if ([ChihayaControls]::Visible(760,88)) {throw "Settings toolbar"}
         if (![ChihayaControls]::Checked(804,348) -or ![ChihayaControls]::Checked(804,308)) {throw "Unexpected defaults"}
-        if ([ChihayaControls]::Checked(804,514)) {throw "Plus must default to off"}
-        [ChihayaControls]::Click(804,514)
+        if ([ChihayaControls]::Checked(804,554)) {throw "Plus must default to off"}
+        [ChihayaControls]::Click(804,554)
         [ChihayaControls]::Page(0)
         if (![ChihayaControls]::Enabled(760,88) -or [ChihayaControls]::Enabled(340,88) -or
             [ChihayaControls]::Enabled(630,88)) {throw "Foreground selection should lock both controls"}
@@ -236,18 +288,18 @@ function Test-StartBehavior {
         if (![ChihayaControls]::Enabled(760,88) -or [ChihayaControls]::Enabled(340,88)) {throw "FocusStart not restored"}
         if ((Get-Content -Raw "$root/Profiles/default.yml") -notmatch 'CustomPreset: true') {throw "Custom not saved"}
         [ChihayaControls]::Page(7)
-        if (![ChihayaControls]::Checked(804,514)) {throw "Plus preference not restored"}
+        if (![ChihayaControls]::Checked(804,554)) {throw "Plus preference not restored"}
         [ChihayaControls]::Page(0)
         $watch=[Diagnostics.Stopwatch]::StartNew()
         [ChihayaControls]::Click(760,88)
         $null=Wait-UiEvent {param($s) $s.active} "second countdown"
         $other.Text=$form.Text
         $other.ClientSize=[Drawing.Size]::new(400,240)
+        $other.TopMost=$true
         $other.Show()
         $null=[ChihayaControls]::SetForegroundWindow($other.Handle)
         [Windows.Forms.Application]::DoEvents()
         if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {
-            $other.TopMost=$true
             [Windows.Forms.Application]::DoEvents()
             [ChihayaControls]::FocusTestWindow($other.Handle)
         }
@@ -257,23 +309,27 @@ function Test-StartBehavior {
             if ([ChihayaControls]::GetForegroundWindow() -eq $other.Handle) {break}
         }
         if ([ChihayaControls]::GetForegroundWindow() -ne $other.Handle) {throw "Cannot focus second window"}
-        $other.TopMost=$false
         $launch=Wait-UiEvent {param($s) $s.request} "focus launch"
+        $other.TopMost=$false
         $elapsed=$watch.ElapsedMilliseconds
         if ($elapsed -lt 4950 -or $elapsed -gt 6000 -or $launch.request.hwnd -ne "$($other.Handle)" -or
             !$launch.request.auto_crop) {throw "Wrong target, crop or deadline at $elapsed ms"}
         $live=Wait-UiEvent {param($s) $s.state -eq "running"} "client capture"
         [ChihayaControls]::Page(7)
-        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or [ChihayaControls]::Enabled(804,514)) {
-            throw "Plus not applied or editable while capturing"
+        if (!$launch.request.plus_optimizations -or !$live.plus_optimizations -or ![ChihayaControls]::Enabled(804,554)) {
+            throw "Plus not applied or control unavailable while capturing"
         }
+        [ChihayaControls]::Click(804,554)
+        $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations -eq $false} "live Plus off"
+        [ChihayaControls]::Click(804,554)
+        $null=Wait-UiEvent {param($s) $s.state -eq "running" -and $s.plus_optimizations} "live Plus on"
         $pixels=[ChihayaControls]::ClientPixels($other.Handle)
         if ($live.width -ne $pixels[0] -or $live.height -ne $pixels[1]) {throw "Expected $($pixels -join 'x'), got $($live.width)x$($live.height)"}
         [ChihayaControls]::Page(0)
         [ChihayaControls]::Click(760,88)
         $null=Wait-UiEvent {param($s) !$s.active} "stop"
         [ChihayaControls]::Page(7)
-        [ChihayaControls]::Click(804,514)
+        [ChihayaControls]::Click(804,554)
         [ChihayaControls]::Click(804,348)
         [ChihayaControls]::Click(804,308)
         [ChihayaControls]::Page(0)
@@ -302,12 +358,147 @@ if ($StartBehavior) {
     return
 }
 try {
+    if ($Lsfg) {
+        $form.ClientSize=[Drawing.Size]::new(640,360)
+        $form.StartPosition='CenterScreen'
+    }
     $form.Show()
     [Windows.Forms.Application]::DoEvents()
     $process=Start-TestUi
+    if ($Lsfg) {
+        Answer-Lsfg $false
+        $null=Wait-UiEvent {param($s) $s.state -eq 'idle'} "decline"
+        Stop-TestUi
+        $process=Start-TestUi
+        $s=Wait-UiEvent {param($s) $s.state -eq 'idle'} "decline persisted"
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        $baseFilters=7
+        $lsSeries=[ChihayaControls]::Count(280,150)
+        if ([ChihayaControls]::Count(280,150) -eq 3) {$baseFilters=8}
+        if ($s.lsfgChecking -or $s.lsfgReady -or [ChihayaControls]::Count(280,190) -ne 3 -or
+            [ChihayaControls]::Count(720,230) -ne $baseFilters -or
+            (Get-Content -Raw "$root/settings.yml") -notmatch 'LosslessEnabled: false') {throw "Consent ignored"}
+        Stop-TestUi
+        Remove-Item -LiteralPath "$root/settings.yml"
+        $process=Start-TestUi
+        Answer-Lsfg $true
+        Wait-Lsfg
+        $result['consent']=$true
+    }
     $null=Wait-UiEvent {param($s) $s.state -eq "idle"} "startup"
     $process.Refresh()
     [ChihayaControls]::Attach($process.MainWindowHandle)
+    if ($Lsfg) {
+        if ([ChihayaControls]::Count(280,190) -ne 3) {throw "FlyHigh lists foreign models"}
+        [ChihayaControls]::Select(280,150,$lsSeries)
+        if ([ChihayaControls]::Count(280,190) -notin 2,3) {throw "LSFG model list"}
+        [ChihayaControls]::Select(280,190,0)
+        if ([ChihayaControls]::Count(280,230) -ne 4 -or [ChihayaControls]::Visible(280,272)) {throw "LSFG controls"}
+        if (![ChihayaControls]::Enabled(386,316)) {throw 'LSFG Fast disabled'}
+        if (![ChihayaControls]::Checked(386,316)) {[ChihayaControls]::Click(386,316)}
+        [ChihayaControls]::Select(280,230,1)
+        [ChihayaControls]::Select(720,230,7)
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,308)
+        [ChihayaControls]::Select(280,304,1)
+        [ChihayaControls]::Page(0)
+        $null=Wait-UiEvent {param($s) $s.saved.FrameModel -eq 3 -and $s.saved.Mode -eq 1 -and $s.saved.Filter -eq 7 -and $s.saved.Fast} "LSFG save"
+        $process.Refresh()
+        if ($process.Modules.ModuleName -contains 'Lossless.dll') {throw "Loaded before start"}
+        Stop-TestUi
+        $process=Start-TestUi
+        Wait-Lsfg
+        if ([ChihayaControls]::Index(280,150) -ne $lsSeries -or [ChihayaControls]::Index(280,190) -ne 0 -or [ChihayaControls]::Index(280,230) -ne 1 -or
+            ![ChihayaControls]::Checked(386,400) -or
+            [ChihayaControls]::Index(720,230) -ne 7 -or $process.Modules.ModuleName -contains 'Lossless.dll') {throw "LSFG restore"}
+        Stop-TestUi
+        $prefs=Get-Content -Raw "$root/settings.yml"
+        if ($prefs -notmatch 'LosslessLibrary:' -or $prefs -notmatch 'LosslessEnabled: true') {throw "Missing cache"}
+        ($prefs -replace '(?m)^LosslessLibrary:.*$', 'LosslessLibrary: Z:/ChihayaUi-Missing') |
+            Set-Content -LiteralPath "$root/settings.yml" -Encoding utf8NoBOM
+        $process=Start-TestUi
+        Wait-Lsfg
+        if ((Get-Content -Raw "$root/settings.yml") -match 'ChihayaUi-Missing') {throw "Stale location"}
+        $result['restartAndRecovery']=$true
+        [ChihayaControls]::Select(340,88,1)
+        # These cases verify dispatch and cleanup. Session callbacks do not prove rendered frames.
+        $indices=if ([ChihayaControls]::Count(280,190) -eq 3) {3,5,4,0} else {3,4,0}
+        foreach ($index in $indices) {
+            $name=if ($index -eq 3) {'lsfg'} elseif ($index -eq 4) {'lsfg2'} elseif ($index -eq 5) {'lsfg4'} else {'off'}
+            if ($index -eq 0) {
+                [ChihayaControls]::Click(386,150)
+                [ChihayaControls]::Select(720,230,7)
+            }
+            if ($index -gt 3) {[ChihayaControls]::Select(280,190,($index-3))}
+            if ($index -eq 4) {
+                [ChihayaControls]::Select(280,230,1)
+                [ChihayaControls]::Select(720,230,0)
+                [ChihayaControls]::Click(386,316)
+            }
+            [ChihayaControls]::Click(760,88)
+            $request=(Wait-UiEvent {param($s) $s.request} "$name launch").request
+            $form.Activate()
+            $live=Wait-UiEvent {param($s) $s.state -eq 'running'} "$name session"
+            $process.Refresh()
+            $child=Get-Process -Id $live.worker_pid
+            $expectedFast=$index -in 3,5
+            if ($request.fast -ne $expectedFast -or $live.generation.fast -ne $expectedFast) {throw "$name Fast dispatch"}
+            if (($index -ne 0 -and $request.model -ne $name) -or ($index -eq 3 -and !$request.adaptive) -or
+                ($index -eq 4 -and $request.factor -ne 3) -or $request.fg -ne ($index -ne 0) -or
+                $live.scaling -ne [int]($index -ne 4) -or $live.output_width -le 0 -or
+                $live.renderer -ne 'lsfg' -or $live.width -le 0 -or $live.generation.model -ne $name -or
+                $process.Modules.ModuleName -contains 'Lossless.dll' -or
+                $child.Modules.ModuleName -notcontains 'Lossless.dll') {throw "$name dispatch"}
+            if ($index -eq 3) {
+                [ChihayaControls]::Click(640,88)
+                $null=Wait-UiEvent {param($s) $s.state -eq 'paused' -and !$s.worker_pid} "LSFG pause"
+                if (!$child.WaitForExit(2000)) {throw 'LSFG pause did not release the previous worker'}
+                $child.Dispose()
+                [ChihayaControls]::Click(640,88)
+                $form.Activate()
+                $resumed=Wait-UiEvent {param($s) $s.state -eq 'running'} "LSFG resume"
+                $child=Get-Process -Id $resumed.worker_pid
+                if ($resumed.generation.model -ne $name -or !$resumed.generation.fast -or $child.Modules.ModuleName -notcontains 'Lossless.dll') {
+                    throw 'LSFG resume did not restore the selected model'
+                }
+                $result['pauseAndResume']=$true
+            }
+            [ChihayaControls]::Click(760,88)
+            $null=Wait-UiEvent {param($s) !$s.active} "$name stop"
+            if (!$child.WaitForExit(2000)) {throw "$name worker still active"}
+            $child.Dispose()
+            $caseName=@{3='LS1andLSFG31Dispatch';5='LS1andLSFG4Dispatch';4='LSFG2Dispatch';0='LS1Dispatch'}[$index]
+            $result[$caseName]=$true
+        }
+        $result['lsfgFast']=$true
+        [ChihayaControls]::Select(720,230,0)
+        [ChihayaControls]::Click(386,150)
+        if ($lsSeries -eq 3) {
+            [ChihayaControls]::Select(280,150,2)
+            foreach ($y in 190,230,272) {
+                if ([ChihayaControls]::Visible(280,$y)) {throw "AMD shows stale controls at $y"}
+            }
+            $result['amdLayout']=$true
+        }
+        [ChihayaControls]::Select(280,150,0)
+        [ChihayaControls]::Select(280,190,2)
+        if ([ChihayaControls]::Count(280,230) -ne 5 -or ![ChihayaControls]::Enabled(280,272)) {throw "FlyHigh controls"}
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,646)
+        [ChihayaControls]::Page(0)
+        if ([ChihayaControls]::Count(280,190) -ne 3 -or [ChihayaControls]::Count(720,230) -ne $baseFilters -or
+            (Get-Content -Raw "$root/settings.yml") -match 'LosslessLibrary:|LosslessEnabled: true') {throw "Disable LSFG"}
+        $result['disable']=$true
+        [ChihayaControls]::Page(7)
+        [ChihayaControls]::Click(804,646)
+        [ChihayaControls]::Page(0)
+        Wait-Lsfg
+        if ([ChihayaControls]::Index(280,190) -ne 2) {throw "LSFG changed the selected FlyHigh model"}
+        $result['reEnable']=$true
+        if ($evidence.closeError) {throw $evidence.closeError}
+        return [pscustomobject]@{cases=$result;notes=$evidence}
+    }
     if ($HudOnly) {
         [ChihayaControls]::Page(7)
         [ChihayaControls]::Click(804,308)
@@ -333,7 +524,7 @@ try {
     [ChihayaControls]::Select(720,520,3)
     [ChihayaControls]::Page(7)
     [ChihayaControls]::Click(804,308)
-    if ($PlusOptimizations) {[ChihayaControls]::Click(804,514)}
+    if ($PlusOptimizations) {[ChihayaControls]::Click(804,554)}
     [ChihayaControls]::Select(280,304,2)
     [ChihayaControls]::Select(280,304,1)
     [ChihayaControls]::Page(0)
@@ -387,7 +578,7 @@ try {
         throw 'UI and engine Plus mode mismatch'
     }
     $result['target-selection']=$disabled -and $selected -and $r.pid -eq $PID -and $r.hwnd -eq "$($form.Handle)"
-    $result['preset-to-engine']=$r.model -eq "flyhighfg2s" -and $r.fast -and $r.target -eq 120 -and
+    $result['preset-to-engine']=$r.model -eq "flyhighfg2" -and $r.fast -and $r.target -eq 120 -and
         $r.internal -eq 480 -and $r.queue -eq 3 -and $r.filter -eq 0 -and $r.strength -eq 0.85
     $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^[0-9a-f]+:[0-9a-f]+$' -and
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
@@ -428,6 +619,7 @@ try {
         $liveAgain.renderer -eq $Renderer -and !$liveAgain.recovered
     $result['profile-roundtrip']=($r | ConvertTo-Json -Depth 8 -Compress) -ceq ($again.request | ConvertTo-Json -Depth 8 -Compress)
 } catch {
+    if ($Lsfg) {throw}
     $evidence.error="$($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"
 } finally {
     try { Stop-TestUi } finally {

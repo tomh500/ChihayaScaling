@@ -20,7 +20,8 @@ bool migrateProfiles(const fs::path& dir);
 fs::path restoreProfiles(const fs::path& dir, const fs::path& path);
 Json adapters();
 Json screens();
-std::string titleKey(std::string);
+std::string sha256(std::string_view);
+inline std::string titleKey(std::string_view title) { return sha256(title); }
 std::pair<UINT, UINT> parseKey(std::string);
 fs::path profilesDir();
 fs::path program(DWORD);
@@ -45,7 +46,16 @@ struct Host {
     std::shared_ptr<Surface> surface;
     std::mutex mutex;
     Json state = {{"state", "idle"}};
-    std::atomic<bool> pause{}, hide{};
+    std::atomic<bool> pause{}, hide{}, requestedPlus{};
+    // 跟 state 一起加锁。版本号用来区分开、关、再开的两次开启请求。
+    uint64_t plusRevision = 0;
+    std::string switchError;
+#ifdef CHI_VULKAN
+    // 每个 Host 同时只有一个 worker。按声明逆序析构，先停 worker，最后才销毁设备。
+    std::shared_ptr<struct VulkanDevice> vulkan;
+#endif
+    bool usingLossless = false;
+    fs::path lsfgLibrary; // set by the UI only after an opt-in and a successful probe
     std::jthread worker;
 };
 void publish(Host&, Json);
@@ -53,10 +63,17 @@ Json status(Host&);
 Json command(Host&, const Json&);
 Json captureSnapshot(HWND, bool dxgi);
 int engineMain();
-void render(std::stop_token, Host&, HWND, DWORD, const Config&);
+void render(std::stop_token, Host&, HWND, DWORD, Config&);
+bool testSwitch();
+int verifyLossless(fs::path& library, bool& supports4, std::stop_token stop = {});
+Json losslessActivity(DWORD pid);
+int lsfgHost(std::wstring_view args);
+const char* lsfgMessage(int code);
+void runLsfg(std::stop_token, Host&, HWND, DWORD, const Config&);
 int testRenderer();
 int samplePreview();
 int testModels();
+int testFsr3(bool lowPower);
 int testCore();
 int settingsProbe();
 } // namespace chihaya

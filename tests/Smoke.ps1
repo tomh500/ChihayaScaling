@@ -2,23 +2,28 @@ param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11","vulkan")][string]$Renderer="dx12", [switch]$PlusOptimizations,
-    [switch]$SkipCore)
+    [switch]$SkipCore, [switch]$Fsr3Upscale,
+    [Collections.Concurrent.ConcurrentQueue[string]]$CriticalFailures, [string]$CaseName)
 $ErrorActionPreference="Stop"
+. "$PSScriptRoot/Acceptance.ps1"
 $exe=& "$PSScriptRoot/Product.ps1" $Configuration
 $sampler=$exe
 if($ReferenceEngine){
+    $CriticalFailures=$null
     if ((Get-FileHash -LiteralPath $ReferenceEngine).Hash -ne (Get-Content -Raw "$PSScriptRoot/Parity.json"|ConvertFrom-Json).referenceSha256) { throw "Unexpected reference binary" }
     $exe=$ReferenceEngine
 }elseif (!$FocusedRetry -and !$SkipCore){
     $test=Start-Process $exe -ArgumentList "--self-test" -WindowStyle Hidden -PassThru -Wait
-    if ($test.ExitCode) { throw "Core test failed $($test.ExitCode)" }
+    if ($test.ExitCode) {
+        Add-EngineFailure $CriticalFailures "$CaseName self-test" $test $false
+        throw "Core test failed $($test.ExitCode)"
+    }
 }
 
 # A synthetic, animated window owned by this test. Never select a user's window.
 Add-Type -AssemblyName System.Windows.Forms
-if ($Renderer -eq 'vulkan' -or $CursorWarp -or (!$NoCursor -and !$Desktop -and !$Images -and !$Scenes -and !$Motion)) {
-    if (!('CursorTarget' -as [type])) {
-        Add-Type -TypeDefinition @'
+if (!('CursorTarget' -as [type])) {
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public class CursorTarget {
@@ -31,9 +36,9 @@ public class CursorTarget {
     }
 }
 '@
-    }
-    $oldDpi=[CursorTarget]::SetThreadDpiAwarenessContext(-4)
 }
+# 固定测试图使用物理像素。两端都要在创建窗口前关闭 DPI 虚拟化。
+$oldDpi=[CursorTarget]::SetThreadDpiAwarenessContext(-4)
 if ($Desktop -or $Full) { & "$PSScriptRoot/Ui.ps1" -ControlsOnly }
 $form=[Windows.Forms.Form]::new()
 $form.Text="ChihayaScaling capture test"
@@ -103,9 +108,14 @@ $p.StartInfo.RedirectStandardOutput=$true
 $p.StartInfo.RedirectStandardError=$true
 $p.StartInfo.StandardOutputEncoding=[Text.Encoding]::UTF8
 
+$transport=@{pending=$false}
 function Read-EngineLine {
+    $transport.pending=$true
     $line=$p.StandardOutput.ReadLineAsync()
-    if (!$line.Wait(10000) -or !$line.Result) { throw "Engine timed out or quit" }
+    if (!$line.Wait(10000) -or !$line.Result) {
+        throw "Engine timed out or quit"
+    }
+    $transport.pending=$false
     return $line.Result | ConvertFrom-Json
 }
 function Invoke-EngineRequest($request) {
@@ -113,16 +123,22 @@ function Invoke-EngineRequest($request) {
         $request.renderer=$Renderer
         $request.plus_optimizations=$PlusOptimizations.IsPresent
         $request.gpu_fallback=$false
+        if ($Fsr3Upscale) { $request.fsr3_upscale=$true }
+        if ($Model -eq 'fsr3') { $request.fsr3_generate=$true }
     }
-    $p.StandardInput.WriteLine(($request | ConvertTo-Json -Compress))
+    $json=$request | ConvertTo-Json -Compress
+    $transport.pending=$true
+    $p.StandardInput.WriteLine($json)
     $reply=Read-EngineLine
     if (!$reply.ok) { throw $reply.error.message }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running' -and
         ($reply.result.renderer -ne $Renderer -or $reply.result.recovered)) { throw "Unexpected renderer or fallback" }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
         if ($reply.result.plus_optimizations -ne $PlusOptimizations.IsPresent) {throw "Unexpected Plus mode"}
+        if ($Fsr3Upscale -and $reply.result.scale_shader -ne 'fsr3-3.1.6') {throw 'Unexpected FSR upscaler'}
+        if ($Model -eq 'fsr3' -and !$reply.result.fsr3.generate) {throw 'Unexpected FSR generation'}
         if ($reply.result.filter -eq 3) {
-            $shader=if ($PlusOptimizations -or $Renderer -eq 'vulkan') {'lanczosPlus'} else {'lanczos'}
+            $shader=if ($PlusOptimizations) {'lanczosPlus'} else {'lanczos'}
             if ($reply.result.scale_shader -cne $shader) {throw 'Unexpected Lanczos shader'}
         }
         $compute=if ($Renderer -eq 'vulkan') {'Vulkan'} elseif ($Renderer -eq 'dx12') {'D3D12'} else {'D3D11'}
@@ -152,6 +168,7 @@ function Wait-EngineState($expected,$width=0) {
         $ready=if ($Images) {$s.frames -ge 1} else {$s.frames -gt 1 -and (!$Model -or $s.generated -gt 0)}
         # The engine initially reports zero until its first half-second FPS sample.
         if ($FpsOnly -and $timer.Elapsed.TotalSeconds -lt 2) { $ready=$false }
+        if (!$Images -and !$Model -and $expected -eq 'running' -and $timer.Elapsed.TotalSeconds -lt 1) { $ready=$false }
         if ($independent -and !$CursorWarp -and !$s.cursor_draws) {
             $ready=$false
             $pt=[Windows.Forms.Cursor]::Position
@@ -167,8 +184,13 @@ function Wait-EngineState($expected,$width=0) {
     throw "Expected $expected, got $($s | ConvertTo-Json -Compress)"
 }
 $started=$false
+$placedCursor=$null
 try {
-    if($Desktop -or $Full){$form.TopMost=$true}
+    if($Desktop -or $Full){
+        $form.TopMost=$true
+        $form.StartPosition='Manual'
+        $form.Location=[Drawing.Point]::new(32,32)
+    }
     if ($FpsOnly) {
         $form.StartPosition="Manual"
         $form.Location=[Drawing.Point]::new(32,32)
@@ -195,10 +217,15 @@ try {
         $state=Wait-EngineState "running" 480 | ConvertFrom-Json
         if ($state.generation.model -ne $Model -or $state.output_scale -ne 1) {throw 'Unexpected cursor test route'}
         # Measure the leading white edge of the pointer on a dark background at two positions.
-        # Move the synthetic target instead of taking control of the user's pointer.
+        # 屏幕边缘会有任务栏等覆盖层。只在自己的窗口内采样，用户移动后不再抢回光标。
+        $savedCursor=[Windows.Forms.Cursor]::Position
             $points=foreach ($fraction in 0.15,0.85) {
                 $x=[int]($form.ClientSize.Width*$fraction)
-                $pt=[Windows.Forms.Cursor]::Position
+                $pt=$form.PointToScreen([Drawing.Point]::new($x,135))
+                if ($placedCursor -and $placedCursor -ne [Windows.Forms.Cursor]::Position) {throw 'Cursor moved during sampling'}
+                if (![CursorTarget]::Place($form.Handle,$pt.X,$pt.Y,$x,135)) {throw 'Cursor test window is obscured'}
+                [Windows.Forms.Cursor]::Position=$pt
+                $placedCursor=$pt
                 $frame=$null
                 $before=$state.cursor_draws
                 for ($i=0;$i -lt 90;$i++) {
@@ -212,7 +239,7 @@ try {
                         $sample=Read-Preview $p.Id
                         if ($pt -eq [Windows.Forms.Cursor]::Position) { $frame=$sample; break }
                     }
-                    $pt=[Windows.Forms.Cursor]::Position
+                    if ($pt -ne [Windows.Forms.Cursor]::Position) {throw 'Cursor moved during sampling'}
                     $before=$state.cursor_draws
                 }
                 if (!$frame) {throw "No stable cursor sample ($before -> $($state.cursor_draws)), $([CursorProbe]::Inspect()), target=$($form.Handle), $($form.Bounds)"}
@@ -252,15 +279,30 @@ try {
         if ((Invoke-EngineRequest @{command="stop"}).state -ne "idle") { throw "Stop failed" }
     }
     $null=Invoke-EngineRequest @{command="shutdown"}
-    if (!$p.WaitForExit(10000)) { throw "Engine shutdown timed out" }
-    if ($p.ExitCode) { throw "Engine exited with code $($p.ExitCode)" }
+    $transport.pending=$true
+    if (!$p.WaitForExit(10000)) {
+        throw "Engine shutdown timed out"
+    }
+    if ($p.ExitCode) {
+        throw "Engine exited with code $($p.ExitCode)"
+    }
+} catch {
+    if ($started) {
+        Add-EngineFailure $CriticalFailures $CaseName $p $transport.pending
+    }
+    throw
 } finally {
+    if ($placedCursor -and [Windows.Forms.Cursor]::Position -eq $placedCursor) { [Windows.Forms.Cursor]::Position=$savedCursor }
     if ($Motion -or $Scenes) { foreach ($bmp in $patterns) { $bmp.Dispose() } }
     if ($Images) { $form.BackgroundImage.Dispose() }
     $form.Dispose()
     if ($oldDpi) { $null=[CursorTarget]::SetThreadDpiAwarenessContext($oldDpi) }
     if ($started -and !$p.HasExited) {
-        $p.StandardInput.Close()
+        try {
+            $p.StandardInput.Close()
+        } catch {
+            Add-EngineFailure $CriticalFailures $CaseName $p $true
+        }
         if (!$p.WaitForExit(5000)) { $p.Kill() }
     }
     if ($started -and $log -and $log.Wait(2000) -and $log.Result) { Write-Verbose $log.Result }

@@ -14,11 +14,19 @@ void publish(Host& host, Json s) {
     std::lock_guard lock(host.mutex);
     auto& state = s.at("state");
     if (state == "idle" || state == "error") host.surface.reset();
+    if (s.contains("plus_optimizations") && !host.switchError.empty()) {
+        s["switch_error"] = host.switchError;
+    }
     host.state = std::move(s);
 }
 
 static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config cfg) {
     try {
+        if (cfg.lossless()) {
+            runLsfg(stop, host, hwnd, pid, cfg);
+            publish(host, {{"state", "idle"}});
+            return;
+        }
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         struct Apartment {
             ~Apartment() {
@@ -33,8 +41,12 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                 render(stop, host, hwnd, pid, cfg);
                 break;
             } catch (const std::runtime_error& e) {
+                if (stop.stop_requested()) {
+                    break;
+                }
                 std::string_view key = e.what();
-                if ((cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" && key == "engine.dx12") {
+                if (!cfg.frayxel && !cfg.fsr3() && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
+                    key == "engine.dx12") {
                     cfg.renderer = "dx11";
                     cfg.transfer = 1;
                     cfg.recovered = true;
@@ -57,10 +69,11 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                         continue;
                     }
                 }
-                if (key != "engine.resize" && (++retries > 2 || (key != "engine.capture" && key != "engine.surface" &&
-                                                                 key != "engine.lost" && key != "engine.timeout" &&
-                                                                 key != "engine.noFrames")))
+                if (key != "engine.resize" && key != "engine.restore" &&
+                    (++retries > 2 || (key != "engine.capture" && key != "engine.surface" && key != "engine.lost" &&
+                                       key != "engine.timeout" && key != "engine.noFrames"))) {
                     throw;
+                }
             }
             {
                 std::lock_guard lock(host.mutex);
@@ -116,16 +129,51 @@ Json command(Host& host, const Json& r) {
         Config cfg(r);
 
         if (cfg.hdr && cfg.dxgi) throw std::runtime_error("engine.hdrWgc");
-        if (cfg.independent && cfg.dxgi) throw std::runtime_error("engine.pending");
+        if (cfg.fg && cfg.model == "lsfg1") {
+            throw std::runtime_error("lsRetired");
+        }
+        if (cfg.lossless() && host.lsfgLibrary.empty()) {
+            throw std::runtime_error("engine.lsfgMissing");
+        }
         host.pause = host.hide = false;
-        publish(host, {{"state", "starting"}});
-        if (cfg.full || cfg.dxgi) SetForegroundWindow(hwnd);
+        {
+            std::lock_guard lock(host.mutex);
+            host.usingLossless = cfg.lossless();
+            host.requestedPlus = cfg.plusOptimizations;
+            host.switchError.clear();
+            ++host.plusRevision;
+        }
+        publish(host, {{"state", "starting"}, {"warming", cfg.fg && cfg.warmup && !cfg.lossless()}});
+        if (cfg.lossless() || cfg.full || cfg.dxgi) {
+            SetForegroundWindow(hwnd);
+        }
         try {
             host.worker = std::jthread(worker, std::ref(host), hwnd, DWORD(pid), cfg);
         } catch (...) {
             publish(host, {{"state", "idle"}});
             throw;
         }
+    } else if (cmd == "set_plus_optimizations") {
+        if (!active || host.worker.get_stop_token().stop_requested()) {
+            throw std::runtime_error("engine.inactive");
+        }
+        if (!r.contains("plus_optimizations") || !r.at("plus_optimizations").is_boolean()) {
+            throw std::runtime_error("plus_optimizations");
+        }
+        std::lock_guard lock(host.mutex);
+        if (host.state["state"] == "idle" || host.state["state"] == "error") {
+            throw std::runtime_error("engine.inactive");
+        }
+        // LS 子进程独占整个管线，不能假装已替换本地着色器。
+        if (host.usingLossless) {
+            throw std::runtime_error("engine.lsMix");
+        }
+        host.requestedPlus = r.at("plus_optimizations").get<bool>();
+        host.switchError.clear();
+        host.state.erase("switch_error");
+        ++host.plusRevision;
+        // 命令回执只表示已接收。实际使用的核由 running 或 paused 状态报告。
+        return {{"requested_plus",host.requestedPlus.load()}};
     } else if (cmd == "toggle_pause") {
         if (!active) throw std::runtime_error("engine.inactive");
         host.pause = !host.pause;
@@ -165,6 +213,16 @@ int engineMain() {
     ui::Window anchor(PRODUCT_NAME, {1, 1});
     Preview preview;
     Host host;
+    try {
+        auto dir = profilesDir();
+        if (!dir.empty()) {
+            auto prefs = readDocument(dir.parent_path() / L"settings.yml", 262144);
+            if (prefs.is_object() && prefs.value("LosslessEnabled", Json(false)) == true)
+                host.lsfgLibrary = wide(prefs.value("LosslessLibrary", ""));
+        }
+    } catch (const std::exception&) {
+        // A missing or damaged local preference never grants LSFG access.
+    }
     std::atomic<bool> done = false;
     std::jthread reader([&] {
         readCommands(host);
