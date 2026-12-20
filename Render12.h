@@ -28,6 +28,7 @@ struct Render12 {
     unsigned frayxel(double pts,bool reset,double& pair,double& mid);
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
+    const char* frayxelInput() const;
     void output(bool generated, Overlay&, HWND, bool);
 };
 } // 命名空间 chihaya
