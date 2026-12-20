@@ -92,7 +92,8 @@ struct FrayxelDx : Frayxel {
         if (!c.plusOptimizations) {
             return;
         }
-        // SDK dev13 的 BGRA8 和 RGBA8 输入都配 RGBA8 输出，其他格式保留转换。
+        // dev13 的 midpoint.hlsl 只读 RGB，跳过 copyFrame 写入的常量 alpha。
+        // BGRA8 和 RGBA8 输入都配 RGBA8 输出，其他格式保留转换。
         auto format = frames[0].res->GetDesc().Format;
         if (format != bgra && format != DXGI_FORMAT_R8G8B8A8_UNORM) {
             return;
@@ -208,6 +209,7 @@ struct FrayxelDx : Frayxel {
     int submit11(double pts, bool reset, unsigned &mask, int index) {
         FxRtInput11 in{};
         input(in, pts, reset);
+        resources[0] = wrapped[0].get();
         in.current = srv.get();
         if (directInput) {
             resources[0] = capture[index].get();
@@ -1117,6 +1119,16 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         int rc = fx.submit11(pts, reset, mask, a.current);
         // On12 也提交到 a.queue。额外信号覆盖最后一次 Flush，异常退出前同样等待它。
         a.signal();
+        if (fx.directInput && (rc == FXRT_INVALID || rc == FXRT_UNSUPPORTED)) {
+            // 格式查询通过后，驱动仍可能拒绝共享纹理。Release 和 Flush 已完成，
+            // 在同一队列重画一次并重置历史，后续帧继续使用原来的 RGBA8 包装。
+            fx.directInput = false;
+            a.begin();
+            a.draw(fx.convert, a.frame(a.current), fx.images[0], 1, fx.fullCopy);
+            a.submit();
+            rc = fx.submit11(pts, true, mask, a.current);
+            a.signal();
+        }
         if (rc < 0) {
             Frayxel::check(rc);
         }
