@@ -2367,6 +2367,10 @@ int testModels() {
                 return 80;
             }
             wchar_t option[2]{};
+            if (GetEnvironmentVariableW(L"CHIHAYA_R3_PYRAMID", option, 2) == 1 && option[0] == L'1' &&
+                unit.r3PyramidFusions < 3) {
+                return 83;
+            }
             int channels = 13;
             if (GetEnvironmentVariableW(L"CHIHAYA_R3_HEAD5", option, 2) == 1 && option[0] == L'1') {
                 channels = 5;

@@ -524,7 +524,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             c = arg(1).c;
         } else if (name == "interpolate") {
             p.op = 2;
-            if (scaledFlows.contains(key)) {
+            if (!scaledFlows.empty() && scaledFlows.contains(key)) {
                 p.op = 24;
                 ++net.r3PyramidFusions;
             }
@@ -536,7 +536,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             y /= 2;
         } else if (name == "add") {
             p.op = 4;
-            if (scaledFlows.contains(key)) {
+            if (!scaledFlows.empty() && scaledFlows.contains(key)) {
                 p.op = 25;
                 ++net.r3PyramidFusions;
             }

@@ -1194,6 +1194,13 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         }
         FxRtResult out{sizeof out};
         int rc = fx.api12.record(fx.s12, &in, &out);
+        if (fx.directInput && (rc == FXRT_INVALID || rc == FXRT_UNSUPPORTED)) {
+            // SDK 校验失败时尚未占用槽位。丢弃未提交的屏障，改用转换纹理重新建历史。
+            // 本会话关闭直读，重试失败时直接上报。
+            check(a.cmd->Close());
+            fx.directInput = false;
+            return frayxel(pts, true, pair, mid);
+        }
         if (rc < 0) {
             Frayxel::check(rc);
         }
