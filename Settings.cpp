@@ -22,7 +22,7 @@ const Json defaults = Json::parse(R"({
     "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
     "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
     "SuperResolutionEnabled":true, "FrameModel":1, "MotionSize":0, "BlendMode":0,
-    "FrameEngine":0, "FluxModel":0, "FxMode":0, "FxVersion":0, "FxBackend":0, "FxWide":false, "FxPixel":false,
+    "FrameEngine":0, "FluxModel":0, "RifeModel":0, "FxMode":0, "FxVersion":0, "FxBackend":0, "FxWide":false, "FxPixel":false,
     "Backend":0, "Autotune":false, "AnchorMode":0, "Crosswind":false, "Vernier":false,
     "NativeHdr":false, "Ladder":false, "Warmup":false, "SlicePair":false, "EvenSource":false,
     "HalfFast":false, "AutoSpread":false, "Arrival":false,
@@ -92,8 +92,9 @@ Json settings(const Json &profile) {
         const char *name;
         int min, max;
     };
-    static constexpr Range ranges[] = {{"FrameEngine", 0, 3},
-                                       {"FluxModel", 0, 0},
+    static constexpr Range ranges[] = {{"FrameEngine", 0, 4},
+                                       {"FluxModel", 0, 1},
+                                       {"RifeModel", 0, 1},
                                        {"FxMode", 0, 2},
                                        {"FxVersion", 0, 2},
                                        {"FxBackend", 0, 2},
@@ -202,11 +203,13 @@ Json preset(Json s, int index) {
     static constexpr Preset options[] = {{1, 2, 0, 144, 1, 2, 1, 1, 0},
                                          {1, 3, 0, 120, 1, 3, 0, 0, 85},
                                          {1, 1, 1, 120, 2, 3, 0, 4, 60},
-                                         {1, 1, 0, 60, 3, 3, 0, 3, 0}};
+                                         {1, 0, 1, 60, 3, 3, 0, 3, 0}};
     require(index >= 0 && index < 4);
     auto p = options[index];
     if (index == 0) {
         s.update({{"FrameEngine", 1}, {"FxMode", 0}, {"FxVersion", 0}});
+    } else if (index == 3) {
+        s.update({{"FrameEngine", 4}, {"RifeModel", 0}});
     }
     s.update({{"FrameModel", p.model},
               {"Fsr3Upscale", false},
@@ -214,7 +217,7 @@ Json preset(Json s, int index) {
               {"MotionSize", p.size},
               {"Mode", p.mode},
               {"Target", p.target},
-              {"Fast", index < 2},
+              {"Fast", index != 2},
               {"Responsive", index == 0},
               {"Latency", p.latency},
               {"Depth", p.depth},
@@ -231,6 +234,7 @@ Json request(const Json &profile) {
     // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
     bool fx = s["Generate"] == true && s["FrameEngine"] == 1 && s["Fsr3Generate"] != true;
     bool flux = s["FrameEngine"] == 3 && s["Fsr3Generate"] != true;
+    bool rife = s["Generate"] == true && s["FrameEngine"] == 4 && s["Fsr3Generate"] != true;
     bool ai = fx && s["FxVersion"] == 2;
     bool dx11 = fx && (ai || s["FxBackend"] == 1);
     // 切到独立的引擎时保留用户存档的 LS 选择，仅在发给本次会话的副本里清除。
@@ -256,6 +260,14 @@ Json request(const Json &profile) {
         }
         for (auto key : {"Hdr", "Warp", "Autotune", "Smart", "FollowRefresh"}) {
             s[key] = false;
+        }
+    }
+    if (rife) {
+        for (auto key : {"Hdr", "Warp", "Autotune", "Smart"}) {
+            s[key] = false;
+        }
+        if (s["Mode"] == 4) {
+            s["Mode"] = 1;
         }
     }
     int mode = s["Mode"], sync = s["Sync"];
@@ -284,7 +296,10 @@ Json request(const Json &profile) {
     auto model = pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"});
     if (flux) {
         engine = "fluxscale";
-        model = "fsfg-base";
+        model = pick("FluxModel", {"fsfg-base", "fsfg-lite"});
+    } else if (rife) {
+        engine = "rife";
+        model = pick("RifeModel", {"rife-v4.22-lite", "rife-v4.26"});
     }
     if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
         s["Renderer"] = "auto";
@@ -544,6 +559,8 @@ Config::Config(const Json &j) {
         model = j.at("model");
     } else if (j.value("fg_engine", "") == "fluxscale") {
         model = "fsfg-base";
+    } else if (j.value("fg_engine", "") == "rife") {
+        model = "rife-v4.22-lite";
     }
     responsive = j.value("responsive", false);
     followRefresh = j.value("follow_refresh", false);
@@ -597,7 +614,7 @@ Config::Config(const Json &j) {
         }
         return fast;
     };
-    bool quick = model == "fsfg-base" || overrideFlag("fast_render");
+    bool quick = isFsfg(model) || (!isRife(model) && overrideFlag("fast_render"));
     linear = quick && overrideFlag("linear");
     coherent = quick && blend != "decisive" && blend != "soft";
     decisive = blend == "decisive" || coherent;
@@ -621,7 +638,7 @@ Config::Config(const Json &j) {
     crosswind = linear && j.value("crosswind", false);
     vernier = linear && j.value("vernier", false);
     // FSFG 使用一次解码和软融合。只覆盖会话副本，保留切回 FlyHigh 时的设置。
-    if (model == "fsfg-base") {
+    if (isFsfg(model)) {
         passes = 1;
         coherent = false;
         decisive = false;
@@ -662,6 +679,11 @@ Config::Config(const Json &j) {
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
+    if (fg && isRife(model)) {
+        // 协议调用也遵守 RIFE 的限制，保留自适应模式和显式分辨率。
+        hdr = cursorWarp = autotune = smart = pacer = warmup = contrail = pin = false;
+        slicePair = evenSource = halfFast = autoSpread = arrival = false;
+    }
     nativeHdr = hdr && fg && !cursorWarp && quick && j.value("native_hdr", false);
     if (!frayxel && hdr && renderer == "vulkan") {
         throw std::runtime_error("engine.hdrDx12");

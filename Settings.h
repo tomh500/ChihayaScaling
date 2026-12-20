@@ -7,6 +7,12 @@ namespace chihaya {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
 inline constexpr int firstLsfg = 3, lsfg2Index = 4, retiredLsfg = 5, lsfg4Id = 6;
+inline bool isFsfg(std::string_view model) {
+    return model == "fsfg-base" || model == "fsfg-lite";
+}
+inline bool isRife(std::string_view model) {
+    return model == "rife-v4.22-lite" || model == "rife-v4.26";
+}
 inline bool isLsfg(std::string_view model) {
     return model == "lsfg" || model == "lsfg2" || model == "lsfg4";
 }

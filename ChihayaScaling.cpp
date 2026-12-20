@@ -313,12 +313,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #ifdef CHI_FSR3
     ++fluxIndex;
 #endif
+    const int rifeIndex = fluxIndex + 1;
     auto frameChoices = [&] {
         auto items = choices({"FlyHigh", "Frayxel"});
 #ifdef CHI_FSR3
         items.items.push_back("AMD FSR");
 #endif
         items.items.push_back(tr("fluxEngine"));
+        items.items.push_back(tr("rifeEngine"));
         if (hasLsfg) {
             items.items.push_back("LSFG");
         }
@@ -352,8 +354,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::stop_source cancelCheck;
     bool silentCheck = false;
     ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
-    ui::ComboBox fluxModel(form, choices({"FSFG Base R3"}));
+    ui::ComboBox fluxModel(form, choices({"FSFG Base R3", "FSFG Lite R3"}));
     fluxModel.hide();
+    ui::ComboBox rifeModel(form, choices({"RIFE v4.22 Lite", "RIFE v4.26"}));
+    rifeModel.hide();
     ui::ComboBox lsModel(form, choices({"LSFG 3.1", "LSFG 2"}));
     lsModel.hide();
     // 系列只影响界面。旧档仍用 FrameEngine=0 和模型编号区分 LSFG 与 FlyHigh。
@@ -395,7 +399,28 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto missingLsModel = [&] {
         return fg.checked() && (frameEngine.value() < 0 || (useLsfg() && lsModel.value() < 0));
     };
-    ui::ComboBox mode(form, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
+    bool allowPacer = true;
+    auto modeChoices = [&] {
+        auto items = choices({"fixed2", "adaptive", "fixed3", "fixed4"});
+        if (allowPacer) {
+            items.items.push_back(tr("pacer"));
+        }
+        return items;
+    };
+    ui::ComboBox mode(form, modeChoices());
+    auto setMode = [&](int index) {
+        bool pacerAvailable = !fg.checked() || frameEngine.value() != rifeIndex;
+        if (allowPacer != pacerAvailable) {
+            allowPacer = pacerAvailable;
+            mode.items(modeChoices().items);
+        }
+        if (!allowPacer && index == 4) {
+            index = 1;
+        }
+        if (mode.value() != index) {
+            mode.value(index);
+        }
+    };
     ui::ComboBox lsMode(form, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
     ui::ComboBox lsFixed(form, choices({"fixed2", "fixed3", "fixed4"}));
     lsMode.hide();
@@ -905,6 +930,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 } else {
                     if (engineLayout == fluxIndex) {
                         field(left, 176, "modelLabel", fluxModel);
+                    } else if (engineLayout == rifeIndex) {
+                        field(left, 176, "modelLabel", rifeModel);
                     } else {
                         field(left, 176, "modelLabel", model);
                     }
@@ -1165,8 +1192,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool ls = useLsfg() || useLsScale();
         bool local = edit && !ls;
         bool flux = frameEngine.value() == fluxIndex;
+        bool rife = fg.checked() && frameEngine.value() == rifeIndex;
         bool fly = local && fg.checked() && (frameEngine.value() == 0 || flux);
         fluxModel.enabled(fly && flux);
+        rifeModel.enabled(local && rife);
+        setMode(mode.value());
         int selectedModel = 0;
         if (frameEngine.value() == lsEngineIndex) {
             selectedModel = modelId();
@@ -1237,11 +1267,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         autoStart.enabled(edit && profiles && profiles->value() > 0 && cfg["ProcessName"].is_string() &&
                           cfg["ProcessName"] != "");
         bool advancedFg = fly && !vulkan;
-        scene.enabled(advancedFg);
+        scene.enabled(advancedFg || (local && rife));
         bool quick = flux || cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
         bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
         bool usingLadder = !flux && model.value() == 1 && ladder.checked() && !vulkan;
-        tune.enabled(local && !vulkan && !fx && !amdFg());
+        tune.enabled(local && !vulkan && !fx && !rife && !amdFg());
         ladder.enabled(advancedFg && !flux && model.value() == 1);
         passes.enabled(fly && !flux && !usingLadder);
         warmup.enabled(advancedFg && !usingLadder);
@@ -1255,10 +1285,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
         bool canMap = local && !vulkan && (api.value() == 0 || full.value() == 1);
         pointerScale.enabled(canMap && independent.checked());
-        bool variable = (fly || useLsfg()) && (mode.value() == 1 || mode.value() == 4);
+        bool variable = (fly || rife || useLsfg()) && (mode.value() == 1 || mode.value() == 4);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx && !fsr);
+        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx && !rife && !fsr);
         clip.enabled(edit && (ls || full.value() == 1));
         screen.enabled(edit && full.value() == 1);
         independent.enabled(canMap);
@@ -1272,11 +1302,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         strength.enabled(edit && sr.checked() && canAdjust);
         model.enabled(edit && fg.checked() && frameEngine.value() == 0);
-        mode.enabled(fly);
+        mode.enabled(fly || (local && rife));
         smart.enabled(advancedFg);
-        motion.enabled(fly && !smart.checked());
+        motion.enabled((local && rife) || (fly && !smart.checked()));
         // LSFG 直接把 Fast 交给 DLL，不受 FlyHigh 智能调节的限制。
-        fast.enabled((edit && useLsfg()) || (fly && !smart.checked()));
+        fast.enabled((local && rife) || (edit && useLsfg()) || (fly && !smart.checked()));
         for (auto b : {&api, &full, &ratio, &sync}) {
             b->enabled(edit);
         }
@@ -1362,7 +1392,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             next["FrameEngine"] = 0;
         } else if (frameEngine.value() == fluxIndex) {
             next["FrameEngine"] = 3;
-            next["FluxModel"] = fluxModel.value();
+        } else if (frameEngine.value() == rifeIndex) {
+            next["FrameEngine"] = 4;
         } else if (frameEngine.value() >= 0 && frameEngine.value() != fsrModelIndex) {
             next["FrameEngine"] = frameEngine.value();
         }
@@ -1403,6 +1434,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                      {"FxWide", fxWide.checked()},
                      {"FxPixel", fxPixel.checked()},
                      {"FrameModel", modelId()},
+                     {"FluxModel", fluxModel.value()},
+                     {"RifeModel", rifeModel.value()},
                      {"MotionSize", motion.value()},
                      {"Mode", mode.value()},
                      {"Fast", fast.checked()},
@@ -1483,10 +1516,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             model.value(savedModel);
         }
         fluxModel.value(cfg["FluxModel"]);
+        rifeModel.value(cfg["RifeModel"]);
         if (fsrModelIndex >= 0 && cfg["Fsr3Generate"] == true) {
             frameEngine.value(fsrModelIndex);
         } else if (cfg["FrameEngine"] == 3) {
             frameEngine.value(fluxIndex);
+        } else if (cfg["FrameEngine"] == 4) {
+            frameEngine.value(rifeIndex);
         } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
             selectLsEngine();
         } else {
@@ -1502,7 +1538,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         fxWide.checked(cfg["FxWide"]);
         fxPixel.checked(cfg["FxPixel"]);
         motion.value(cfg["MotionSize"]);
-        mode.value(cfg["Mode"]);
+        setMode(cfg["Mode"]);
         staticHud.checked(cfg["StaticHud"]);
         anchor.value(cfg["AnchorMode"]);
         for (auto [box, key] : advanced) {
@@ -1817,7 +1853,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto [box, key] : advanced) {
             box->text(tr(key));
         }
-        replaceLabels(mode, choices({"fixed2", "adaptive", "fixed3", "fixed4", "pacer"}));
+        replaceLabels(mode, modeChoices());
         replaceLabels(motion, choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800",
                                        "motionNative", "height288", "height240", "height192"}));
         replaceLabels(quality, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
@@ -2656,7 +2692,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     for (auto box : {&fxWide, &fxPixel}) {
         box->on_click(changed);
     }
-    for (auto box : {&frameEngine, &model, &lsModel}) {
+    for (auto box : {&frameEngine, &model, &lsModel, &fluxModel, &rifeModel}) {
         box->on_change([&] {
             savedModel = modelId();
             changed();

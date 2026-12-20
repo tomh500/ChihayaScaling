@@ -68,6 +68,41 @@ int testCore() {
             return 121;
         }
     }
+    Config lite(request({{"FrameEngine", 3}, {"FluxModel", 1}, {"Fast", true}, {"Crosswind", true}}));
+    if (lite.model != "fsfg-lite" || lite.internal != 240 || lite.passes != 1 || lite.crosswind) {
+        return 181;
+    }
+    auto video = preset(settings(), 3);
+    if (video["FrameEngine"] != 4 || video["RifeModel"] != 0 || video["Mode"] != 1 ||
+        video["MotionSize"] != 0 || video["Target"] != 60 || video["Fast"] != true) {
+        return 182;
+    }
+    video.update({{"Mode", 4}, {"Hdr", true}, {"Warp", true}, {"Autotune", true}, {"Smart", true}});
+    const char *rifeNames[] = {"rife-v4.22-lite", "rife-v4.26"};
+    for (int i = 0; i < 2; ++i) {
+        video["RifeModel"] = i;
+        auto session = request(video);
+        Config rife(session);
+        if (session["fg_engine"] != "rife" || rife.model != rifeNames[i] || rife.hdr || rife.cursorWarp ||
+            rife.autotune || rife.smart || rife.pacer || !rife.adaptive) {
+            return 183;
+        }
+    }
+    video["FrameEngine"] = 0;
+    Config flyAgain(request(video));
+    if (!flyAgain.hdr || !flyAgain.cursorWarp || !flyAgain.autotune || !flyAgain.smart || !flyAgain.pacer) {
+        return 184;
+    }
+    for (auto key : {"FluxModel", "RifeModel"}) {
+        try {
+            settings({{key, 2}});
+            return 185;
+        } catch (const std::runtime_error &e) {
+            if (std::string_view(e.what()) != "badProfile") {
+                return 186;
+            }
+        }
+    }
     for (auto key : {"hdr", "adaptive", "pacer", "fx_pixel", "fx_wide", "fx_performance"}) {
         auto r = request(fx);
         r[key] = true;
@@ -257,7 +292,11 @@ int testCore() {
     }
     for (int i = 0; i < 4; ++i) {
         auto quickPreset = request(preset(settings(features), i));
-        if (quickPreset["model"] != "flyhighfg2" || quickPreset["crosswind"] != false ||
+        const char *expected = "flyhighfg2";
+        if (i == 3) {
+            expected = "rife-v4.22-lite";
+        }
+        if (quickPreset["model"] != expected || quickPreset["crosswind"] != false ||
             quickPreset["independent"] != true || quickPreset["anchor"] != "auto") {
             return 105;
         }

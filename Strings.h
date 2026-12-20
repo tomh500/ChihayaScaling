@@ -240,6 +240,8 @@ inline constexpr Translation dictionary[] = {
     {"engine.inactive", "No active session", "没有运行中的会话"},
     {"engine.model", "Could not load the frame generation model", "加载插帧模型失败"},
     {"fluxEngine", "FluxScale (Experimental)", "FluxScale（实验性）"},
+    {"rifeEngine", "RIFE · Video", "RIFE · 视频专用"},
+    {"engine.rifeModel", "Could not load RIFE. Check manifest.json and weights.bin in the model folder.", "无法加载 RIFE，请检查模型目录中的 manifest.json 和 weights.bin。"},
     {"height288", "288p", "288p"},
     {"height240", "240p", "240p"},
     {"height192", "192p", "192p"},
