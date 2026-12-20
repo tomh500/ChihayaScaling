@@ -5,9 +5,13 @@ param(
     [ValidateRange(0,300)][int]$IdleSeconds=0,
     [string]$Candidate,
     [switch]$Autotune,
-    [switch]$Fsr3
+    [switch]$Fsr3,
+    [ValidateSet('rife-v4.22-lite','rife-v4.26')][string]$Rife
 )
 $ErrorActionPreference='Stop'
+if ($Rife -and ($Fsr3 -or $Autotune -or $Renderer -eq 'vulkan')) {
+    throw 'RIFE switch tests require DirectX without FSR3 or autotuning'
+}
 if (!$Candidate) {$Candidate=& "$PSScriptRoot/Product.ps1"}
 Add-Type -AssemblyName System.Windows.Forms
 if (!('SwitchStats' -as [type])) {
@@ -54,6 +58,7 @@ function Get-Sample($stage,$state) {
     [pscustomobject]@{
         renderer=$Renderer;stage=$stage;state=$state.state;plus=$state.plus_optimizations;width=$state.width
         shader=$state.scale_shader;plusNodes=$state.generation.plus_nodes;generated=$state.generated
+        arenaBytes=$state.generation.arena_bytes
         handles=$engine.HandleCount;privateMiB=[math]::Round($engine.PrivateMemorySize64/1MB,2)
         gdi=[SwitchStats]::GetGuiResources($engine.Handle,0);user=[SwitchStats]::GetGuiResources($engine.Handle,1)
         cacheHit=$state.tune_cache_hit;tunedUnit=$state.tuned_unit
@@ -79,6 +84,16 @@ function Wait-Mode([bool]$mode,$stage,[bool]$paused=$false,[int]$minWidth=0) {
             }
             return Get-Sample $stage $s
         }
+        if ($Rife) {
+            $g=$s.generation
+            # 发布权重的普通图复用 b，Plus 图在 temp 打包。每个位置占 8 字节。
+            $expectedBytes=(16 + [int]$mode) * 8 * $g.width * $g.height
+            if ($s.renderer -ne $Renderer -or $s.recovered -or $g.model -ne $Rife -or
+                $expectedBytes -le 0 -or $g.arena_bytes -ne $expectedBytes) {
+                throw ($s | ConvertTo-Json -Compress)
+            }
+            return Get-Sample $stage $s
+        }
         if ($s.renderer -ne $Renderer -or $s.recovered -or $null -eq $s.generation.plus_nodes -or
             ($s.generation.plus_nodes -gt 0) -ne $mode) {throw ($s | ConvertTo-Json -Compress)}
         if ($Autotune -and !$mode -and $s.tune_cache_hit -ne ($stage -like 'restart-*')) {throw "Unexpected cache state $stage"}
@@ -92,7 +107,10 @@ try {
     $start=@{command='start';renderer=$Renderer;gpu_fallback=$false;hwnd="$($form.Handle)";pid=$PID
         fg=$true;model='flyhighfg2s';fast=$true;internal=1;filter=3;scene=$false;factor=2
         autotune=$Autotune.IsPresent;tune_cache=$cache}
-    if ($Fsr3) {
+    if ($Rife) {
+        $start.fg_engine='rife'
+        $start.model=$Rife.ToLowerInvariant()
+    } elseif ($Fsr3) {
         $start.fsr3_upscale=$true
         $start.fsr3_generate=$true
     }

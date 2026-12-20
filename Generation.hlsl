@@ -240,6 +240,11 @@ void rifeDiff(uint3 id:SV_DispatchThreadID,uint i:SV_GroupIndex) {
 }
 #endif
 float4 rifeGenerate(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_Target {
+    // 手动保护区使用输出分辨率的原帧像素，避免光流扭曲 HUD。
+    int2 here=int2(pos.xy);
+    if (offset && protection[here]>0) {
+        return float4(lerp(first[here].rgb,second[here].rgb,t),1);
+    }
     float2 size=float2(iw,ih);
     float2 p=uv*size-.5;
     float4 flow=rifeSample(input0,p,1,true);

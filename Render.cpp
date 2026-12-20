@@ -1439,9 +1439,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     auto inactive = [&] {
         return host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
     };
-    // R3 的紧凑图会改变通道数、权重和显存地址，单换卷积核不能恢复兼容图。
+    // R3 的紧凑图会改变通道和权重，RIFE 的打包输入地址和显存大小也随模式变化。
     // 使用当前调度过的 motion.internal，避免切换时意外恢复初始分辨率。
-    const bool rebuildR3 = c.fg && !c.frayxel && !c.fsrGenerate && isFsfg(c.model);
+    const bool rebuildGraph = c.fg && !c.frayxel && !c.fsrGenerate && (isFsfg(c.model) || isRife(c.model));
     std::unique_ptr<Network> pendingGraph;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
@@ -1451,7 +1451,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         } else if ((c.filter == 3 || c.filter == 4) && !alternate.ps) {
             alternate = makePass(d.get(), next.scaleShader(), a.w, a.h, next.strength, next.nativeHdr);
         }
-        if (rebuildR3) {
+        if (rebuildGraph) {
             auto options = motion;
             options.plusOptimizations = next.plusOptimizations;
             auto *device = d.get();
@@ -2118,6 +2118,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.rife) {
+                    report["generation"]["arena_bytes"] = net.arenaBytes;
+                }
                 if (net.model == "fsfg-base") {
                     auto &generation = report["generation"];
                     generation["r3_merged_adds"] = net.r3MergedAdds;
@@ -2377,6 +2380,34 @@ int testModels() {
     }
     if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-lite")) {
         models.emplace_back("fsfg-lite", false);
+    }
+    for (auto name : {"rife-v4.22-lite", "rife-v4.26"}) {
+        if (!fs::exists(fs::path(exe).parent_path() / "models" / name)) {
+            continue;
+        }
+        // 移动色块的左边缘受保护，右边缘仍应经过 RIFE 形变。
+        Config c(Json{{"fg", true}, {"model", name}, {"renderer", "dx11"}, {"internal", 1},
+                      {"regions", Json::array({Json{0, 0, 5000, 10000}})}});
+        auto net = loadNetwork(d.get(), w, h, c);
+        auto s = pipeline(d.get(), c, w, h, w, h);
+        interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, 1, 2);
+        ctx->CopyResource(staging.get(), result.texture.get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+        bool protectedEdge = true, warpedEdge = false;
+        for (int y = 56; y < 104; ++y) {
+            auto row = static_cast<BYTE *>(data.pData) + y * data.RowPitch;
+            for (int x = 88; x < 104; ++x) {
+                // 红色通道在两帧中分别为 255 和 24，中点允许 UNORM 舍入。
+                int red = row[x * 4 + 2];
+                protectedEdge &= red == 139 || red == 140;
+                warpedEdge |= std::abs(row[(x + 64) * 4 + 2] - 140) > 8;
+            }
+        }
+        ctx->Unmap(staging.get(), 0);
+        if (!protectedEdge || !warpedEdge) {
+            return 86;
+        }
     }
     for (auto [name, plus] : models) {
         Config c(Json{{"model", name}, {"static_hud", true}, {"renderer", "dx11-enhanced"}});
