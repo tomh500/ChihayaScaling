@@ -2087,6 +2087,12 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.model == "fsfg-base") {
+                    auto &generation = report["generation"];
+                    generation["r3_merged_adds"] = net.r3MergedAdds;
+                    generation["r3_head5"] = net.r3Head5;
+                    generation["r3_shared_tail"] = net.r3SharedTail;
+                }
             } else {
                 report["generation"] = nullptr;
             }
@@ -2311,13 +2317,31 @@ int testModels() {
         pure.plusOptimizations = plus;
         // 在同一 DX11 设备上验证 DX12 选中的 R3 兼容核，避免跨设备读回差异。
         const bool exact = c.model == "fsfg-base" && !plus;
-        if (exact) {
+        wchar_t addOption[2]{};
+        const bool add5 = c.model == "fsfg-base" &&
+                          GetEnvironmentVariableW(L"CHIHAYA_R3_ADD5", addOption, 2) == 1 && addOption[0] == L'1';
+        if (exact || add5) {
             pure.renderer = "dx12";
         }
         auto unit = loadNetwork(d.get(), w, h, pure);
+        // 兼容图最后一层可见度直接写入拼接区，只有 Plus 的紧凑图能合并第三对。
+        if (add5 && unit.r3MergedAdds != 2 + int(plus)) {
+            return 82;
+        }
         if (pure.plusOptimizations) {
             if (!unit.plusNodes || unit.arenaBytes >= net.arenaBytes) {
                 return 80;
+            }
+            wchar_t option[2]{};
+            int channels = 13;
+            if (GetEnvironmentVariableW(L"CHIHAYA_R3_HEAD5", option, 2) == 1 && option[0] == L'1') {
+                channels = 5;
+            }
+            auto head = std::find_if(unit.plan.rbegin(), unit.plan.rend(), [](const Dispatch &step) {
+                return step.shader == plusKernel;
+            });
+            if (head == unit.plan.rend() || head->constants.count != channels || head->z != (channels + 3) / 4) {
+                return 81;
             }
         } else if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) {
             return 71 + id;

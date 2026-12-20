@@ -25,6 +25,11 @@ struct Tensor {
     int zeroStart = 0, zeroCount = 0;
 };
 
+bool experiment(const wchar_t *name) {
+    wchar_t option[2]{};
+    return GetEnvironmentVariableW(name, option, 2) == 1 && option[0] == L'1';
+}
+
 com_ptr<ID3D11Buffer> buffer(ID3D11Device *d, UINT bytes, UINT flags, const void *init = nullptr, UINT stride = 4) {
     D3D11_BUFFER_DESC desc{bytes, D3D11_USAGE_DEFAULT, flags};
     if (flags != D3D11_BIND_CONSTANT_BUFFER) {
@@ -269,6 +274,23 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             ops.erase(ops.end() - 5, ops.end() - 1);
         }
     }
+    // R3 最后一层的 x82[5:13] 只生成未使用的 x87。严格匹配剩余消费者，
+    // 在配对性能验证完成之前，仅允许显式选择这个候选。
+    if (compact && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
+        auto head = ops.end() - 8;
+        net.r3Head5 = head[0].at("op") == "conv2d" && head[0].at("out") == Json{"x82"} &&
+                head[0].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&
+                tensors.at("decoder.3.head.weight").at("shape") == Json{13, 32, 3, 3} &&
+                head[1].at("op") == "slice" && head[1].at("in") == Json{"x82"} && head[1].at("b") == 4 &&
+                head[2].at("op") == "slice" && head[2].at("in") == Json{"x82"} && head[2].at("b") == 5 &&
+                head[3].at("in") == Json{"x70", "x83"} && head[4].at("in") == Json{"x71", "x84"} &&
+                head[5].at("op") == "slice" && head[5].at("in") == Json{"x82"} && head[5].at("out") == Json{"x87"} &&
+                head[5].at("a") == 5 && head[5].at("b") == 13 && head[6].at("in") == Json{"x85"} &&
+                head[7].at("in") == Json{"A", "B", "flow_tq", "vis_tq", "R_t"};
+        if (net.r3Head5) {
+            ops.erase(head + 5);
+        }
+    }
     std::map<std::string, Tensor> env;
     struct Block {
         int size, alias = -1, physical = 0;
@@ -409,8 +431,12 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             auto &shape = tensors.at(op.at("w").at(0).get<std::string>()).at("shape");
             int out = shape.at(0);
             valid(out > 0 && out <= 512 && shape.at(1) == c && shape.at(2) == 3 && shape.at(3) == 3);
-            p.kernel = packKernel(weight(0, 9 * c * out), c, out);
+            int start = weight(0, 9 * c * out);
             p.bias = weight(1, out);
+            if (net.r3Head5 && &op == &ops[ops.size() - 7]) {
+                out = 5;
+            }
+            p.kernel = packKernel(start, c, out);
             if (name == "conv") {
                 p.slope = weight(2, out);
             }
@@ -547,6 +573,21 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     if (compact) {
         env["vis_tq"] = env.at("x86");
     }
+    // R3 的图尾依次写入可见度的 0、-10000 和三通道零残差。evaluate 的
+    // op=0 和 op=10,param=0 都不读取输入或相位，拼接也只给它们分配独占区间。
+    // 将三次写入放在首个时间平面之前，4 倍插帧的后两个相位可直接复用。
+    if (flux && cfg.renderer == "dx12" && !cfg.plusOptimizations && !net.linear &&
+        net.phaseStart > 0 && net.plan.size() >= size_t(net.phaseStart) + 3 && experiment(L"CHIHAYA_R3_SHARE")) {
+        auto tail = net.plan.end() - 3;
+        auto &fill = tail[1].constants;
+        if (tail[0].shader == 0 && tail[0].constants.op == 0 && tail[0].z == 1 &&
+            tail[1].shader == 0 && fill.op == 10 && fill.param == 0 && fill.value == -10000.f &&
+            tail[2].shader == 0 && tail[2].constants.op == 0 && tail[2].z == 3) {
+            std::rotate(net.plan.begin() + net.phaseStart, tail, net.plan.end());
+            net.phaseStart += 3;
+            net.r3SharedTail = true;
+        }
+    }
     auto flow = env.at("flow_tq"), vis = env.at("vis_tq");
     if (cfg.crosswind || cfg.vernier) {
         // 一对输入只修正一次中点图，后面的线性相位共用它。
@@ -632,6 +673,35 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
         } else {
             block.physical = used;
             used += block.size;
+        }
+    }
+    // R3 解码器先加四通道光流，再加一通道可见度。前者已在 concat 中紧邻后者，
+    // 另一侧也是同一卷积的连续切片。把逆序分配的两个独占输出改成正序，
+    // 让原加法核直接覆盖五个通道。后续读者仍用各自逻辑地址，无需复制。
+    if (flux && cfg.renderer == "dx12" && net.phaseStart > 0 && experiment(L"CHIHAYA_R3_ADD5")) {
+        for (size_t i = net.phaseStart; i + 1 < net.plan.size(); ++i) {
+            auto &first = net.plan[i];
+            const auto &second = net.plan[i + 1];
+            const auto &p = first.constants;
+            const auto &q = second.constants;
+            if (first.shader != 0 || second.shader != 0 || p.op != 4 || q.op != 4 ||
+                first.z != 4 || second.z != 1 || p.w != q.w || p.h != q.h) {
+                continue;
+            }
+            int plane = p.w * p.h;
+            auto &flowBlock = blocks.at(p.dst);
+            auto &visBlock = blocks.at(q.dst);
+            if (flowBlock.alias >= 0 || visBlock.alias >= 0 || flowBlock.size != 4 * plane ||
+                visBlock.size != plane || visBlock.physical + plane != flowBlock.physical ||
+                address(p.a) + 4 * plane != address(q.a) || address(p.b) + 4 * plane != address(q.b)) {
+                continue;
+            }
+            flowBlock.physical = visBlock.physical;
+            visBlock.physical += 4 * plane;
+            first.z = 5;
+            first.constants.channels = 5;
+            net.plan.erase(net.plan.begin() + i + 1);
+            ++net.r3MergedAdds;
         }
     }
     // 只保留编码器外部仍会读取的 A 帧结果，包括切片和直接写入拼接区的张量。

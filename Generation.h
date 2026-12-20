@@ -48,6 +48,8 @@ struct Network {
     std::vector<Dispatch> plan, carried;
     size_t kernelCount = plusKernel;
     int plusNodes = 0;
+    int r3MergedAdds = 0;
+    bool r3Head5 = false, r3SharedTail = false;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
     const Dispatch &step(size_t i) const {
