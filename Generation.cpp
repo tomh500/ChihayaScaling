@@ -526,6 +526,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             p.op = 2;
             if (scaledFlows.contains(key)) {
                 p.op = 24;
+                ++net.r3PyramidFusions;
             }
             x *= 2;
             y *= 2;
@@ -537,6 +538,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
             p.op = 4;
             if (scaledFlows.contains(key)) {
                 p.op = 25;
+                ++net.r3PyramidFusions;
             }
         } else if (name == "neg" || name == "scale") {
             if (!scaledFlows.empty() && scaledFlows.contains(op.at("in").at(0).get<std::string>())) {

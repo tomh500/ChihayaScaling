@@ -2123,6 +2123,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (net.model == "fsfg-base") {
                     auto &generation = report["generation"];
                     generation["r3_merged_adds"] = net.r3MergedAdds;
+                    generation["r3_pyramid_fusions"] = net.r3PyramidFusions;
                     generation["r3_head5"] = net.r3Head5;
                     generation["r3_shared_tail"] = net.r3SharedTail;
                 }
