@@ -15,16 +15,32 @@ param(
     [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI',
         'fsfg-lite','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
-    [switch]$ModelOnly
+    [switch]$ModelOnly,
+    [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
 . "$PSScriptRoot/Acceptance.ps1"
 if ($FsfgHeight -and $PSBoundParameters.ContainsKey('Model')) {
     throw 'Select either -Model or -FsfgHeight'
 }
+if ($PSBoundParameters.ContainsKey('Renderer') -and !$ModelOnly) {
+    throw '-Renderer requires -ModelOnly'
+}
+$Renderer=$Renderer.ToLowerInvariant()
+# FluxScale 没有 DX11 后端，两种 DX11 模式沿用 DX12 参照。
+$referenceBackend='dx12'
+if ($Renderer -eq 'vulkan') {
+    $referenceBackend='vulkan'
+}
+$rendererApis=@{
+    'dx12'=@('D3D12','D3D12')
+    'dx11-enhanced'=@('D3D11','D3D12')
+    'dx11'=@('D3D11','D3D11')
+    'vulkan'=@('Vulkan','Vulkan')
+}
 if ($ModelOnly) {
     if ($BasedCandidate -or $IncludeVulkan -or $PlusOptimizations) {
-        throw 'ModelOnly measures DX12 reference, base and Plus together'
+        throw 'ModelOnly measures one renderer against the reference, base and Plus together'
     }
     $ComparePlus=$true
 }
@@ -32,6 +48,9 @@ $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
 $rife=$Model.StartsWith('rife-')
 $lite=$Model -eq 'fsfg-lite'
+if ($Renderer -eq 'vulkan' -and ($rife -or $Model -eq 'frayxelai')) {
+    throw "Unsupported Vulkan model: $Model"
+}
 if (($rife -or $lite) -and !$ModelOnly) {
     throw "$Model requires -ModelOnly"
 }
@@ -120,7 +139,7 @@ function Measure-Preview($exe,$name,$variant) {
         $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
             fg=$true;model=$Model;fast=$true;internal=1;factor=2;osd=0;blend="soft";contrail="on";smart=$false}
         if ($ModelOnly) {
-            $options.backend='dx12'
+            $options.backend=$referenceBackend
         }
         if ($frayxel) {
             $options.fg_engine='frayxel'
@@ -207,13 +226,18 @@ function Measure-Preview($exe,$name,$variant) {
                                     (!$ModelOnly -and $variant -eq 'plus' -and $nodes -eq 0)
                             }
                         }
-                        if ($rife -or $lite) {
-                            $wrongDispatch=$wrongDispatch -or $s.gpu_fallback -or
-                                ($variant -eq 'reference' -and $s.backend -ne 'DX12') -or
-                                ($variant -ne 'reference' -and $s.compute_api -ne 'D3D12')
+                        if ($ModelOnly) {
+                            $wrongDispatch=$wrongDispatch -or $s.gpu_fallback
+                            if ($variant -eq 'reference') {
+                                $wrongDispatch=$wrongDispatch -or $s.backend -ne $referenceBackend
+                            } else {
+                                $apis=$rendererApis[$Renderer]
+                                $wrongDispatch=$wrongDispatch -or $s.requested_renderer -ne $Renderer -or
+                                    $s.compute_api -ne $apis[0] -or $s.present_api -ne $apis[1]
+                            }
                         }
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $wrongModel -or $wrongDispatch -or
-                            $s.capture_api -ne $(if ($name -eq 'vulkan') {'GDI'} else {'WGC'}) -or
+                            $s.capture_api -ne 'WGC' -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
                             ($name -ne 'FluxScale' -and $s.renderer -ne $name)) {
                             throw ($s | ConvertTo-Json -Compress)
@@ -232,6 +256,10 @@ function Measure-Preview($exe,$name,$variant) {
         if ($samples.Count -lt $(if ($Quick) {5} else {15}) -or $timer.Elapsed.TotalSeconds -ge 270) {throw "Incomplete $name measurement"}
         $null=Send-Request @{command="stop"}
         $null=Send-Request @{command="shutdown"}
+        $deviceLog=$null
+        if ($variant -eq 'reference' -and $log.Wait(6000)) {
+            $deviceLog=$log.Result -split "\r?\n" | Where-Object {$_ -match 'f16=.*coop='} | Select-Object -Last 1
+        }
         $total=@($samples | ForEach-Object {
             if ($Multiplier -gt 2 -and ($null -eq $_.gpu_extra_ms -or $_.gpu_extra_ms -lt 0)) {
                 throw 'Missing cost of additional intermediate frames'
@@ -251,7 +279,8 @@ function Measure-Preview($exe,$name,$variant) {
         [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
             variant=$variant;round=$RoundId.ToString();plusOptimizations=$s.plus_optimizations
             quick=[bool]$Quick;motionHeight=$FsfgHeight;multiplier=$Multiplier
-            computeApi=$s.compute_api;presentApi=$s.present_api
+            backend=$s.backend;computeApi=$s.compute_api;presentApi=$s.present_api;captureApi=$s.capture_api
+            coop=$s.coop;autotune=$s.autotune;tunedUnit=$s.tuned_unit;deviceLog=$deviceLog
             frames=$frames;generated=$generated;generatedPerInput=$generated/$frames;cuts=$s.cuts-$first.cuts
             reportedDelayMs=($samples | Where-Object {$null -ne $_.delay_ms} | Measure-Object delay_ms -Average).Average
             medianGpuMs=$median;outputFps=($samples | Measure-Object output_fps -Average).Average;samples=$samples}
@@ -290,7 +319,7 @@ try {
     $rows=@($baseline)
     $backends=@('dx12','dx11-enhanced','dx11')
     if ($IncludeVulkan) {$backends+='vulkan'}
-    if ($Quick -or $FsfgHeight -or $ModelOnly) {$backends=@('dx12')}
+    if ($Quick -or $FsfgHeight -or $ModelOnly) {$backends=@($Renderer)}
     foreach ($name in $backends) {
         foreach ($variant in $runs.Keys) {
             $path=$runs[$variant]

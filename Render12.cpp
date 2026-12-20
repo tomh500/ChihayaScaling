@@ -73,25 +73,76 @@ struct FrayxelDx : Frayxel {
     Texture images[4];
     Pipeline convert;
     bool fullCopy{}, directInput{}, queued{};
+    bool midpoint4608{};
+    bool trial{};
+    static wchar_t option(const wchar_t *key) {
+        wchar_t value[2]{};
+        if (GetEnvironmentVariableW(key, value, 2) == 1) {
+            return value[0];
+        }
+        return L'0';
+    }
+    bool wantsTrial(const Config &c, int w, int h) const {
+        if (!c.plusOptimizations || c.renderer != "dx12" || factor != 2 || c.hdr || c.fxWide ||
+            c.fxPixel || w < 64 || h < 64) {
+            return false;
+        }
+        std::string_view model = "standard";
+        if (c.fxAi) {
+            model = "ai";
+        } else if (c.fxPerformance) {
+            model = "performance";
+        }
+        if (model == "standard") {
+            return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_STANDARD") == L'5';
+        } else if (model == "performance") {
+            // 原版已经使用半分辨率光流，试验仅减少输入复制和同步等待。
+            return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_PERFORMANCE") == L'5';
+        } else if (model == "ai") {
+            return c.fx11 && api11.abiVersion == FXRT_ABI_V1 && midpoint4608 && !c.fxPerformance &&
+                   option(L"CHIHAYA_FRAY_AI") == L'5';
+        }
+        return false;
+    }
     UINT64 pendingFence{};
     com_ptr<ID3D11Resource> capture[2];
     com_ptr<ID3D11ShaderResourceView> captureView[2];
     // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
     void selectInput(const Config &c, const Texture (&frames)[2]) {
-        const wchar_t *key = L"CHIHAYA_FRAY_STANDARD";
+        // Frayxel 的模型由两个标志编码，c.model 保存的是另一套插帧器的名称。
+        std::string_view model = "standard";
         if (c.fxAi) {
-            key = L"CHIHAYA_FRAY_AI";
+            model = "ai";
         } else if (c.fxPerformance) {
-            key = L"CHIHAYA_FRAY_PERFORMANCE";
+            model = "performance";
         }
-        wchar_t value[2]{};
-        if (GetEnvironmentVariableW(key, value, 2) != 1 || (value[0] != L'1' && value[0] != L'2') ||
-            c.hdr || c.fxWide || c.fxPixel || factor != 2) {
+        if (c.hdr || c.fxWide || c.fxPixel || factor != 2) {
             return;
         }
-        queued = value[0] == L'2';
+        // 1、2 保持原有试验语义。3 在两种模式下均直读并排队，4 仅直读。
+        // dev13 的两种 Flow 无外部权重，AI 走 On12，限定随包模型。
+        wchar_t mode = L'0';
+        bool eligible = false;
+        if (model == "standard") {
+            mode = option(L"CHIHAYA_FRAY_STANDARD");
+            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
+        } else if (model == "performance") {
+            mode = option(L"CHIHAYA_FRAY_PERFORMANCE");
+            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
+        } else if (model == "ai") {
+            mode = option(L"CHIHAYA_FRAY_AI");
+            eligible = c.renderer == "dx12" && s11 && api11.abiVersion == FXRT_ABI_V1 && midpoint4608;
+        }
+        if (trial) {
+            mode = L'3';
+        }
+        const bool directTrial = eligible && (mode == L'3' || mode == L'4');
+        if (mode != L'1' && mode != L'2' && !directTrial) {
+            return;
+        }
+        queued = mode == L'2' || mode == L'3';
         fullCopy = true;
-        if (!c.plusOptimizations) {
+        if (!directTrial && !c.plusOptimizations) {
             return;
         }
         // dev13 的 midpoint.hlsl 只读 RGB，跳过 copyFrame 写入的常量 alpha。
@@ -147,6 +198,11 @@ struct FrayxelDx : Frayxel {
             load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
             Frayxel::check(api12.getCaps(queue, &caps));
             auto cfg = options(c, caps, w, h);
+            trial = wantsTrial(c, w, h);
+            if (trial && !c.fxPerformance) {
+                // 保留标准搜索核，仅缩小光流网格，细线与遮挡边界需另验。
+                cfg.options |= FXRT_HALF_FLOW;
+            }
             Frayxel::check(api12.create(queue, &cfg, 0, &s12));
             Frayxel::check(api12.queryFormat(s12, rgba, &flags));
         } else {
@@ -183,11 +239,21 @@ struct FrayxelDx : Frayxel {
                     append(values.at("b"), 12);
                     append(values.at("out"), 12);
                     append(values.at("bias"), 1);
+                    auto meta = model.find("metadata");
+                    if (meta != model.end() && meta->is_object()) {
+                        midpoint4608 = meta->contains("backend") && meta->at("backend") == "d3d11-block-v4" &&
+                                       meta->contains("step") && meta->at("step") == 4608;
+                    }
                 } catch (const std::exception &) {
                     throw std::runtime_error("engine.frayxelModel");
                 }
                 cfg.weights = weights.data();
                 cfg.weightCount = UINT(weights.size());
+            }
+            trial = wantsTrial(c, w, h);
+            if (trial && c.fxAi) {
+                // dev13 模型禁止 HALF_FLOW，保留 121 个参数并切换运动搜索核。
+                cfg.shaderVariant = FXRT_PERFORMANCE;
             }
             Frayxel::check(api11.create(dev.get(), &cfg, &s11));
             Frayxel::check(api11.queryFormat(s11, rgba, &flags));
@@ -274,6 +340,7 @@ struct Render12::Data {
     int current = 0, index = 0;
     Slot slots[6];
     std::unique_ptr<FrayxelDx> fx;
+    std::unique_ptr<FrayxelDx> pendingFx;
     std::unique_ptr<Fsr3> fsr;
     Pipeline estimate, convert;
     Texture vectors, depth, scaled;
@@ -754,6 +821,19 @@ void Render12::model(Network &net) {
 void Render12::prepareModel(Network &net) {
     auto &a = *data;
     auto &c = a.c;
+    // 热切换可能首次引入新的计算核。提交新图之前补齐管线，编译失败仍可使用旧图。
+    if (a.generate) {
+        auto prepare = [&](const auto &plan) {
+            for (const auto &step : plan) {
+                const auto i = step.shader;
+                if (!a.kernels[i]) {
+                    a.kernels[i] = a.compute(graphKernels[i].name, graphKernels[i].resource);
+                }
+            }
+        };
+        prepare(net.plan);
+        prepare(net.carried);
+    }
     if (!a.generate) {
         if (!a.graph) {
             a.graph = a.signature(true);
@@ -771,10 +851,17 @@ void Render12::prepareModel(Network &net) {
         // 调优重建计算图时沿用管线，第一次就准备好兼容卷积的两种线程分组。
         auto count = net.kernelCount;
         if (!net.rife && c.autotune && !c.plusOptimizations) {
-            count = unitStrideKernel + 1;
+            count = std::max<size_t>(count, unitStrideKernel + 1);
         }
         for (size_t i = 0; i < count; ++i) {
             if (net.rife && i < rifeInputKernel) {
+                continue;
+            }
+            if (!net.rife && i >= rifeInputKernel && i <= rifeUnpackKernel) {
+                continue;
+            }
+            // 候选内核只在当前模型显式选择时创建，避免旧模型额外编译。
+            if ((i == winogradKernel || i == litePairKernel || i >= rifePairKernel) && !net.usesCandidate(i)) {
                 continue;
             }
             if (i == plusKernel && !c.plusOptimizations) {
@@ -875,6 +962,20 @@ void Render12::finish() {
 // 缓存两套 PSO。上一帧可能还在显卡队列里，只交换引用就不用等 GPU 停下来。
 void Render12::prepareMode(const Config &cfg) {
     auto &a = *data;
+    a.pendingFx.reset();
+    if (a.fx && a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h)) {
+        // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
+        a.retireFrayxel();
+        a.wait(a.serial);
+        auto next = std::make_unique<FrayxelDx>();
+        next->convert = a.fx->convert;
+        for (unsigned i = 0; i < a.fx->factor; ++i) {
+            next->images[i] = a.fx->images[i];
+        }
+        next->open(a.d.get(), a.queue.get(), cfg, a.w, a.h);
+        next->selectInput(cfg, a.input);
+        a.pendingFx = std::move(next);
+    }
     if ((cfg.filter == 3 || cfg.filter == 4) && !a.alternate) {
         auto format = bgra;
         if (cfg.nativeHdr) {
@@ -891,6 +992,9 @@ void Render12::prepareMode(const Config &cfg) {
     }
 }
 void Render12::switchMode() {
+    if (data->pendingFx) {
+        data->fx = std::move(data->pendingFx);
+    }
     if (data->c.filter == 3 || data->c.filter == 4) {
         std::swap(data->scale, data->alternate);
     }
@@ -1254,6 +1358,18 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.trial && fx.s11) {
+        if (fx.directInput) {
+            return "ai-performance-direct";
+        }
+        return "ai-performance-full-copy-combined";
+    }
+    if (fx.trial && !data->c.fxPerformance) {
+        if (fx.directInput) {
+            return "standard-half-direct-deferred";
+        }
+        return "standard-half-full-copy-deferred";
+    }
     if (fx.queued && fx.s12) {
         if (fx.directInput) {
             return "direct-deferred";

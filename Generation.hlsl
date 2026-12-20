@@ -70,6 +70,58 @@ void rifeInput(uint3 id:SV_DispatchThreadID) {
     rifeWrite(i,float4(first.SampleLevel(bilinear,uv,0).rgb,0));
     rifeWrite(i+width*height,float4(second.SampleLevel(bilinear,uv,0).rgb,0));
 }
+// 沿用上一对 B 的四通道特征，直接搬运两个半精度对，避免半精度往返转换。
+[numthreads(8,8,1)]
+void rifeCarry(uint3 id:SV_DispatchThreadID) {
+    if (any(id.xy>=uint2(width,height))) {
+        return;
+    }
+    int i=id.y*width+id.x, n=width*height;
+    int src=2*(3*n+i), dest=2*(2*n+i);
+    mem[dest]=mem[src];
+    mem[dest+1]=mem[src+1];
+    float2 uv=(float2(id.xy)+.5)/float2(width,height);
+    rifeWrite(i,float4(first.SampleLevel(bilinear,uv,0).rgb,0));
+    rifeWrite(i+n,float4(second.SampleLevel(bilinear,uv,0).rgb,0));
+}
+// 步长 1 的相邻输出共用一次 4x4 权重解码。保持每个像素的 tap、通道累加顺序。
+[numthreads(8,8,1)]
+void rifePair(uint3 id:SV_DispatchThreadID) {
+    int2 p=int2(id.x*2,id.y);
+    if (p.x>=width || p.y>=height) {
+        return;
+    }
+    float4 a=weights[bias+id.z], b=a;
+    [loop] for (int y=0;y<3;y++) {
+        int row=p.y+y-1;
+        if (row<0 || row>=ih) {
+            continue;
+        }
+        [loop] for (int x=0;x<3;x++) {
+            int col=p.x+x-1;
+            int src=input0+(row*iw+col)*channels;
+            int start=kernel+(id.z*9+y*3+x)*channels*2;
+            [loop] for (int c=0;c<channels;c++) {
+                uint4 u=asuint(weights[start+c*2]);
+                uint4 r=asuint(weights[start+c*2+1]);
+                float4x4 w=float4x4(rifeHalf(u.xy),rifeHalf(u.zw),rifeHalf(r.xy),rifeHalf(r.zw));
+                if (col>=0) {
+                    a+=mul(w,rifeRead(src+c));
+                }
+                if (col+1<iw) {
+                    b+=mul(w,rifeRead(src+channels+c));
+                }
+            }
+        }
+    }
+    int i=(p.y*width+p.x)*count+id.z;
+    if (param) {
+        a+=rifeRead(input0+i);
+        b+=rifeRead(input0+i+count);
+    }
+    rifeWrite(dst+i,max(a,a*.2));
+    rifeWrite(dst+i+count,max(b,b*.2));
+}
 [numthreads(8,8,1)]
 void rifeConv(uint3 id:SV_DispatchThreadID) {
     if (any(id.xy>=uint2(width,height))) {
@@ -327,12 +379,17 @@ float pixelAt(int row, int x) {
     }
     return 0;
 }
-void convolveRow(uint3 id, int stepSize) {
-    int x=id.x*4,y=id.y,c=id.z*4;
-    if (x>=width || y>=height) return;
+void convolveRow(uint3 id, int stepSize, int rows) {
+    int x=id.x*4,y=id.y*rows,c=id.z*4;
+    if (x>=width || y>=height) {
+        return;
+    }
     int2 p=int2(x,y)*stepSize-1;
-    float4 sum[4];
-    [unroll] for (int outPlane=0;outPlane<4;++outPlane) sum[outPlane]=scalarWeight(bias+min(c+outPlane,count-1));
+    float4 sum[8];
+    [unroll] for (int outPlane=0;outPlane<4;++outPlane) {
+        sum[outPlane]=scalarWeight(bias+min(c+outPlane,count-1));
+        sum[outPlane+4]=sum[outPlane];
+    }
     int start=kernel+id.z*channels*9;
     // 拼接输入可能包含全零的初始隐藏状态。跳过这些通道，仍按原来的跨度访问权重和输入。
     [loop] for (int ci=0;ci<channels-param;++ci) {
@@ -340,9 +397,12 @@ void convolveRow(uint3 id, int stepSize) {
         if (ci>=offset) {
             i+=param;
         }
-        [unroll] for (int j=0;j<3;++j) {
+        // Lite 步长 2 时两行输出共用中间一行输入，原来的两组 3 行合为 5 行。
+        [unroll] for (int j=0;j<2*rows+1;++j) {
             int sy0=p.y+j;
-            if (sy0<0 || sy0>=ih) continue;
+            if (sy0<0 || sy0>=ih) {
+                continue;
+            }
             int row=input0+(i*ih+sy0)*iw;
             float4 a,b,d;
             if (stepSize==1) {
@@ -354,18 +414,26 @@ void convolveRow(uint3 id, int stepSize) {
                 b=float4(pixelAt(row,p.x+1),pixelAt(row,p.x+3),pixelAt(row,p.x+5),pixelAt(row,p.x+7));
                 d=float4(a.yzw,pixelAt(row,p.x+8));
             }
-            int tap=start+i*9+j*3;
-            float4 ka=weights[tap],kb=weights[tap+1],kd=weights[tap+2];
-            [unroll] for (int k=0;k<4;++k) {
-                sum[k]+=a*ka[k];
-                sum[k]+=b*kb[k];
-                sum[k]+=d*kd[k];
+            [unroll] for (int r=0;r<rows;++r) {
+                int localY=j-2*r;
+                if (localY>=0 && localY<3) {
+                    int tap=start+i*9+localY*3;
+                    float4 ka=weights[tap],kb=weights[tap+1],kd=weights[tap+2];
+                    [unroll] for (int k=0;k<4;++k) {
+                        sum[r*4+k]+=a*ka[k];
+                        sum[r*4+k]+=b*kb[k];
+                        sum[r*4+k]+=d*kd[k];
+                    }
+                }
             }
         }
     }
-    [unroll] for (int plane=0;plane<4;++plane) {
-        if (c+plane>=count) break;
-        float4 v=sum[plane];
+    [unroll] for (int slot=0;slot<4*rows;++slot) {
+        int plane=slot%4;
+        if (c+plane>=count) {
+            continue;
+        }
+        float4 v=sum[slot];
         if (slope>=0) {
             float gain=scalarWeight(slope+c+plane);
             [unroll] for (int lane=0;lane<4;lane++) {
@@ -374,21 +442,249 @@ void convolveRow(uint3 id, int stepSize) {
                 }
             }
         }
-        int base=dst+((c+plane)*height+y)*width+x;
-        [unroll] for (int l=0;l<4;++l) if (x+l<width) mem[base+l]=v[l];
+        int base=dst+((c+plane)*height+y+slot/4)*width+x;
+        [unroll] for (int l=0;l<4;++l) {
+            if (x+l<width) {
+                mem[base+l]=v[l];
+            }
+        }
     }
 }
 
 [numthreads(8,8,1)]
 void convolution(uint3 id : SV_DispatchThreadID) {
-    convolveRow(id,stride);
+    convolveRow(id,stride,1);
 }
+
+#ifndef CHI_SPIRV
+[numthreads(8,8,1)]
+void convolutionLitePair(uint3 id : SV_DispatchThreadID) {
+    convolveRow(id,2,2);
+}
+#endif
 
 // 建图时已确认步长为 1，编译器可删除循环内的跨像素采样分支。
 [numthreads(8,4,1)]
 void convolutionUnit(uint3 id : SV_DispatchThreadID) {
-    convolveRow(id,1);
+    convolveRow(id,1,1);
 }
+
+#ifndef CHI_SPIRV
+#ifndef OUTPUT_PIXEL
+// 建图保证每组覆盖完整的 16×4×32 块，所有线程经过同一组屏障。
+// 一次暂存两个输入通道，含边缘的一圈零填充。每线程沿纵向累加四行，
+// 相邻线程读连续的列，八组输出通道共用输入，十六列共用权重。
+groupshared float r3Patch[2*6*18];
+groupshared float4 r3Taps[8*18];
+// 宽块让同一组权重覆盖 128 个像素。边缘空列和尾通道继续参与装载与屏障，
+// 写回前再裁掉，保证 24、48、56 通道的卷积和非整块宽度也能复用。
+// 两个入口分别编译，旧核仍只分配两通道的共享内存。
+groupshared float r3WidePatch[2*6*34];
+groupshared float r3QuadPatch[4*6*34];
+groupshared float4 r3QuadTaps[8*36];
+void r3Block(uint3 group, uint3 lane, uint tid, const int batch) {
+    int x=group.x*32, y=group.y*4;
+    int c=group.z*32+lane.y*4;
+    int plane=width*height;
+    float4 initial=0;
+    if (c<count) {
+        [unroll] for (int m=0;m<4;++m) {
+            initial[m]=scalarWeight(bias+c+m);
+        }
+    }
+    float4 s0=initial, s1=initial, s2=initial, s3=initial;
+    [loop] for (int i=0;i<channels;i+=batch) {
+        [unroll] for (int j=0;j<batch;++j) {
+            int index=tid+256*j;
+            if (index<204*batch) {
+                int px=x+index%34-1, py=y+(index/34)%6-1;
+                float pixel=0;
+                if (px>=0 && px<width && py>=0 && py<height) {
+                    pixel=mem[input0+(i+index/204)*plane+py*width+px];
+                }
+                if (batch==4) {
+                    r3QuadPatch[index]=pixel;
+                } else {
+                    r3WidePatch[index]=pixel;
+                }
+            }
+        }
+        [unroll] for (int t=tid;t<72*batch;t+=256) {
+            int bank=group.z*8+t/(9*batch);
+            float4 tap=0;
+            if (bank*4<count) {
+                tap=weights[kernel+(bank*channels+i)*9+t%(9*batch)];
+            }
+            if (batch==4) {
+                r3QuadTaps[t]=tap;
+            } else {
+                r3Taps[t]=tap;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for (int k=0;k<9*batch;++k) {
+            int src=lane.x+(k/9)*204+((k/3)%3)*34+k%3;
+            if (batch==4) {
+                float4 tap=r3QuadTaps[lane.y*36+k];
+                s0+=r3QuadPatch[src]*tap;
+                s1+=r3QuadPatch[src+34]*tap;
+                s2+=r3QuadPatch[src+68]*tap;
+                s3+=r3QuadPatch[src+102]*tap;
+            } else {
+                float4 tap=r3Taps[lane.y*18+k];
+                s0+=r3WidePatch[src]*tap;
+                s1+=r3WidePatch[src+34]*tap;
+                s2+=r3WidePatch[src+68]*tap;
+                s3+=r3WidePatch[src+102]*tap;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (x+int(lane.x)>=width || c>=count) {
+        return;
+    }
+    [unroll] for (int n=0;n<4;++n) {
+        float4 value4=float4(s0[n],s1[n],s2[n],s3[n]);
+        float gain=scalarWeight(slope+c+n);
+        int addr=dst+(c+n)*plane+y*width+x+lane.x;
+        [unroll] for (int r=0;r<4;++r) {
+            if (value4[r]<0) {
+                value4[r]*=gain;
+            }
+            mem[addr+r*width]=value4[r];
+        }
+    }
+}
+
+[numthreads(32,8,1)]
+void convolutionR3Wide(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint tid : SV_GroupIndex) {
+    r3Block(group,lane,tid,2);
+}
+[numthreads(32,8,1)]
+void convolutionR3Quad(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint tid : SV_GroupIndex) {
+    r3Block(group,lane,tid,4);
+}
+[numthreads(16,8,1)]
+void convolutionR3Tile(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint tid : SV_GroupIndex) {
+    int x=group.x*16, y=group.y*4;
+    int c=group.z*32+lane.y*4;
+    int plane=width*height;
+    float4 initial;
+    [unroll] for (int m=0;m<4;++m) {
+        initial[m]=scalarWeight(bias+c+m);
+    }
+    float4 s0=initial, s1=initial, s2=initial, s3=initial;
+    [loop] for (int i=0;i<channels;i+=2) {
+        [unroll] for (int j=0;j<2;++j) {
+            int index=tid+128*j;
+            if (index<216) {
+                int px=x+index%18-1, py=y+(index/18)%6-1;
+                float pixel=0;
+                if (px>=0 && px<width && py>=0 && py<height) {
+                    pixel=mem[input0+(i+index/108)*plane+py*width+px];
+                }
+                r3Patch[index]=pixel;
+            }
+            if (index<144) {
+                int bank=group.z*8+index/18;
+                r3Taps[index]=weights[kernel+(bank*channels+i)*9+index%18];
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        [unroll] for (int k=0;k<18;++k) {
+            int src=lane.x+(k/9)*108+((k/3)%3)*18+k%3;
+            float4 tap=r3Taps[lane.y*18+k];
+            s0+=r3Patch[src]*tap;
+            s1+=r3Patch[src+18]*tap;
+            s2+=r3Patch[src+36]*tap;
+            s3+=r3Patch[src+54]*tap;
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    [unroll] for (int n=0;n<4;++n) {
+        float4 value4=float4(s0[n],s1[n],s2[n],s3[n]);
+        float gain=scalarWeight(slope+c+n);
+        int addr=dst+(c+n)*plane+y*width+x+lane.x;
+        [unroll] for (int r=0;r<4;++r) {
+            if (value4[r]<0) {
+                value4[r]*=gain;
+            }
+            mem[addr+r*width]=value4[r];
+        }
+    }
+}
+#endif
+
+// R3 普通模式候选。建图限定步长 1、输入输出同尺寸、宽为 4 的倍数、高为偶数。
+// 两行输出共用中间两行输入，仍按输入通道、核行、核列的顺序累加。
+[numthreads(8,4,1)]
+void convolutionR3Unit(uint3 id : SV_DispatchThreadID) {
+    int x=id.x*4, y=id.y*2, c=id.z*4;
+    if (x>=width || y>=height) {
+        return;
+    }
+    int start=kernel+id.z*channels*9;
+    int plane=width*height, pos=y*width+x;
+    float4 sum[8];
+    [unroll] for (int ch=0;ch<4;++ch) {
+        sum[ch]=scalarWeight(bias+min(c+ch,count-1));
+        sum[ch+4]=sum[ch];
+    }
+    [loop] for (int ci=0;ci<channels-param;++ci) {
+        int i=ci;
+        if (ci>=offset) {
+            i+=param;
+        }
+        int base=input0+i*plane+pos;
+        [unroll] for (int j=0;j<4;++j) {
+            int rowY=y+j-1;
+            if (rowY<0 || rowY>=height) {
+                continue;
+            }
+            int row=base+(j-1)*width;
+            float4 b=float4(mem[row],mem[row+1],mem[row+2],mem[row+3]);
+            float4 a=float4(0,b.xyz), d=float4(b.yzw,0);
+            if (x>0) {
+                a.x=mem[row-1];
+            }
+            if (x+4<width) {
+                d.w=mem[row+4];
+            }
+            [unroll] for (int r=0;r<2;++r) {
+                int localY=j-r;
+                if (localY>=0 && localY<3) {
+                    int tap=start+i*9+localY*3;
+                    float4 ka=weights[tap], kb=weights[tap+1], kd=weights[tap+2];
+                    [unroll] for (int k=0;k<4;++k) {
+                        sum[r*4+k]+=a*ka[k];
+                        sum[r*4+k]+=b*kb[k];
+                        sum[r*4+k]+=d*kd[k];
+                    }
+                }
+            }
+        }
+    }
+    [unroll] for (int slot=0;slot<8;++slot) {
+        int channel=c+slot%4;
+        if (channel>=count) {
+            continue;
+        }
+        float4 v=sum[slot];
+        if (slope>=0) {
+            float gain=scalarWeight(slope+channel);
+            [unroll] for (int lane=0;lane<4;++lane) {
+                if (v[lane]<0) {
+                    v[lane]*=gain;
+                }
+            }
+        }
+        int addr=dst+channel*plane+pos+(slot>>2)*width;
+        [unroll] for (int l=0;l<4;++l) {
+            mem[addr+l]=v[l];
+        }
+    }
+}
+#endif
 
 #ifndef OUTPUT_PIXEL
 // 参考 FlyHigh 0ced994 的 gmatch.wgsl，每组 16 个查询共享 32 个键。

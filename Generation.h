@@ -22,14 +22,26 @@ struct GraphKernel {
     int resource = IDR_GENERATION;
 };
 inline constexpr int convolutionKernel = 1, plusKernel = 4, unitStrideKernel = 5;
-inline constexpr int rifeInputKernel = 6, rifeConvKernel = 7, rifePackKernel = 8, rifeUnpackKernel = 9;
+inline constexpr int winogradKernel = 6, litePairKernel = 7;
+inline constexpr int rifeInputKernel = 8, rifeConvKernel = 9, rifePackKernel = 10, rifeUnpackKernel = 11;
+inline constexpr int rifePairKernel = 12, rifeCarryKernel = 13;
+inline constexpr int r3Row4Kernel = 14;
+inline constexpr int r3UnitKernel = 15;
+inline constexpr int r3RefineKernel = 16;
+inline constexpr int r3TileKernel = 17;
+inline constexpr int r3WideKernel = 18;
+inline constexpr int r3QuadKernel = 19;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
-    {"convolutionUnit"}, {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}};
+    {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
+    {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}, {"rifePair"}, {"rifeCarry"},
+    {"convolutionR3Row4", IDR_GENERATION_PLUS}, {"convolutionR3Unit"}, {"r3Refine", IDR_GENERATION_PLUS},
+    {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
     Args constants;
+    int candidate = 0;
 };
 struct Network {
     bool rife = false;
@@ -50,13 +62,31 @@ struct Network {
     std::vector<Dispatch> plan, carried;
     size_t kernelCount = plusKernel;
     int plusNodes = 0;
+    int winogradNodes = 0;
+    int r3Row4Nodes = 0;
+    int r3UnitNodes = 0;
+    int r3TileNodes = 0;
+    int r3TileMode = 0;
+    bool r3Refine = false;
+    bool rifeCarry = false;
+    bool usesCandidate(size_t index) const {
+        if (index == rifeCarryKernel) {
+            return rife && !carried.empty();
+        }
+        for (const auto &dispatch : plan) {
+            if (dispatch.candidate == int(index)) {
+                return true;
+            }
+        }
+        return false;
+    }
     int r3MergedAdds = 0;
     int r3PyramidFusions = 0;
     bool r3Head5 = false, r3SharedTail = false;
     int phaseStart = 0;
     bool trajectory = false, previousPair = false, linear = false;
     const Dispatch &step(size_t i) const {
-        if (previousPair && i < carried.size()) {
+        if (previousPair && i < carried.size() && (!rife || rifeCarry)) {
             return carried[i];
         }
         return plan[i];
@@ -73,7 +103,7 @@ bool testMatch(ID3D11Device *, ID3D11DeviceContext *);
 void detectHud(ID3D11DeviceContext *, const Network &, int, int);
 bool sceneCut(ID3D11DeviceContext *, Network &, ID3D11ShaderResourceView *, ID3D11ShaderResourceView *, double);
 bool classifyScene(Network &, const UINT *);
-Network loadNetwork(ID3D11Device *, int, int, const Config &);
+Network loadNetwork(ID3D11Device *, int, int, const Config &, const DXGI_ADAPTER_DESC1 *gpu = nullptr);
 int convolutionMode(const Config &);
 void prepareKernel(ID3D11Device *, Network &, int);
 void selectKernel(Network &, int);

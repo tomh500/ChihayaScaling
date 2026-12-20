@@ -680,8 +680,8 @@ static ScaleFilter vulkanFilter(const Config &c) {
     return filters[c.filter];
 }
 
-// Windows Vulkan 先用 GDI 取客户区，等待 GPU 前先还回 DC。
-// TODO: 补 WGC 和 Vulkan 外部内存同步，对比多卡、裁剪、暂停后的像素和时序。
+// 硬件加速窗口的 GDI 客户区可能一直返回旧图。用 WGC 取帧，Vulkan 负责计算和呈现。
+// TODO: 验证多卡同步后用外部内存代替 CPU 中转。
 static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!loader || c.hdr) {
@@ -691,22 +691,23 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     if (!GetClientRect(hwnd, &client) || !client.right || !client.bottom) {
         throw std::runtime_error("engine.capture");
     }
-    auto [x, y, w, h] = resolveCrop(c.crop, client.right, client.bottom);
-    struct CaptureDib {
-        HDC dc = CreateCompatibleDC(nullptr);
-        HBITMAP bitmap{};
-        ~CaptureDib() {
-            DeleteDC(dc);
-            DeleteObject(bitmap);
-        }
-    } dib;
-    BITMAPINFO bi{};
-    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB};
-    void *pixels{};
-    dib.bitmap = CreateDIBSection(dib.dc, &bi, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    if (!dib.bitmap || !SelectObject(dib.dc, dib.bitmap)) {
-        throw std::runtime_error("engine.captureInit");
-    }
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    Capture cap;
+    openWgc(cap, hwnd, d.get(), c);
+    auto [x, y, w, h] = cap.crop;
+    D3D11_TEXTURE2D_DESC desc{};
+    cap.src.texture->GetDesc(&desc);
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    std::vector<unsigned char> current(size_t(w) * h * 4);
+    int skipped = 0;
+    double resumeAfter = 0;
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     POINT point{};
     if (sscanf_s(c.screen.c_str(), "%ld,%ld", &point.x, &point.y) == 2) {
@@ -766,8 +767,8 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     ClipGuard clip;
     Overlay pointer;
     pointer.crop = {x, y, w, h};
-    pointer.rawW = client.right;
-    pointer.rawH = client.bottom;
+    pointer.rawW = cap.rawW;
+    pointer.rawH = cap.rawH;
     int frames = 0, generated = 0, inputs = 0, outputs = 0;
     double start = milliseconds(), last = start, period = 1000. / 60, age = 0;
     while (!stop.stop_requested() && !surface->closed && alive(hwnd, pid)) {
@@ -795,6 +796,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         }
         if (paused) {
             paused = have = net.previousPair = false;
+            resumeAfter = milliseconds();
             start = milliseconds();
             inputs = outputs = 0;
             age = 0;
@@ -805,35 +807,21 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
             throw std::runtime_error("engine.resize");
         }
         double begin = milliseconds();
-        auto source = GetDC(hwnd);
-        BOOL ok = source && BitBlt(dib.dc, 0, 0, w, h, source, x, y, SRCCOPY);
-        if (source) {
-            ReleaseDC(hwnd, source);
-        }
         if (surface->visible) {
             clip.update(hwnd, output, c, pointer, w, h);
         }
-        if (c.cursor && !c.independent && ok) {
-            CURSORINFO ci{sizeof ci};
-            if (GetCursorInfo(&ci) && ci.flags == CURSOR_SHOWING && ci.hCursor &&
-                ScreenToClient(hwnd, &ci.ptScreenPos)) {
-                ICONINFO info{};
-                if (GetIconInfo(ci.hCursor, &info)) {
-                    DrawIconEx(dib.dc, ci.ptScreenPos.x - x - int(info.xHotspot),
-                               ci.ptScreenPos.y - y - int(info.yHotspot), ci.hCursor, 0, 0, 0, nullptr, DI_NORMAL);
-                    DeleteObject(info.hbmColor);
-                    DeleteObject(info.hbmMask);
-                }
-            }
-        }
-        GdiFlush();
-        if (!ok) {
-            throw std::runtime_error("engine.capture");
-        }
-        if (have && !std::memcmp(previous.data(), pixels, previous.size())) {
-            waitMs(timer.get(), 2);
+        if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
             continue;
         }
+        ctx->CopyResource(staging.get(), cap.src.texture.get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        auto *pixels = current.data();
+        auto *src = static_cast<const unsigned char *>(mapped.pData);
+        for (int row = 0; row < h; ++row) {
+            std::memcpy(pixels + size_t(row) * w * 4, src + size_t(row) * mapped.RowPitch, size_t(w) * 4);
+        }
+        ctx->Unmap(staging.get(), 0);
         age += milliseconds() - begin;
         double dt = begin - last;
         if (have) {
@@ -855,7 +843,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                     vk.selectPhase(phase);
                     vk.present(pixels, w * 4, filter, c.strength);
                     ++outputs;
-                    // GDI 同步读取客户区，没有可以预取的帧队列。
+                    // 此处按已获取的帧完成当前插帧组。
                     return false;
                 },
                 [&] {
@@ -874,7 +862,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         surface->visible = !c.captureOnly;
         net.previousPair = factor > 1;
         have = true;
-        std::memcpy(previous.data(), pixels, previous.size());
+        previous.swap(current);
         ++outputs;
         ++frames;
         ++inputs;
@@ -893,7 +881,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"cursor_draws", pointer.draws},
                            {"compute_api", "Vulkan"},
                            {"present_api", "Vulkan"},
-                           {"capture_api", "GDI"},
+                           {"capture_api", "WGC"},
                            {"transfer_path", "CPU"},
                            {"plus_optimizations", c.plusOptimizations},
                            {"recovered", false},
@@ -923,6 +911,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                 report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes());
             } else if (c.fg) {
                 report["generation"] = {{"model", net.model},          {"width", net.width},    {"height", net.height},
+                                        {"anchor", c.anchor}, {"linear", net.linear},
                                         {"plus_nodes", net.plusNodes}, {"blend", blendName(c)}, {"k", net.passes}};
             }
             publish(host, std::move(report));
@@ -1202,7 +1191,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (native) {
             graphDevice = nullptr;
         }
-        auto next = loadNetwork(graphDevice, a.w, a.h, motion);
+        auto next = loadNetwork(graphDevice, a.w, a.h, motion, &gpu);
         if (native) {
             output12->model(next);
         }
@@ -1469,7 +1458,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (native) {
                 device = nullptr;
             }
-            pendingGraph = std::make_unique<Network>(loadNetwork(device, a.w, a.h, options));
+            pendingGraph = std::make_unique<Network>(loadNetwork(device, a.w, a.h, options, &gpu));
             if (native) {
                 output12->prepareModel(*pendingGraph);
             }
@@ -2109,6 +2098,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"width", net.width},
                                             {"height", net.height},
                                             {"plus_nodes", net.plusNodes},
+                                            {"winograd_nodes", net.winogradNodes},
+                                            {"r3_row4_nodes", net.r3Row4Nodes},
+                                            {"r3_unit_nodes", net.r3UnitNodes},
+                                            {"r3_tile_nodes", net.r3TileNodes},
+                                            {"r3_tile_mode", net.r3TileMode},
+                                            {"r3_refine", net.r3Refine},
+                                            {"rife_carry", net.rifeCarry},
                                             {"crosswind", c.crosswind},
                                             {"vernier", c.vernier},
                                             {"anchor", c.anchor},
@@ -2341,6 +2337,43 @@ int testModels() {
     if (GetModuleFileNameW(nullptr, exe, 32768) && fs::exists(fs::path(exe).parent_path() / "models/fsfg-base")) {
         models.emplace_back("fsfg-base", true);
         models.emplace_back("fsfg-base", false);
+        // 仅模拟适配器建图，不要求本机安装 RTX 5070。手动实验由下方实际执行测试覆盖。
+        bool defaultR3 = true;
+        for (auto key : {L"CHIHAYA_R3_TILE", L"CHIHAYA_R3_PLUS_TILE", L"CHIHAYA_R3_UNIT2", L"CHIHAYA_R3_ADD5",
+                         L"CHIHAYA_R3_REFINE", L"CHIHAYA_R3_PYRAMID", L"CHIHAYA_R3_HEAD5", L"CHIHAYA_R3_ROW4",
+                         L"CHIHAYA_R3_WINOGRAD", L"CHIHAYA_R3_SHARE"}) {
+            if (GetEnvironmentVariableW(key, nullptr, 0)) {
+                defaultR3 = false;
+            }
+        }
+        if (defaultR3) {
+            DXGI_ADAPTER_DESC1 gpu{};
+            gpu.VendorId = 0x10de;
+            gpu.DeviceId = 0x2f04;
+            Config r3(Json{{"model", "fsfg-base"}, {"renderer", "dx12"}, {"fast", true},
+                           {"internal", 240}, {"factor", 2}, {"static_hud", true}, {"linear", true}});
+            for (bool plus : {false, true}) {
+                r3.plusOptimizations = plus;
+                auto plan = loadNetwork(nullptr, 1280, 720, r3, &gpu);
+                if (plan.r3TileMode != 3 || plan.r3TileNodes != 25 - 4 * int(plus) || plan.r3Refine != plus ||
+                    plan.r3MergedAdds != 2 || plan.r3PyramidFusions != 2 * int(plus)) {
+                    return 84;
+                }
+                auto fallback = [&](Config options, DXGI_ADAPTER_DESC1 device) {
+                    auto other = loadNetwork(nullptr, 1280, 720, options, &device);
+                    return !other.r3TileMode && !other.r3Refine && !other.r3MergedAdds && !other.r3PyramidFusions;
+                };
+                auto unknown = gpu;
+                unknown.DeviceId = 0;
+                auto multi = r3;
+                multi.factor = 3;
+                auto smaller = r3;
+                smaller.internal = 192;
+                if (!fallback(r3, unknown) || !fallback(multi, gpu) || !fallback(smaller, gpu)) {
+                    return 85;
+                }
+            }
+        }
     }
     if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-lite")) {
         models.emplace_back("fsfg-lite", false);
@@ -2364,7 +2397,7 @@ int testModels() {
         }
         auto unit = loadNetwork(d.get(), w, h, pure);
         // 兼容图最后一层可见度直接写入拼接区，只有 Plus 的紧凑图能合并第三对。
-        if (add5 && unit.r3MergedAdds != 2 + int(plus)) {
+        if (add5 && unit.r3MergedAdds != 2 + int(plus && !unit.r3Refine)) {
             return 82;
         }
         if (pure.plusOptimizations) {
@@ -2373,7 +2406,7 @@ int testModels() {
             }
             wchar_t option[2]{};
             if (GetEnvironmentVariableW(L"CHIHAYA_R3_PYRAMID", option, 2) == 1 && option[0] == L'1' &&
-                unit.r3PyramidFusions < 3) {
+                unit.r3PyramidFusions < 3 - int(unit.r3Refine)) {
                 return 83;
             }
             int channels = 13;
@@ -2383,7 +2416,14 @@ int testModels() {
             auto head = std::find_if(unit.plan.rbegin(), unit.plan.rend(), [](const Dispatch &step) {
                 return step.shader == plusKernel;
             });
-            if (head == unit.plan.rend() || head->constants.count != channels || head->z != (channels + 3) / 4) {
+            // 光流修正替换末级解码，前三层只剩两次跨层融合。
+            if (unit.r3Refine) {
+                if (std::count_if(unit.plan.begin(), unit.plan.end(), [](const Dispatch &step) {
+                    return step.shader == r3RefineKernel;
+                }) != 1) {
+                    return 81;
+                }
+            } else if (head == unit.plan.rend() || head->constants.count != channels || head->z != (channels + 3) / 4) {
                 return 81;
             }
         } else if (!unit.kernels[unitStrideKernel] || net.kernels[unitStrideKernel]) {
@@ -2432,7 +2472,10 @@ int testModels() {
                 }
             }
             ctx->Unmap(staging.get(), 0);
-            if (maxError > 1 || (exact && maxError != 0)) {
+            if (exact && maxError != 0) {
+                return 72 + id;
+            }
+            if (!unit.r3Refine && maxError > 1) {
                 return 74 + id;
             }
             // 淡入淡出会留下暗色双边。除运动轨迹外，还要检查色块的实心部分。

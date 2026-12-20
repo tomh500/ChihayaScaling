@@ -4,6 +4,7 @@
 #include "Generation.h"
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
+#include <array>
 #include <fstream>
 #include <map>
 #include <set>
@@ -37,7 +38,7 @@ std::set<std::string> r3ScaledFlows(const std::vector<Json> &ops, int h, const C
     if (cfg.renderer != "dx11" && cfg.renderer != "dx11-enhanced" && cfg.renderer != "dx12") {
         return fused;
     }
-    if (h < 128 || h > 800 || cfg.factor < 2 || cfg.factor > 4 || !experiment(L"CHIHAYA_R3_PYRAMID")) {
+    if (h < 128 || h > 800 || cfg.factor < 2 || cfg.factor > 4) {
         return fused;
     }
     // 小图的单次解码先只合并三级上采样。大图或多次解码额外省去末级的四通道中间图。
@@ -171,8 +172,14 @@ int convolutionMode(const Config &cfg) {
         return plusKernel;
     }
     // R3 的解码层在 DX12 上复用固定步长卷积，保留逐行累加顺序。下采样仍走通用核。
-    if (!cfg.autotune && isFsfg(cfg.model) && cfg.renderer == "dx12") {
-        return unitStrideKernel;
+    if (cfg.model == "fsfg-base") {
+        if (!cfg.autotune && cfg.renderer == "dx12") {
+            return unitStrideKernel;
+        }
+    } else if (cfg.model == "fsfg-lite") {
+        if (!cfg.autotune && cfg.renderer == "dx12") {
+            return unitStrideKernel;
+        }
     }
     // 自动调优只在计算次序、边缘处理相同的两种兼容核之间选线程分组。
     if ((cfg.autotune && cfg.tunedUnit) || (!cfg.autotune && cfg.renderer == "dx11")) {
@@ -189,18 +196,70 @@ void prepareKernel(ID3D11Device *d, Network &net, int i) {
     check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
 }
 
-// 普通帧和复用上一帧特征时的计划要一起改。常量、权重、特征图地址都不用动。
+static bool dxCandidate(const Config &cfg) {
+    return (cfg.renderer == "dx11" || cfg.renderer == "dx11-enhanced" || cfg.renderer == "dx12") &&
+           cfg.factor >= 2 && cfg.factor <= 4 && !cfg.autotune;
+}
+
+// 普通帧和复用上一帧特征时的计划要一起改。
 void selectKernel(Network &net, int mode) {
-    if (net.rife) {
-        return;
+    const int previousWinograd = net.winogradNodes;
+    const bool previousCarry = net.rifeCarry;
+    if (!net.rife) {
+        net.kernelCount = std::max(plusKernel, mode + 1);
     }
-    net.kernelCount = std::max(plusKernel, mode + 1);
-    net.plusNodes = 0;
+    net.rifeCarry = net.rife && !net.carried.empty() && mode == plusKernel;
+    net.plusNodes = int(net.rifeCarry);
+    net.winogradNodes = 0;
+    net.r3Row4Nodes = 0;
+    net.r3UnitNodes = 0;
+    net.r3TileNodes = 0;
+    net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
-        if (step.shader != convolutionKernel && step.shader != plusKernel && step.shader != unitStrideKernel) {
+        const auto &p = step.constants;
+        // 独立入口与原卷积共用常量。切换仅改分派表，原卷积不承担实验分支和寄存器开销。
+        if (step.candidate == rifePairKernel || step.candidate == litePairKernel) {
+            int span = 8;
+            step.shader = convolutionKernel;
+            if (step.candidate == rifePairKernel) {
+                step.shader = rifeConvKernel;
+            }
+            if (mode == plusKernel) {
+                step.shader = step.candidate;
+                span = 16;
+            }
+            if (step.candidate == rifePairKernel) {
+                step.x = (p.w + span - 1) / span;
+            } else {
+                step.y = (p.h + span - 1) / span;
+            }
             return;
         }
-        const auto &p = step.constants;
+        if (step.candidate == r3TileKernel || step.candidate == r3WideKernel || step.candidate == r3QuadKernel) {
+            // 组内按 16×4 个位置、32 个输出通道分块。切换时恢复原卷积的三个分派维度。
+            if (mode == unitStrideKernel || mode == plusKernel) {
+                step.shader = step.candidate;
+                step.x = p.w / 16;
+                step.y = p.h / 4;
+                step.z = (p.count + 31) / 32;
+                if (step.candidate != r3TileKernel) {
+                    step.x = (p.w + 31) / 32;
+                }
+                return;
+            }
+            step.shader = convolutionKernel;
+            step.x = (p.w + 31) / 32;
+            step.z = (p.count + 3) / 4;
+        }
+        if (step.candidate == r3UnitKernel && mode == unitStrideKernel) {
+            step.shader = r3UnitKernel;
+            step.y = (p.h + 7) / 8;
+            return;
+        }
+        if (step.shader != r3UnitKernel && step.shader != convolutionKernel && step.shader != plusKernel && step.shader != unitStrideKernel &&
+            step.shader != winogradKernel && step.shader != r3Row4Kernel) {
+            return;
+        }
         if (p.stride != 1) {
             return;
         }
@@ -208,19 +267,45 @@ void selectKernel(Network &net, int mode) {
         step.shader = mode;
         if (mode == plusKernel && (p.w % 2 || p.h % 2)) {
             step.shader = convolutionKernel;
+        } else if (mode == plusKernel && step.candidate == winogradKernel) {
+            step.shader = winogradKernel;
+        } else if (mode == plusKernel && step.candidate == r3Row4Kernel) {
+            step.shader = r3Row4Kernel;
         }
         int rows = 4;
-        if (step.shader == convolutionKernel) {
+        if (step.shader == convolutionKernel || step.shader == r3Row4Kernel) {
             rows = 8;
         }
         step.y = (p.h + rows - 1) / rows;
     };
     for (auto &step : net.plan) {
         select(step);
-        net.plusNodes += step.shader == plusKernel;
+        if (step.shader == r3QuadKernel) {
+            net.r3TileMode = 3;
+            ++net.r3TileNodes;
+        } else if (step.shader == r3WideKernel) {
+            net.r3TileMode = 2;
+            ++net.r3TileNodes;
+        } else if (step.shader == r3TileKernel) {
+            net.r3TileMode = 1;
+            ++net.r3TileNodes;
+        } else if (step.shader == r3UnitKernel) {
+            ++net.r3UnitNodes;
+        } else {
+            net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
+        }
+        net.r3Row4Nodes += step.shader == r3Row4Kernel;
+        net.winogradNodes += step.shader == winogradKernel || step.shader == r3Row4Kernel;
+        if (step.candidate) {
+            net.kernelCount = std::max(net.kernelCount, size_t(step.candidate + 1));
+        }
     }
     for (auto &step : net.carried) {
         select(step);
+    }
+    // 算法切换后的第一对帧要重算 A，避免把上一种累加方式的结果带进新路径。
+    if (previousWinograd != net.winogradNodes || previousCarry != net.rifeCarry) {
+        net.previousPair = false;
     }
 }
 
@@ -233,14 +318,27 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
     Network net;
     net.rife = true;
     net.model = cfg.model;
-    net.kernelCount = std::size(graphKernels);
+    net.kernelCount = rifeUnpackKernel + 1;
     net.rawWeights.resize(bytes / 4);
     std::ifstream input(binary, std::ios::binary);
     valid(bool(input.read(reinterpret_cast<char *>(net.rawWeights.data()), std::streamsize(bytes))));
 
     int align = 32;
+    bool reusePackedInput = false, pairConv = false, carry = false;
+    const auto hash = sha256({reinterpret_cast<const char *>(net.rawWeights.data()), size_t(bytes)});
     std::vector<int> channels{192, 128, 64, 32};
-    if (cfg.model == "rife-v4.26") {
+    if (cfg.model == "rife-v4.22-lite") {
+        if (hash == "2C23315E5CFACB7A59BF6BEC9ED1788733D6B8C518C97DA0C4F226AD649E0CEB" && dxCandidate(cfg)) {
+            reusePackedInput = !cfg.plusOptimizations;
+            pairConv = experiment(L"CHIHAYA_RIFE422_PAIR");
+            carry = experiment(L"CHIHAYA_RIFE422_CARRY");
+        }
+    } else if (cfg.model == "rife-v4.26") {
+        if (hash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D" && dxCandidate(cfg)) {
+            reusePackedInput = !cfg.plusOptimizations;
+            pairConv = experiment(L"CHIHAYA_RIFE426_PAIR");
+            carry = experiment(L"CHIHAYA_RIFE426_CARRY");
+        }
         align = 64;
         channels = {192, 128, 96, 64, 32};
         valid(manifest.at("blocks").size() == channels.size());
@@ -269,9 +367,19 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
     // 地址单位为四通道 FP16。两个卷积工作区各最多一张图，打包输入与反卷积输出不同时存活。
     valid(int64_t(w) * h * 17 * 2 <= (1 << 27));
     const int n = w * h, flow = n * 4, mask = n * 5, a = n * 8, b = n * 9, temp = n * 10;
-    net.arenaBytes = n * 17 * 8;
+    // conv0.0 读完打包输入才由 conv0.1 写 b。末层反卷积仍需读 b，输出保留在 temp。
+    int packed = temp;
+    if (reusePackedInput) {
+        packed = b;
+    }
+    net.arenaBytes = (packed + 7 * n) * 8;
+    net.plan.reserve(9 + 13 * net.passes);
     auto emit = [&](int shaderId, Args p, int z = 1) {
         Dispatch step{shaderId, (p.w + 7) / 8, (p.h + 7) / 8, z, {}, p};
+        // 相邻两列一起计算，奇数宽和反卷积仍用原有单像素方案。
+        if (pairConv && shaderId == rifeConvKernel && p.stride == 1 && p.w % 2 == 0) {
+            step.candidate = rifePairKernel;
+        }
         if (d) {
             step.args = buffer(d, sizeof p, D3D11_BIND_CONSTANT_BUFFER, &p);
         }
@@ -321,6 +429,14 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
         conv("encode.cnn3", a, (i + 2) * n, w / 2, h / 2, 4, 1, -2);
     }
     net.phaseStart = int(net.plan.size());
+    if (carry) {
+        // B 编码保存在 [3n,4n)，细化层从 4n 起写。下一对输入先复制到 [2n,3n)，
+        // 再执行新的 B 编码。前一对无输出或历史已重置时，仍由 plan 完整编码 A、B。
+        net.carried.resize(5);
+        net.carried[0] = net.plan.front();
+        net.carried[0].shader = rifeCarryKernel;
+        net.kernelCount = rifeCarryKernel + 1;
+    }
     for (int i = 0; i < net.passes; ++i) {
         int scale = 1 << (net.passes - i - 1);
         int x = w / scale, y = h / scale, groups = channels[i] / 4;
@@ -333,7 +449,7 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
         p.h = y;
         p.iw = w;
         p.ih = h;
-        p.dst = temp;
+        p.dst = packed;
         p.a = flow;
         p.b = mask;
         p.scale = float(scale);
@@ -343,7 +459,7 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
         }
         emit(rifePackKernel, p);
         std::string prefix = "block" + std::to_string(i) + ".";
-        conv(prefix + "conv0.0", temp, a, x, y, p.channels, groups / 2, 2);
+        conv(prefix + "conv0.0", packed, a, x, y, p.channels, groups / 2, 2);
         conv(prefix + "conv0.1", a, b, x / 2, y / 2, groups / 2, groups, 2);
         int src = b, dst = a;
         for (int j = 0; j < 8; ++j) {
@@ -351,10 +467,12 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
             std::swap(src, dst);
         }
         conv(prefix + "lastconv", src, temp, x / 4, y / 4, groups, 4, -4);
+        p.dst = temp;
         std::swap(p.w, p.iw);
         std::swap(p.h, p.ih);
         emit(rifeUnpackKernel, p);
     }
+    selectKernel(net, convolutionMode(cfg));
     net.render.w = width;
     net.render.h = height;
     net.render.iw = w;
@@ -364,7 +482,57 @@ static Network rifeGraph(ID3D11Device *d, int width, int height, const Config &c
     return net;
 }
 
-static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config &cfg, fs::path path) {
+// F(2,3) 的 G g G^T。每个 3x3 核转成 4x4，仍按四输出通道打包。
+// 保留原权重，热切换回普通卷积时无需重新上传或改写常量。
+static int packWinograd(std::vector<float> &weights, int base, int inputs, int outputs) {
+    const int start = int(weights.size()) / 4;
+    const int groups = (outputs + 3) / 4;
+    valid(weights.size() + size_t(groups) * inputs * 64 <= 16 * 1024 * 1024);
+    weights.resize(weights.size() + size_t(groups) * inputs * 64);
+    auto transform = [](float a, float b, float c) {
+        return std::array<float, 4>{a, (a + b + c) * .5f, (a - b + c) * .5f, c};
+    };
+    for (int i = 0; i < groups * inputs; ++i) {
+        for (int k = 0; k < 4; ++k) {
+            std::array<float, 4> rows[3];
+            for (int y = 0; y < 3; ++y) {
+                const int src = (base + i * 9 + y * 3) * 4 + k;
+                rows[y] = transform(weights[src], weights[src + 4], weights[src + 8]);
+            }
+            for (int x = 0; x < 4; ++x) {
+                auto column = transform(rows[0][x], rows[1][x], rows[2][x]);
+                for (int y = 0; y < 4; ++y) {
+                    weights[(start + i * 16 + y * 4 + x) * 4 + k] = column[y];
+                }
+            }
+        }
+    }
+    return start;
+}
+
+// R3 末级横向 F(4,3) 的 Gg，每个输出组按输入通道、核行、变换分量排列。
+// 纵向仍是三行点积，保留原始权重供普通模式和不匹配的层使用。
+static int packR3Row4(std::vector<float> &weights, int base, int inputs, int outputs) {
+    const int start = int(weights.size()) / 4;
+    const int rows = outputs / 4 * inputs * 3;
+    valid(weights.size() + size_t(rows) * 24 <= 16 * 1024 * 1024);
+    weights.resize(weights.size() + size_t(rows) * 24);
+    for (int i = 0; i < rows; ++i) {
+        for (int lane = 0; lane < 4; ++lane) {
+            const int src = (base + i * 3) * 4 + lane;
+            const float a = weights[src], b = weights[src + 4], c = weights[src + 8];
+            const std::array<float, 6> g{a * .25f, -(a + b + c) / 6.f, -(a - b + c) / 6.f,
+                                         (a + 2 * b + 4 * c) / 24.f, (a - 2 * b + 4 * c) / 24.f, c};
+            for (int j = 0; j < 6; ++j) {
+                weights[(start + i * 6 + j) * 4 + lane] = g[j];
+            }
+        }
+    }
+    return start;
+}
+
+static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config &cfg, fs::path path,
+                            const DXGI_ADAPTER_DESC1 *gpu) {
     const bool flux = isFsfg(cfg.model);
     const bool baseR3 = cfg.model == "fsfg-base";
     if (flux || cfg.model == "flyhighfg2" || cfg.model == "flyhighfg2s") {
@@ -482,9 +650,49 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             ops.erase(ops.end() - 5, ops.end() - 1);
         }
     }
+    const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
+    bool r3Default = false;
+    bool knownR3 = false;
+    if (cfg.model == "fsfg-base") {
+        if (cfg.renderer == "dx12" && dxCandidate(cfg)) {
+            knownR3 = sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C";
+            // 只对实测的 RTX 5070 与内部尺寸启用整套分派。显式实验值（包括 0）
+            // 沿用手工组合，普通与 Plus 的分块选择互不影响。
+            auto specified = [](const wchar_t *name) {
+                return GetEnvironmentVariableW(name, nullptr, 0) != 0;
+            };
+            if (knownR3 && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+                width == 1280 && height == 720 && w == 424 && h == 240 && cfg.factor == 2 &&
+                cfg.fast && net.linear && passes == 1 && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+                !specified(L"CHIHAYA_R3_ADD5") && !specified(L"CHIHAYA_R3_WINOGRAD")) {
+                if (cfg.plusOptimizations) {
+                    r3Default = compact && !specified(L"CHIHAYA_R3_PLUS_TILE") && !specified(L"CHIHAYA_R3_REFINE") &&
+                                !specified(L"CHIHAYA_R3_PYRAMID") && !specified(L"CHIHAYA_R3_HEAD5") &&
+                                !specified(L"CHIHAYA_R3_ROW4");
+                } else {
+                    r3Default = !specified(L"CHIHAYA_R3_TILE") && !specified(L"CHIHAYA_R3_UNIT2") &&
+                                !specified(L"CHIHAYA_R3_SHARE");
+                }
+            }
+        }
+        // 前三级仍对完整输入作运动估计。只替换 R3 最后一次增量解码，保留上一级的
+        // 四通道光流、单通道可见度和原图两帧。HDR 未校准颜色误差，仍走原图。
+        if (compact && knownR3 && h >= 128 && h <= 800 &&
+            !cfg.nativeHdr && !cfg.contrail && (r3Default || experiment(L"CHIHAYA_R3_REFINE")) &&
+            ops.size() == 90 && ops[65].at("out") == Json{"x65"} && ops[65].at("in") == Json{"x50", "x63"} &&
+            ops[66].at("out") == Json{"x66"} && ops[66].at("in") == Json{"x51", "x64"} &&
+            ops[69].at("in") == Json{"x65"} && ops[71].at("in") == Json{"x66"} &&
+            ops[82].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&
+            ops[88].at("out") == Json{"flow_tq"} && ops[89].at("in") == Json{"A", "B", "flow_tq", "vis_tq", "R_t"}) {
+            net.r3Refine = true;
+            ops.resize(67);
+        } else if (cfg.plusOptimizations) {
+            r3Default = false;
+        }
+    }
     // R3 最后一层的 x82[5:13] 只生成未使用的 x87。严格匹配剩余消费者，
     // 在配对性能验证完成之前，仅允许显式选择这个候选。
-    if (compact && cfg.renderer != "vulkan" && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
+    if (compact && !net.r3Refine && cfg.renderer != "vulkan" && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
         auto head = ops.end() - 8;
         net.r3Head5 = head[0].at("op") == "conv2d" && head[0].at("out") == Json{"x82"} &&
                 head[0].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&
@@ -499,9 +707,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             ops.erase(head + 5);
         }
     }
-    const bool add5 = baseR3 && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ADD5");
+    const bool add5 = baseR3 && cfg.renderer == "dx12" && (r3Default || experiment(L"CHIHAYA_R3_ADD5"));
     std::set<std::string> scaledFlows;
-    if (compact) {
+    if (compact && (r3Default || experiment(L"CHIHAYA_R3_PYRAMID"))) {
         scaledFlows = r3ScaledFlows(ops, h, cfg, net.linear, add5);
     }
     std::map<std::string, Tensor> env;
@@ -519,6 +727,41 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         used = int(next);
         return out;
     };
+    bool litePair = false, winograd = false, r3Row4 = false;
+    if (cfg.model == "fsfg-lite") {
+        litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
+                   sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
+    } else if (cfg.model == "fsfg-base") {
+        if (dxCandidate(cfg) && h >= 128 && h <= 800) {
+            const bool row4 = cfg.plusOptimizations && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ROW4");
+            const bool tile2 = experiment(L"CHIHAYA_R3_WINOGRAD");
+            if ((row4 || tile2) && sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C") {
+                r3Row4 = row4;
+                winograd = tile2;
+            }
+        }
+    }
+    std::map<int, int> transformed;
+    bool dualRow = false;
+    int tileR3 = 0;
+    if (cfg.model == "fsfg-base") {
+        if (r3Default) {
+            tileR3 = 3;
+        } else if (knownR3) {
+            const bool unit = !cfg.plusOptimizations && experiment(L"CHIHAYA_R3_UNIT2");
+            const wchar_t *key = L"CHIHAYA_R3_TILE";
+            if (cfg.plusOptimizations) {
+                key = L"CHIHAYA_R3_PLUS_TILE";
+            }
+            wchar_t option[2]{};
+            const bool tile = h >= 128 && h <= 800 && GetEnvironmentVariableW(key, option, 2) == 1 &&
+                              (option[0] == L'1' || option[0] == L'2' || option[0] == L'3');
+            dualRow = unit;
+            if (tile) {
+                tileR3 = option[0] - L'0';
+            }
+        }
+    }
     auto emit = [&](Args args, Tensor out, int shader = 0) {
         args.dst = out.base;
         args.w = out.w;
@@ -528,6 +771,37 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
+            if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w >= 16 && out.h % 4 == 0 && out.c % 4 == 0 && args.channels % 2 == 0 &&
+                args.param == 0 && args.slope >= 0) {
+                if (tileR3 == 3 && args.channels % 4 == 0) {
+                    net.plan.back().candidate = r3QuadKernel;
+                } else {
+                    net.plan.back().candidate = r3WideKernel;
+                }
+            } else if (tileR3 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 16 == 0 && out.h % 4 == 0 && out.c % 32 == 0 && args.channels % 2 == 0 &&
+                args.param == 0 && args.slope >= 0) {
+                net.plan.back().candidate = r3TileKernel;
+            } else if (dualRow && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 4 == 0 && out.h % 2 == 0) {
+                net.plan.back().candidate = r3UnitKernel;
+            } else if (litePair && args.stride == 2 && out.h % 2 == 0) {
+                net.plan.back().candidate = litePairKernel;
+            } else if (r3Row4 && args.stride == 1 && out.w == pw / 2 && out.h == ph / 2 &&
+                       out.c == 32 && args.slope >= 0 && !args.param && (args.channels == 62 || args.channels == 32)) {
+                // 32 对齐的输入保证末级完整覆盖 4×2 块，且 32 个输出通道无尾组。
+                net.plan.back().constants.op = packR3Row4(weights, args.kernel, args.channels, out.c);
+                net.plan.back().candidate = r3Row4Kernel;
+            } else if (winograd && args.stride == 1 && out.w % 2 == 0 && out.h % 2 == 0 && args.channels >= 16) {
+                auto [it, inserted] = transformed.try_emplace(args.kernel);
+                if (inserted) {
+                    it->second = packWinograd(weights, args.kernel, args.channels, out.c);
+                }
+                // 普通卷积只读 kernel，独立入口从闲置的 op 读取变换后权重地址。
+                net.plan.back().constants.op = it->second;
+                net.plan.back().candidate = winogradKernel;
+            }
         } else {
             int groups = out.c;
             if (shader == 3) {
@@ -795,7 +1069,25 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         emit(p, t, 2 * int(name == "gmatch"));
         env[key] = t;
     }
-    if (compact) {
+    if (net.r3Refine) {
+        const auto coarse = env.at("x65"), confidence = env.at("x66");
+        valid(coarse.c == 4 && coarse.w == pw / 4 && coarse.h == ph / 4 &&
+              confidence.c == 1 && confidence.w == coarse.w && confidence.h == coarse.h);
+        const auto fine = allocate(pw / 2, ph / 2, 5);
+        Args p;
+        p.a = coarse.base;
+        p.b = confidence.base;
+        p.iw = coarse.w;
+        p.ih = coarse.h;
+        p.w = fine.w;
+        p.h = fine.h;
+        p.dst = fine.base;
+        p.sx = float(w);
+        p.sy = float(h);
+        net.plan.push_back({r3RefineKernel, (fine.w + 7) / 8, (fine.h + 7) / 8, 1, {}, p, r3RefineKernel});
+        env["flow_tq"] = {fine.base, fine.w, fine.h, 4};
+        env["vis_tq"] = {fine.base + 4 * fine.w * fine.h, fine.w, fine.h, 1};
+    } else if (compact) {
         env["vis_tq"] = env.at("x86");
     }
     // R3 的图尾依次写入可见度的 0、-10000 和三通道零残差。evaluate 的
@@ -1003,7 +1295,7 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     return net;
 }
 
-Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) try {
+Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, const DXGI_ADAPTER_DESC1 *gpu) try {
     wchar_t exe[32768];
     valid(GetModuleFileNameW(nullptr, exe, 32768) > 0);
     auto path = fs::path(exe).parent_path() / "models";
@@ -1011,7 +1303,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     if (isRife(cfg.model)) {
         net = rifeGraph(d, width, height, cfg, path / cfg.model);
     } else {
-        net = flyHighGraph(d, width, height, cfg, path);
+        net = flyHighGraph(d, width, height, cfg, path, gpu);
     }
     auto &render = net.render;
     auto &weights = net.rawWeights;
@@ -1054,8 +1346,18 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg) t
     // 只编译当前 DX11 计算图实际使用的入口。跨帧复用还需要 evaluate 做拷贝。
     for (auto &step : net.plan) {
         prepareKernel(d, net, step.shader);
+        if (step.candidate) {
+            prepareKernel(d, net, step.candidate);
+            if (step.candidate == rifePairKernel) {
+                prepareKernel(d, net, rifeConvKernel);
+            } else {
+                prepareKernel(d, net, convolutionKernel);
+            }
+        }
     }
-    if (!net.carried.empty()) {
+    if (net.rife && !net.carried.empty()) {
+        prepareKernel(d, net, rifeCarryKernel);
+    } else if (!net.carried.empty()) {
         prepareKernel(d, net, 0);
     }
     if (cfg.scene) {
