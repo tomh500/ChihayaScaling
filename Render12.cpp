@@ -366,6 +366,14 @@ struct Render12::Data {
     Data(const Config &cfg, int width, int height, int outW, int outH)
         : c(cfg), w(width), h(height), ow(outW), oh(outH) {}
     ~Data() {
+        // output 的围栏早于 DXGI Present。最后一次呈现也交给队列后，补一个结束标记。
+        if (queue && done && SUCCEEDED(d->GetDeviceRemovedReason())) {
+            if (SUCCEEDED(queue->Signal(done.get(), serial + 1))) {
+                ++serial;
+            } else {
+                d->RemoveDevice();
+            }
+        }
         // 若先前的等待超时，旧事件可能迟到。析构只认队列围栏的实际进度。
         // 设备移除时围栏变成 UINT64_MAX，此后队列不会再读取这些资源。
         const auto end = GetTickCount64() + 5000;
