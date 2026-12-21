@@ -1,7 +1,7 @@
 #requires -Version 7.4
 param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior, [switch]$HudOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly,
-    [switch]$Lsfg)
+    [switch]$Lsfg, [switch]$ForegroundHotkey)
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -355,6 +355,42 @@ function Test-StartBehavior {
         [pscustomobject]@{countdownMs=$elapsed;target=$launch.request.hwnd;client=@($live.width,$live.height)
             raw=@($raw.width,$raw.height);cancel=$true;restart=$true;preferences=$saved}
     } finally { Stop-TestUi; $other.Dispose() }
+}
+if ($ForegroundHotkey) {
+    try {
+        $null=New-Item -ItemType Directory "$root/Profiles"
+        @('ToggleEnabled: true','ToggleKey: CTRL+SHIFT+F8','Countdown: 10','Generate: true','Full: false','SuperResolutionEnabled: false') | Set-Content "$root/Profiles/default.yml"
+        Set-Content "$root/settings.yml" 'FocusStart: false'
+        $form.Show()
+        $process=Start-TestUi
+        $null=Wait-UiEvent {param($s) $s.state -eq 'idle'} 'startup'
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        $form.TopMost=$true
+        $form.Activate()
+        [Windows.Forms.Application]::DoEvents()
+        if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {[ChihayaControls]::FocusTestWindow($form.Handle)}
+        if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {throw 'Target did not receive focus'}
+        $watch=[Diagnostics.Stopwatch]::StartNew()
+        [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+        $launch=Wait-UiEvent {param($s) $s.request} 'foreground hotkey'
+        $elapsed=$watch.ElapsedMilliseconds
+        if ($launch.request.hwnd -ne "$($form.Handle)" -or $launch.request.pid -ne $PID -or $elapsed -ge 5000) {
+            throw "Unexpected hotkey target or delay $elapsed ms"
+        }
+        $live=Wait-UiEvent {param($s) $s.state -eq 'running' -and $s.generated -gt 0} 'interpolation'
+        [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+        $null=Wait-UiEvent {param($s) !$s.active -and $s.state -eq 'idle'} 'hotkey stop'
+        [pscustomobject]@{startMs=$elapsed; generated=$live.generated; stopped=$true}
+    } finally {
+        if ($process) {
+            if (!$process.HasExited) {$process.Kill(); $process.WaitForExit()}
+            $process.Dispose()
+        }
+        $form.Dispose()
+        $root.Delete($true)
+    }
+    return
 }
 if ($StartBehavior) {
     try { Test-StartBehavior } finally {
