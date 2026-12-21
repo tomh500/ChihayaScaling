@@ -38,6 +38,14 @@ int testCore() {
         return 109;
     }
     // 旧配置仍可指向 Vulkan。无 SDK 的构建要明确拒绝该请求。
+    auto pixel = fx;
+    pixel.update({{"FxBackend", 1}, {"FxMode", 5}, {"Hdr", false}});
+    Config adaptivePixel(request(pixel));
+    pixel["FxMode"] = 0;
+    Config fixedPixel(request(pixel));
+    if (!adaptivePixel.adaptive || adaptivePixel.fxPixel || !fixedPixel.fxPixel) {
+        return 186;
+    }
     fx["FxBackend"] = 2;
     auto vkRequest = request(fx);
 #ifdef CHI_VULKAN
