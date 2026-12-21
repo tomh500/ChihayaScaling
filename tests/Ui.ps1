@@ -181,7 +181,10 @@ function Wait-UiEvent([scriptblock]$Accept,[string]$Name) {
             [Windows.Forms.Application]::DoEvents()
             if ($watch.Elapsed.TotalSeconds -gt 20) {throw "Timeout reading $Name"}
         }
-        if (!$line.Result) {throw "UI exited during $Name"}
+        if (!$line.Result) {
+            if ($process.WaitForExit(1000)) {throw "UI exited during $Name with code $($process.ExitCode)"}
+            throw "UI status pipe closed during $Name"
+        }
         $event=$line.Result | ConvertFrom-Json -AsHashtable
         if ($event.state -eq "error") {throw "Engine error during $Name $($event.message)"}
         if (& $Accept $event) {return $event}
@@ -359,7 +362,7 @@ function Test-StartBehavior {
 if ($ForegroundHotkey) {
     try {
         $null=New-Item -ItemType Directory "$root/Profiles"
-        @('ToggleEnabled: true','ToggleKey: CTRL+SHIFT+F8','Countdown: 10','Generate: true','Full: false','SuperResolutionEnabled: false') | Set-Content "$root/Profiles/default.yml"
+        @('ToggleEnabled: true','ToggleKey: CTRL+SHIFT+F8','Countdown: 10','Generate: true','Full: false','SuperResolutionEnabled: false',"Renderer: $Renderer") | Set-Content "$root/Profiles/default.yml"
         Set-Content "$root/settings.yml" 'FocusStart: false'
         $form.Show()
         $process=Start-TestUi
@@ -371,17 +374,23 @@ if ($ForegroundHotkey) {
         [Windows.Forms.Application]::DoEvents()
         if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {[ChihayaControls]::FocusTestWindow($form.Handle)}
         if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {throw 'Target did not receive focus'}
-        $watch=[Diagnostics.Stopwatch]::StartNew()
-        [Windows.Forms.SendKeys]::SendWait('^+{F8}')
-        $launch=Wait-UiEvent {param($s) $s.request} 'foreground hotkey'
-        $elapsed=$watch.ElapsedMilliseconds
-        if ($launch.request.hwnd -ne "$($form.Handle)" -or $launch.request.pid -ne $PID -or $elapsed -ge 5000) {
-            throw "Unexpected hotkey target or delay $elapsed ms"
+        foreach ($round in 1,2) {
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+            $launch=Wait-UiEvent {param($s) $s.request} 'foreground hotkey'
+            $elapsed=$watch.ElapsedMilliseconds
+            if ($launch.request.hwnd -ne "$($form.Handle)" -or $launch.request.pid -ne $PID -or $elapsed -ge 5000) {
+                throw "Unexpected hotkey target or delay $elapsed ms"
+            }
+            $live=Wait-UiEvent {param($s) $s.state -eq 'running' -and $s.generated -gt 0} 'interpolation'
+            [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+            $null=Wait-UiEvent {param($s) !$s.active -and $s.state -eq 'idle'} 'hotkey stop'
+            if ($live.renderer -ne $Renderer) {throw "Unexpected renderer $($live.renderer)"}
+            [pscustomobject]@{round=$round; renderer=$live.renderer; startMs=$elapsed; generated=$live.generated; stopped=$true}
         }
-        $live=Wait-UiEvent {param($s) $s.state -eq 'running' -and $s.generated -gt 0} 'interpolation'
-        [Windows.Forms.SendKeys]::SendWait('^+{F8}')
-        $null=Wait-UiEvent {param($s) !$s.active -and $s.state -eq 'idle'} 'hotkey stop'
-        [pscustomobject]@{startMs=$elapsed; generated=$live.generated; stopped=$true}
+        Stop-TestUi
+        $process=$null
+        if ($evidence.closeError) {throw $evidence.closeError}
     } finally {
         if ($process) {
             if (!$process.HasExited) {$process.Kill(); $process.WaitForExit()}

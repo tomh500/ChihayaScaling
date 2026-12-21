@@ -366,6 +366,14 @@ struct Render12::Data {
     Data(const Config &cfg, int width, int height, int outW, int outH)
         : c(cfg), w(width), h(height), ow(outW), oh(outH) {}
     ~Data() {
+        // output 的围栏早于 DXGI Present。最后一次呈现也交给队列后，补一个结束标记。
+        if (queue && done && SUCCEEDED(d->GetDeviceRemovedReason())) {
+            if (SUCCEEDED(queue->Signal(done.get(), serial + 1))) {
+                ++serial;
+            } else {
+                d->RemoveDevice();
+            }
+        }
         // 若先前的等待超时，旧事件可能迟到。析构只认队列围栏的实际进度。
         // 设备移除时围栏变成 UINT64_MAX，此后队列不会再读取这些资源。
         const auto end = GetTickCount64() + 5000;
@@ -657,7 +665,7 @@ struct Render12::Data {
         cmd->OMSetRenderTargets(1, &view, FALSE, nullptr);
     }
     void draw(const Pipeline &pipeline, const Texture &src, const Texture &dst, float ratio = 0,
-              bool fullCopy = false) {
+              bool fullCopy = false, bool keepTarget = false) {
         transition(dst.res, common, target);
         if (fullCopy && src.w == dst.w && src.h == dst.h) {
             // copyFrame 逐像素写满颜色与 alpha，无需先清屏或计算黑边。
@@ -678,7 +686,9 @@ struct Render12::Data {
         }
         cmd->SetGraphicsRootDescriptorTable(2, srv(src));
         cmd->DrawInstanced(3, 1, 0, 0);
-        transition(dst.res, target, common);
+        if (!keepTarget) {
+            transition(dst.res, target, common);
+        }
     }
 };
 
@@ -1432,21 +1442,22 @@ void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     if (a.unpack) {
         dst = &a.hdr;
     }
+    // 最后一次写入后备缓冲区后保持 RT，叠加层绘完才切回 Present。
+    bool finalPass = dst == &screen;
     if (a.rcas) {
         a.draw(a.scale, src, a.temp);
-        a.draw(a.rcas, a.temp, *dst, 1);
+        a.draw(a.rcas, a.temp, *dst, 1, false, finalPass);
     } else {
         float ratio = a.c.ratio;
         if (a.c.fsrUpscale && (!generated || a.c.fsrGenerate)) {
             ratio = 1.f;
         }
-        a.draw(a.scale, src, *dst, ratio);
+        a.draw(a.scale, src, *dst, ratio, false, finalPass);
     }
     if (a.unpack) {
-        a.draw(a.unpack, a.hdr, screen);
+        a.draw(a.unpack, a.hdr, screen, 0, false, true);
     }
     if (a.overlay) {
-        a.transition(screen.res, common, target);
         auto draw = [&](const Layer &layer, float x, float y, float w, float h) {
             if (layer.pixels.empty()) {
                 return;
@@ -1464,8 +1475,8 @@ void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
             a.cmd->DrawInstanced(3, 1, 0, 0);
         };
         layoutOverlay(nullptr, overlay, a.c, hwnd, a.ow, a.oh, a.w, a.h, hide, draw);
-        a.transition(screen.res, target, common);
     }
+    a.transition(screen.res, target, common);
     a.submit();
     a.used[a.current] = a.serial;
 }
