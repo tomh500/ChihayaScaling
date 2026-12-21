@@ -804,6 +804,11 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
             // 直接传递 x90，省去可见度常数和零残差。x86 的末 16 通道仅被无消费者的
             // x91 切片引用，删除它后，末级卷积只需计算四通道光流和一通道可见度。
+            if (experiment(L"CHIHAYA_PRO_R3_FLOW_FUSION")) {
+                // 精确匹配的 Pro 图中，这四个输出各自仅供一次二倍换算使用。
+                // 在插值或加法末尾直接换算，消费者共享同一张光流平面。
+                scaledFlows = {"x29", "x51", "x72", "x89"};
+            }
             ops.erase(ops.begin() + 93, ops.begin() + 97);
             ops.erase(ops.begin() + 91);
             compact = true;
