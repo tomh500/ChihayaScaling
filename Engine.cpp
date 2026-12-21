@@ -13,7 +13,9 @@ Json status(Host& host) {
 void publish(Host& host, Json s) {
     std::lock_guard lock(host.mutex);
     auto& state = s.at("state");
-    if (state == "idle" || state == "error") host.surface.reset();
+    if (state == "idle" || state == "error") {
+        host.surface.reset();
+    }
     if (s.contains("plus_optimizations") && !host.switchError.empty()) {
         s["switch_error"] = host.switchError;
     }
@@ -57,7 +59,9 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                                      key == "engine.captureInit" || key == "engine.streamInit")) {
                     if (cfg.transfer == 2 && !cfg.recovered) {
                         cfg.transfer = 1;
-                        if (cfg.captureGpu == 0) cfg.captureGpu = 1;
+                        if (cfg.captureGpu == 0) {
+                            cfg.captureGpu = 1;
+                        }
                         cfg.recovered = true;
                         continue;
                     }
@@ -86,7 +90,11 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                 Sleep(50);
                 RECT r{};
                 bool visible = GetClientRect(hwnd, &r) && !IsIconic(hwnd) && r.right && r.bottom;
-                stable = visible && EqualRect(&last, &r) ? stable + 1 : 0;
+                if (visible && EqualRect(&last, &r)) {
+                    ++stable;
+                } else {
+                    stable = 0;
+                }
                 last = r;
             }
         }
@@ -101,34 +109,61 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
 }
 
 Json command(Host& host, const Json& r) {
-    if (!r.contains("command") || !r.at("command").is_string()) throw std::runtime_error("missing command");
+    if (!r.contains("command") || !r.at("command").is_string()) {
+        throw std::runtime_error("missing command");
+    }
     auto cmd = r.at("command").get<std::string>();
     auto state = status(host).at("state");
     bool active = state != "idle" && state != "error";
-    if (cmd == "hello") return {{"protocol", 1}, {"engine", "fluxscale-engine"}};
-    if (cmd == "list_windows") return {{"windows", windows()}};
-    if (cmd == "adapters") return {{"adapters", adapters()}};
+    if (cmd == "hello") {
+        return {{"protocol", 1}, {"engine", "fluxscale-engine"}};
+    }
+    if (cmd == "list_windows") {
+        return {{"windows", windows()}};
+    }
+    if (cmd == "adapters") {
+        return {{"adapters", adapters()}};
+    }
     if (cmd == "start" || cmd == "snapshot") {
-        if (active) throw std::runtime_error("engine.active");
+        if (active) {
+            throw std::runtime_error("engine.active");
+        }
         // Match FluxScale's usize parser and error strings on the wire.
-        if (!r.contains("hwnd") || !r.at("hwnd").is_string()) throw std::runtime_error("hwnd");
+        if (!r.contains("hwnd") || !r.at("hwnd").is_string()) {
+            throw std::runtime_error("hwnd");
+        }
         std::string_view text = r.at("hwnd").get_ref<const std::string&>();
-        if (text.empty()) throw std::runtime_error("cannot parse integer from empty string");
-        if (text.front() == '+') text.remove_prefix(1);
+        if (text.empty()) {
+            throw std::runtime_error("cannot parse integer from empty string");
+        }
+        if (text.front() == '+') {
+            text.remove_prefix(1);
+        }
         uintptr_t value = 0;
         auto end = text.data() + text.size();
         auto parsed = std::from_chars(text.data(), end, value);
-        if (parsed.ec == std::errc::result_out_of_range)
+        if (parsed.ec == std::errc::result_out_of_range) {
             throw std::runtime_error("number too large to fit in target type");
-        if (parsed.ec != std::errc{} || parsed.ptr != end) throw std::runtime_error("invalid digit found in string");
+        }
+        if (parsed.ec != std::errc{} || parsed.ptr != end) {
+            throw std::runtime_error("invalid digit found in string");
+        }
         HWND hwnd = reinterpret_cast<HWND>(value);
-        if (!r.contains("pid") || !r.at("pid").is_number_integer()) throw std::runtime_error("engine.closed");
+        if (!r.contains("pid") || !r.at("pid").is_number_integer()) {
+            throw std::runtime_error("engine.closed");
+        }
         auto pid = r.at("pid").get<uint64_t>();
-        if (pid > MAXDWORD || !alive(hwnd, DWORD(pid))) throw std::runtime_error("engine.closed");
-        if (cmd == "snapshot") return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
+        if (pid > MAXDWORD || !alive(hwnd, DWORD(pid))) {
+            throw std::runtime_error("engine.closed");
+        }
+        if (cmd == "snapshot") {
+            return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
+        }
         Config cfg(r);
 
-        if (cfg.hdr && cfg.dxgi) throw std::runtime_error("engine.hdrWgc");
+        if (cfg.hdr && cfg.dxgi) {
+            throw std::runtime_error("engine.hdrWgc");
+        }
         if (cfg.fg && cfg.model == "lsfg1") {
             throw std::runtime_error("lsRetired");
         }
@@ -175,7 +210,9 @@ Json command(Host& host, const Json& r) {
         // 命令回执只表示已接收。实际使用的核由 running 或 paused 状态报告。
         return {{"requested_plus",host.requestedPlus.load()}};
     } else if (cmd == "toggle_pause") {
-        if (!active) throw std::runtime_error("engine.inactive");
+        if (!active) {
+            throw std::runtime_error("engine.inactive");
+        }
         host.pause = !host.pause;
     } else if (cmd == "toggle_osd") {
         host.hide = !host.hide;
@@ -192,8 +229,14 @@ static void readCommands(Host& host) {
     std::cout << R"({"event":"ready","protocol":1})" << std::endl;
     for (std::string line; std::getline(std::cin, line);) {
         auto r = Json::parse(line, nullptr, false);
-        if (!r.is_object()) r = Json::object();
-        Json reply = {{"id", r.contains("id") ? r.at("id") : Json(nullptr)}};
+        if (!r.is_object()) {
+            r = Json::object();
+        }
+        Json id = nullptr;
+        if (r.contains("id")) {
+            id = r.at("id");
+        }
+        Json reply = {{"id", id}};
         try {
             reply["result"] = command(host, r);
             reply["ok"] = true;
@@ -202,7 +245,9 @@ static void readCommands(Host& host) {
             reply["error"] = {{"message", e.what()}};
         }
         std::cout << reply.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
-        if (r["command"] == "shutdown") break;
+        if (r["command"] == "shutdown") {
+            break;
+        }
     }
     command(host, {{"command", "shutdown"}});
 }
@@ -217,8 +262,9 @@ int engineMain() {
         auto dir = profilesDir();
         if (!dir.empty()) {
             auto prefs = readDocument(dir.parent_path() / L"settings.yml", 262144);
-            if (prefs.is_object() && prefs.value("LosslessEnabled", Json(false)) == true)
+            if (prefs.is_object() && prefs.value("LosslessEnabled", Json(false)) == true) {
                 host.lsfgLibrary = wide(prefs.value("LosslessLibrary", ""));
+            }
         }
     } catch (const std::exception&) {
         // A missing or damaged local preference never grants LSFG access.
@@ -230,7 +276,9 @@ int engineMain() {
     });
     auto timer = ui::start_timer(16, [&] {
         syncPreview(preview, host);
-        if (done) app.quit();
+        if (done) {
+            app.quit();
+        }
     });
     int code = app.run();
     ui::stop_timer(timer);

@@ -2,7 +2,7 @@ param([ValidateSet("Debug","Release")] [string]$Configuration="Debug", [switch]$
     [ValidateSet("soft","decisive","adaptive","pacer","straight")][string[]]$Scenes,
     [switch]$CursorWarp, [switch]$FocusedRetry, [switch]$FpsOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11","vulkan")][string]$Renderer="dx12", [switch]$PlusOptimizations,
-    [switch]$SkipCore, [switch]$Fsr3Upscale,
+    [switch]$SkipCore, [switch]$Fsr3Upscale, [switch]$CrossGpu,
     [Collections.Concurrent.ConcurrentQueue[string]]$CriticalFailures, [string]$CaseName)
 $ErrorActionPreference="Stop"
 . "$PSScriptRoot/Acceptance.ps1"
@@ -134,6 +134,9 @@ function Invoke-EngineRequest($request) {
     if (!$ReferenceEngine -and $reply.result.state -eq 'running' -and
         ($reply.result.renderer -ne $Renderer -or $reply.result.recovered)) { throw "Unexpected renderer or fallback" }
     if (!$ReferenceEngine -and $reply.result.state -eq 'running') {
+        if ($Gpu.StartsWith('luid:') -and $reply.result.gpu_id -ne $Gpu) {
+            throw "Unexpected GPU $($reply.result.gpu_id), requested $Gpu"
+        }
         if ($reply.result.plus_optimizations -ne $PlusOptimizations.IsPresent) {throw "Unexpected Plus mode"}
         if ($Fsr3Upscale -and $reply.result.scale_shader -ne 'fsr3-3.1.6') {throw 'Unexpected FSR upscaler'}
         if ($Model -eq 'fsr3' -and !$reply.result.fsr3.generate) {throw 'Unexpected FSR generation'}
@@ -176,7 +179,11 @@ function Wait-EngineState($expected,$width=0) {
         }
         if ($s.state -eq $expected -and (!$width -or $s.width -ge $width) -and ($expected -ne "running" -or $ready)) {
             if (!$ReferenceEngine -and $expected -eq "running" -and $Smart -and (!$s.smart -or $s.pair_ms -le 0 -or $s.mid_ms -le 0)) { continue }
-            if (!$ReferenceEngine -and !$Images -and $expected -eq "running" -and $Gpu -and (!$s.cross_gpu -or $s.recovered -or ($Transfer -eq 2 -and $s.transfer -ne "d3d12"))) { throw "Requested cross-GPU path was not used" }
+            $expectCross=$CrossGpu -or ($Gpu -and !$Gpu.StartsWith('luid:'))
+            if (!$ReferenceEngine -and !$Images -and $expected -eq "running" -and $expectCross -and
+                (!$s.cross_gpu -or $s.recovered -or ($Transfer -eq 2 -and $s.transfer -ne "d3d12"))) {
+                throw "Requested cross-GPU path was not used"
+            }
             $s | ConvertTo-Json -Compress
             return
         }

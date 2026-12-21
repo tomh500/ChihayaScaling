@@ -44,6 +44,7 @@ struct Dispatch {
     int candidate = 0;
 };
 struct Network {
+    std::string weightHash;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;

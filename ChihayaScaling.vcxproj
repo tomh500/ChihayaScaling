@@ -200,7 +200,7 @@
   </ItemDefinitionGroup>
   <PropertyGroup Condition="'$(VULKAN_SDK)'=='' and Exists('$(MSBuildProjectDirectory)\build\VulkanSDK\Include\vulkan\vulkan.h')">
     <VULKAN_SDK>$(MSBuildProjectDirectory)\build\VulkanSDK</VULKAN_SDK>
-    <Glslang Condition="Exists('$(VULKAN_SDK)\glslang')">$(VULKAN_SDK)\glslang</Glslang>
+    <Glslang Condition="'$(Glslang)'=='' and Exists('$(VULKAN_SDK)\glslang')">$(VULKAN_SDK)\glslang</Glslang>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='x64' and Exists('$(VULKAN_SDK)\Include\vulkan\vulkan.h') and Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')">
     <ChihayaVulkan>true</ChihayaVulkan>
@@ -241,6 +241,8 @@
     <None Include="tests\Acceptance.ps1" />
     <None Include="tests\Acceptance.Tests.ps1" />
     <None Include="tests\Parity.ps1" />
+    <None Include="tests\Parity.json" />
+    <None Include="tests\Ui.ps1" />
     <None Include="tests\Performance.ps1" />
     <None Include="tests\Smoke.ps1" />
     <None Include="tests\Frayxel.ps1" />

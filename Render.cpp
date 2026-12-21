@@ -630,27 +630,53 @@ bool testSwitch() {
 
 // SDK 给出的是有效位图，不保证所有相位都有结果。首个相位优先，后续相位过期就跳过。
 static double presentFrayxel(const Config &c, unsigned mask, double dt, double start, double age, HANDLE timer,
-                             int &generated, auto present, auto stop) {
+                             int &generated, const PhasePlan &plan, auto present, auto stop) {
+    int before = generated;
     double interval = std::clamp(dt, 0., 40.);
+    int count = c.factor - 1;
+    if (c.adaptive) {
+        interval = std::clamp(dt, 0., 150.);
+        count = int(plan.times.size());
+    }
     if (c.responsive) {
         interval *= .55;
     } else {
         age = 0;
     }
-    interval /= c.factor;
     double slept = 0;
-    for (int i = 1; i < c.factor && !stop(); ++i) {
-        double due = start + i * interval;
+    for (int i = 1; i <= count && !stop(); ++i) {
+        double time = double(i) / c.factor;
+        if (c.adaptive) {
+            time = plan.times[i - 1];
+        }
+        double due = start + time * interval;
         if (!(mask & (1u << (i - 1))) || (i > 1 && milliseconds() > due)) {
             continue;
+        }
+        // 自适应组不一定包含真实帧，按相位时刻先等待再呈现。
+        if (c.adaptive) {
+            double now = milliseconds();
+            waitMs(timer, due - now - age);
+            slept += milliseconds() - now;
+            if (stop()) {
+                return slept;
+            }
         }
         bool newer = present(i);
         ++generated;
         if (newer) {
-            break;
+            return slept;
+        }
+        if (c.adaptive) {
+            continue;
         }
         double now = milliseconds();
         waitMs(timer, due - now - age);
+        slept += milliseconds() - now;
+    }
+    if (c.adaptive && plan.presentReal && generated > before && !stop()) {
+        double now = milliseconds();
+        waitMs(timer, start + interval - now - age);
         slept += milliseconds() - now;
     }
     return slept;
@@ -684,7 +710,7 @@ static ScaleFilter vulkanFilter(const Config &c) {
 // TODO: 验证多卡同步后用外部内存代替 CPU 中转。
 static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!loader || c.hdr) {
+    if (!loader || (c.hdr && (!c.frayxel || !c.nativeHdr))) {
         throw std::runtime_error("engine.gpuInit");
     }
     RECT client{};
@@ -705,7 +731,11 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     com_ptr<ID3D11Texture2D> staging;
     check(d->CreateTexture2D(&desc, nullptr, staging.put()));
-    std::vector<unsigned char> current(size_t(w) * h * 4);
+    unsigned pixelBytes = 4;
+    if (c.nativeHdr) {
+        pixelBytes = 8;
+    }
+    std::vector<unsigned char> current(size_t(w) * h * pixelBytes);
     int skipped = 0;
     double resumeAfter = 0;
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -753,7 +783,16 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     GetClientRect(output, &out);
     Network net;
     auto scale = fitScale(float(out.right), float(out.bottom), float(w), float(h), c.ratio);
-    VulkanOutput vk(host.vulkan, uintptr_t(output), w, h, !c.nosync && !c.vrr, scale);
+    auto selector = c.gpu;
+    for (const auto &adapter : adapters()) {
+        if (adapter.at("id") == selector || adapter.at("pci") == selector) {
+            if (adapter.at("luid") != "0000000000000000") {
+                selector = "luid:" + adapter.at("luid").get<std::string>();
+            }
+            break;
+        }
+    }
+    VulkanOutput vk(host.vulkan, uintptr_t(output), w, h, !c.nosync && !c.vrr, scale, c.nativeHdr, selector);
     if (c.frayxel) {
         vk.openFrayxel(c);
     } else if (c.fg) {
@@ -761,7 +800,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         vk.model(net, c);
     }
     auto filter = vulkanFilter(c);
-    std::vector<unsigned char> previous(size_t(w) * h * 4);
+    std::vector<unsigned char> previous(size_t(w) * h * pixelBytes);
     auto timer = frameTimer();
     bool have = false, paused = false;
     ClipGuard clip;
@@ -819,7 +858,8 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         auto *pixels = current.data();
         auto *src = static_cast<const unsigned char *>(mapped.pData);
         for (int row = 0; row < h; ++row) {
-            std::memcpy(pixels + size_t(row) * w * 4, src + size_t(row) * mapped.RowPitch, size_t(w) * 4);
+            std::memcpy(pixels + size_t(row) * w * pixelBytes, src + size_t(row) * mapped.RowPitch,
+                        size_t(w) * pixelBytes);
         }
         ctx->Unmap(staging.get(), 0);
         age += milliseconds() - begin;
@@ -835,13 +875,15 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                 factor = std::clamp(int(std::round(target * period / 1000)), 1, 4);
             }
         }
+        bool presentReal = true;
         if (c.frayxel) {
-            unsigned mask = vk.frayxel(pixels, begin, !have || dt < 1 || dt > 150);
+            unsigned mask = vk.frayxel(pixels, begin, !have || dt < 1 || dt > 150, target);
+            int before = generated;
             presentFrayxel(
-                c, mask, dt, begin, 0, timer.get(), generated,
+                c, mask, dt, begin, 0, timer.get(), generated, vk.frayxelPlan(),
                 [&](int phase) {
                     vk.selectPhase(phase);
-                    vk.present(pixels, w * 4, filter, c.strength);
+                    vk.present(pixels, w * pixelBytes, filter, c.strength);
                     ++outputs;
                     // 此处按已获取的帧完成当前插帧组。
                     return false;
@@ -849,21 +891,24 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                 [&] {
                     return stop.stop_requested() || host.pause.load();
                 });
+            presentReal = !c.adaptive || vk.frayxelPlan().presentReal || generated == before;
         } else {
             for (int phase = 1; phase < factor; ++phase) {
                 vk.interpolate(previous.data(), phase, factor);
-                vk.present(pixels, w * 4, filter, c.strength);
+                vk.present(pixels, w * pixelBytes, filter, c.strength);
                 ++generated;
                 ++outputs;
                 waitMs(timer.get(), begin + phase * period / factor - milliseconds());
             }
         }
-        vk.present(pixels, w * 4, filter, c.strength);
+        if (presentReal) {
+            vk.present(pixels, w * pixelBytes, filter, c.strength);
+            ++outputs;
+        }
         surface->visible = !c.captureOnly;
         net.previousPair = factor > 1;
         have = true;
         previous.swap(current);
-        ++outputs;
         ++frames;
         ++inputs;
         double elapsed = milliseconds() - start;
@@ -886,6 +931,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"plus_optimizations", c.plusOptimizations},
                            {"recovered", false},
                            {"gpu", vk.deviceName()},
+                           {"gpu_id", vk.deviceId()},
                            {"frames", frames},
                            {"generated", generated},
                            {"width", w},
@@ -968,13 +1014,25 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             adapter = nullptr;
             check(f->EnumAdapterByGpuPreference(0, choice, IID_PPV_ARGS(adapter.put())), "engine.adapter");
         } else {
+            auto selector = c.gpu;
+            // PCI 与 PCI#编号沿用旧配置；先解析成 LUID，避免同型号设备选错。
+            for (const auto &item : adapters()) {
+                if (item.at("id") == selector || item.at("pci") == selector) {
+                    if (item.at("luid") != "0000000000000000") {
+                        selector = "luid:" + item.at("luid").get<std::string>();
+                    }
+                    break;
+                }
+            }
             for (UINT i = 0;; ++i) {
                 adapter = nullptr;
                 check(factory->EnumAdapters1(i, adapter.put()), "engine.adapter");
                 DXGI_ADAPTER_DESC1 info{};
                 check(adapter->GetDesc1(&info));
+                uint64_t luid = (uint64_t(uint32_t(info.AdapterLuid.HighPart)) << 32) | info.AdapterLuid.LowPart;
                 if (!(info.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) &&
-                    c.gpu == std::format("{:04x}:{:04x}", info.VendorId, info.DeviceId)) {
+                    (selector == std::format("{:04x}:{:04x}", info.VendorId, info.DeviceId) ||
+                     selector == std::format("luid:{:016x}", luid))) {
                     break;
                 }
             }
@@ -982,6 +1040,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     }
     DXGI_ADAPTER_DESC1 gpu{};
     check(adapter->GetDesc1(&gpu));
+    const uint64_t gpuLuid = (uint64_t(uint32_t(gpu.AdapterLuid.HighPart)) << 32) | gpu.AdapterLuid.LowPart;
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr,
@@ -1221,25 +1280,33 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             model = "2";
         } else if (c.model == "fsfg-base") {
             model = "fsfg-r3";
-        } else if (c.model == "fsfg-lite" || isRife(c.model)) {
+        } else if (c.model == "fsfg-lite" || c.model == "fsfg-pro" || isRife(c.model)) {
             model = c.model.c_str();
         }
         LARGE_INTEGER driver{};
         adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
         tuneFile =
-            root / std::format("fh025-{:x}-{:x}-{}-{}-{}-{}x{}-{}-{}-{}.yml", gpu.VendorId, gpu.DeviceId,
-                               driver.QuadPart, c.renderer, model, a.w, a.h, motion.internal, c.fast, c.nativeHdr);
-        try {
-            auto saved = readDocument(tuneFile, 4096);
-            if (saved.contains("unit") && saved["unit"].is_boolean()) {
-                motion.tunedUnit = saved["unit"];
-                cacheHit = true;
-            }
-        } catch (const std::exception &) {
-        }
+            root / std::format("fh025-{:x}-{:x}-{:016x}-{}-{}-{}-{}x{}-{}-{}-{}.yml", gpu.VendorId, gpu.DeviceId,
+                               gpuLuid, driver.QuadPart, c.renderer, model, a.w, a.h, motion.internal, c.fast, c.nativeHdr);
     }
     if (c.fg && !c.frayxel && !c.fsrGenerate) {
         loadGraph();
+        if (!tuneFile.empty()) {
+            try {
+                auto saved = readDocument(tuneFile, 4096);
+                if (saved.contains("unit") && saved["unit"].is_boolean() &&
+                    saved.value("weight_hash", "") == net.weightHash &&
+                    saved.contains("gpu_ms") && saved["gpu_ms"].is_number() &&
+                    std::isfinite(saved["gpu_ms"].get<double>()) && saved["gpu_ms"].get<double>() > 0) {
+                    motion.tunedUnit = saved["unit"];
+                    cacheHit = true;
+                    if (motion.tunedUnit) {
+                        loadGraph();
+                    }
+                }
+            } catch (const std::exception &) {
+            }
+        }
         auto format = bgra;
         if (c.nativeHdr) {
             format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -1262,7 +1329,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
                 check(d->CreateQuery(&desc, event.put()));
             }
+            bool measuredGpu = false;
             auto measure = [&] {
+                measuredGpu = false;
                 Meter probe;
                 double elapsed = 0;
                 for (int i = 0; i < 6 && !stop.stop_requested(); ++i) {
@@ -1301,7 +1370,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                         elapsed += milliseconds() - begin;
                     }
                 }
-                if (probe.pair > 0) {
+                if (std::isfinite(probe.pair) && std::isfinite(probe.mid) && probe.pair > 0 && probe.mid > 0) {
+                    measuredGpu = true;
                     warmupMs = probe.pair;
                     return probe.pair + probe.mid;
                 }
@@ -1312,7 +1382,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (stop.stop_requested()) {
                 return;
             }
-            if (!tuneFile.empty() && !cacheHit) {
+            if (!tuneFile.empty() && !cacheHit && measuredGpu) {
                 const double originalPair = warmupMs;
                 motion.tunedUnit = true;
                 loadGraph();
@@ -1320,7 +1390,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (stop.stop_requested()) {
                     return;
                 }
-                if (unitCost >= cost) {
+                if (!measuredGpu || unitCost >= cost) {
                     motion.tunedUnit = false;
                     loadGraph();
                     warmupMs = originalPair;
@@ -1328,8 +1398,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     cost = unitCost;
                 }
                 try {
-                    fs::create_directories(tuneFile.parent_path());
-                    saveDocument(tuneFile, {{"unit", motion.tunedUnit}, {"gpu_ms", cost}});
+                    if (measuredGpu) {
+                        fs::create_directories(tuneFile.parent_path());
+                        saveDocument(tuneFile, {{"unit", motion.tunedUnit}, {"gpu_ms", cost},
+                                                {"weight_hash", net.weightHash}});
+                    }
                 } catch (const std::exception &) {
                 }
             }
@@ -1578,7 +1651,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             }
             resumeAfter = 0;
         }
-        if (c.adaptive && last && cap.pts < last + 950. / target) {
+        if (c.adaptive && !c.frayxel && last && cap.pts < last + 950. / target) {
             ++skipped;
             ++previousSkipped; // Intentional throttling is not a capture drop.
             continue;
@@ -1635,10 +1708,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (c.fsr3() && (c.frayxel || !c.fg || !havePair)) {
             output12->temporal(dt);
         }
+        bool presentReal = true;
         if (c.frayxel) {
-            auto mask = output12->frayxel(cap.pts, !havePair, meter.pair, meter.mid);
+            auto mask = output12->frayxel(cap.pts, !havePair, meter.pair, meter.mid, target);
             slept = presentFrayxel(
-                c, mask, dt, arrival, age, timer.get(), generated,
+                c, mask, dt, arrival, age, timer.get(), generated, output12->frayxelPlan(),
                 [&](int phase) {
                     output12->selectPhase(phase);
                     present(middle);
@@ -1651,6 +1725,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 [&] {
                     return inactive() || stop.stop_requested();
                 });
+            presentReal = !c.adaptive || output12->frayxelPlan().presentReal || generated == before;
         } else if (c.fg && havePair && !drain) {
             int factor = c.factor;
             if (staged && !c.adaptive) {
@@ -1814,7 +1889,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (inactive() || stop.stop_requested()) {
             continue;
         }
-        if (!c.captureOnly) {
+        if (!c.captureOnly && presentReal) {
             present(a);
         }
         // 主动等待与实际工作分开统计。只捕获时没有渲染工作。
@@ -2035,6 +2110,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                            {"output_fps", outputFps},
                            {"skipped", skipped},
                            {"gpu", utf8(gpu.Description)},
+                           {"gpu_id", std::format("luid:{:016x}", gpuLuid)},
                            {"output_width", dst.w},
                            {"output_height", dst.h},
                            {"output_scale", fitScale(float(dst.w), float(dst.h), float(a.w), float(a.h), c.ratio)},
@@ -2381,6 +2457,9 @@ int testModels() {
     if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-lite")) {
         models.emplace_back("fsfg-lite", false);
     }
+    if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-pro")) {
+        models.emplace_back("fsfg-pro", false);
+    }
     for (auto name : {"rife-v4.22-lite", "rife-v4.26"}) {
         if (!fs::exists(fs::path(exe).parent_path() / "models" / name)) {
             continue;
@@ -2415,6 +2494,15 @@ int testModels() {
         pattern(b, 104);
         auto net = loadNetwork(d.get(), w, h, c);
         // 两套 DX11 卷积对同一输入计算三个相位，逐通道核对最终画面。
+        if (c.model == "fsfg-pro") {
+            auto options = c;
+            options.plusOptimizations = true;
+            auto fallback = loadNetwork(nullptr, w, h, options);
+            if (fallback.plusNodes || fallback.arenaBytes != net.arenaBytes ||
+                fallback.plan.size() != net.plan.size() || fallback.r3TileMode || fallback.r3Refine) {
+                return 87;
+            }
+        }
         Config pure = c;
         pure.renderer = "dx11";
         pure.plusOptimizations = plus;

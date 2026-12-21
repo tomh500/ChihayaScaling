@@ -34,10 +34,12 @@ struct VulkanFilters {
     VkDeviceSize stride{};
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> frames;
-    static constexpr auto format=VK_FORMAT_B8G8R8A8_UNORM;
+    VkFormat format=VK_FORMAT_B8G8R8A8_UNORM;
 
     ~VulkanFilters() {
-        if (!device) return;
+        if (!device) {
+            return;
+        }
         for (auto p:pipelines) vkDestroyPipeline(device,p,nullptr);
         vkDestroyPipelineLayout(device,layout,nullptr);
         vkDestroyDescriptorPool(device,pool,nullptr);
@@ -46,7 +48,9 @@ struct VulkanFilters {
         for (auto f:frames) vkDestroyFramebuffer(device,f,nullptr);
         for (auto v:views) vkDestroyImageView(device,v,nullptr);
         vkDestroyRenderPass(device,pass,nullptr);
-        if (mapped) vkUnmapMemory(device,host);
+        if (mapped) {
+            vkUnmapMemory(device,host);
+        }
         vkDestroyBuffer(device,uniform,nullptr);
         vkFreeMemory(device,host,nullptr);
         vkDestroyImage(device,intermediate,nullptr);
@@ -61,13 +65,19 @@ struct VulkanFilters {
         view.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
         views.emplace_back();
         checkVk(vkCreateImageView(device,&view,nullptr,&views.back()));
-        if (!target) return;
+        if (!target) {
+            return;
+        }
         VkFramebufferCreateInfo f{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         f.renderPass=pass;
         f.attachmentCount=f.layers=1;
         f.pAttachments=&views.back();
-        f.width=image==intermediate ? content.extent.width : size.width;
-        f.height=image==intermediate ? content.extent.height : size.height;
+        auto extent=size;
+        if (image==intermediate) {
+            extent=content.extent;
+        }
+        f.width=extent.width;
+        f.height=extent.height;
         frames.emplace_back();
         checkVk(vkCreateFramebuffer(device,&f,nullptr,&frames.back()));
     }
@@ -147,7 +157,10 @@ struct VulkanFilters {
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,nullptr,pool,2,layouts};
         checkVk(vkAllocateDescriptorSets(device,&ai,sets));
         for (int i=0;i<2;++i) {
-            auto dims=i ? content.extent : s.input;
+            auto dims=s.input;
+            if (i) {
+                dims=content.extent;
+            }
             mapped[i*stride/4]=float(dims.width);
             mapped[i*stride/4+1]=float(dims.height);
             VkDescriptorImageInfo tex{sampler,views[i],VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -162,7 +175,9 @@ struct VulkanFilters {
     }
 
     VkPipeline pipeline(unsigned id) {
-        if (pipelines[id]) return pipelines[id];
+        if (pipelines[id]) {
+            return pipelines[id];
+        }
         struct Shader {const char* entry; std::span<const uint32_t> code;};
         static const Shader shaders[]={{"enhance",shader_enhance},{"lanczosPlus",shader_lanczosPlus},
             {"bicubic",shader_bicubic},{"easu",shader_easu},{"nis",shader_nis},
@@ -173,19 +188,26 @@ struct VulkanFilters {
         for (int i=0;i<2;++i) {
             auto& stage=stages[i];
             stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stage.stage=i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT;
+            stage.stage=VK_SHADER_STAGE_VERTEX_BIT;
+            if (i) {
+                stage.stage=VK_SHADER_STAGE_FRAGMENT_BIT;
+            }
             stage.pName=pair[i].entry;
             VkShaderModuleCreateInfo module{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,nullptr,0,
                                              pair[i].code.size_bytes(),pair[i].code.data()};
             auto result=vkCreateShaderModule(device,&module,nullptr,&stage.module);
-            if (result!=VK_SUCCESS && i) vkDestroyShaderModule(device,stages[0].module,nullptr);
+            if (result!=VK_SUCCESS && i) {
+                vkDestroyShaderModule(device,stages[0].module,nullptr);
+            }
             checkVk(result);
         }
         VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
         ia.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkViewport viewport{float(content.offset.x),float(content.offset.y),float(content.extent.width),float(content.extent.height),0,1};
-        if (id==3) viewport.x=viewport.y=0;
+        if (id==3) {
+            viewport.x=viewport.y=0;
+        }
         VkRect2D rect{{0,0},size};
         VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,nullptr,0,1,&viewport,1,&rect};
         VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
@@ -219,8 +241,12 @@ struct VulkanFilters {
         auto render=[&](unsigned id,unsigned set,bool last) {
             VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             begin.renderPass=pass;
-            begin.framebuffer=frames[last ? index+1 : 0];
-            begin.renderArea.extent=last ? size : content.extent;
+            begin.framebuffer=frames[0];
+            begin.renderArea.extent=content.extent;
+            if (last) {
+                begin.framebuffer=frames[index+1];
+                begin.renderArea.extent=size;
+            }
             VkClearValue clear{};
             clear.color.float32[3]=1;
             begin.clearValueCount=1;
@@ -232,14 +258,21 @@ struct VulkanFilters {
             vkCmdEndRenderPass(cmd);
             VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
             b.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-            b.dstAccessMask=last ? 0 : VK_ACCESS_SHADER_READ_BIT;
+            b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
             b.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            b.newLayout=last ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            b.newLayout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-            b.image=last ? target : intermediate;
+            b.image=intermediate;
+            VkPipelineStageFlags stage=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            if (last) {
+                b.dstAccessMask=0;
+                b.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                b.image=target;
+                stage=VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            }
             b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
             vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                last ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                stage,
                 0,0,nullptr,0,nullptr,1,&b);
         };
         bool fsr=filter==ScaleFilter::Fsr;

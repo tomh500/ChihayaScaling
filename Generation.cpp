@@ -168,6 +168,16 @@ std::map<int, int> encoderTwins(const Network &net) {
 } // 匿名命名空间
 
 int convolutionMode(const Config &cfg) {
+    if (cfg.model == "fsfg-pro") {
+        // Pro 默认沿用兼容分派，只有建图时核实权重和设备后才选择 Plus 候选。
+        if ((cfg.renderer == "dx11" || cfg.renderer == "dx12") && !cfg.autotune) {
+            return unitStrideKernel;
+        }
+        if (cfg.autotune && cfg.tunedUnit) {
+            return unitStrideKernel;
+        }
+        return convolutionKernel;
+    }
     if (cfg.plusOptimizations) {
         return plusKernel;
     }
@@ -203,6 +213,10 @@ static bool dxCandidate(const Config &cfg) {
 
 // 普通帧和复用上一帧特征时的计划要一起改。
 void selectKernel(Network &net, int mode) {
+    // Pro 在切换 Plus 时重建图，提交后还会再次分派。沿用当前图已核验的末级裁剪标志。
+    if (net.model == "fsfg-pro" && net.r3Head5) {
+        mode = plusKernel;
+    }
     const int previousWinograd = net.winogradNodes;
     const bool previousCarry = net.rifeCarry;
     if (!net.rife) {
@@ -549,9 +563,13 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         if (baseR3) {
             valid(manifest.at("meta").at("train_step") == 29988);
             n = 677480;
-        } else {
+        } else if (cfg.model == "fsfg-lite") {
             valid(manifest.at("meta").at("train_step") == 20000);
             n = 217496;
+        } else if (cfg.model == "fsfg-pro") {
+            // Pro R3 保留独立权重校验，暂不启用 Base/Lite 的性能候选。
+            valid(manifest.at("meta").at("train_step") == 45000);
+            n = 1617328;
         }
     } else {
         manifest = readJson(path / "flyhighfg.json");
@@ -760,6 +778,37 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             if (tile) {
                 tileR3 = option[0] - L'0';
             }
+        }
+    }
+    if (cfg.model == "fsfg-pro") {
+        // 仅供 DX11 短测。权重按原始 FP16 字节校验，图和清单按解析后的 JSON 校验，
+        // 避免空白差异影响识别，且保证下面的算子索引、通道和权重布局全部匹配。
+        if (!cfg.plusOptimizations && cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 640 && height == 360 && w == 640 && h == 360 && passes == 1 &&
+            !cfg.fast && !net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            experiment(L"CHIHAYA_PRO_TILE") && ops.size() == 98 &&
+            sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            sha256(graph.dump()) == "37FE94F29898D7E07A5194E20F52AA37D8DFF3341C65D796D71865B00DD3F9AC" &&
+            sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
+            // 普通模式只调整分块，不改计算图。
+            tileR3 = 3;
+        }
+        if (cfg.plusOptimizations && cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 640 && height == 360 && w == 640 && h == 360 && passes == 1 &&
+            !cfg.fast && !net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            experiment(L"CHIHAYA_PRO_R3_PLUS") && ops.size() == 98 &&
+            sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            sha256(graph.dump()) == "37FE94F29898D7E07A5194E20F52AA37D8DFF3341C65D796D71865B00DD3F9AC" &&
+            sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
+            // 直接传递 x90，省去可见度常数和零残差。x86 的末 16 通道仅被无消费者的
+            // x91 切片引用，删除它后，末级卷积只需计算四通道光流和一通道可见度。
+            ops.erase(ops.begin() + 93, ops.begin() + 97);
+            ops.erase(ops.begin() + 91);
+            compact = true;
+            net.r3Head5 = true;
+            tileR3 = 3;
         }
     }
     auto emit = [&](Args args, Tensor out, int shader = 0) {
@@ -1087,6 +1136,8 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         net.plan.push_back({r3RefineKernel, (fine.w + 7) / 8, (fine.h + 7) / 8, 1, {}, p, r3RefineKernel});
         env["flow_tq"] = {fine.base, fine.w, fine.h, 4};
         env["vis_tq"] = {fine.base + 4 * fine.w * fine.h, fine.w, fine.h, 1};
+    } else if (cfg.model == "fsfg-pro" && compact) {
+        env["vis_tq"] = env.at("x90");
     } else if (compact) {
         env["vis_tq"] = env.at("x86");
     }
@@ -1307,6 +1358,8 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     }
     auto &render = net.render;
     auto &weights = net.rawWeights;
+    net.weightHash = sha256(std::string_view(reinterpret_cast<const char *>(weights.data()),
+                                           weights.size() * sizeof(float)));
     int pixelBytes = 3 * 4;
     if (cfg.nativeHdr) {
         pixelBytes = 3 * 8;

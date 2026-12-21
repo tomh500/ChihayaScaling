@@ -35,6 +35,8 @@
     <None Include="tests\Acceptance.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Acceptance.Tests.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Parity.ps1"><Filter>构建</Filter></None>
+    <None Include="tests\Parity.json"><Filter>构建</Filter></None>
+    <None Include="tests\Ui.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Performance.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Smoke.ps1"><Filter>构建</Filter></None>
     <None Include="tests\Frayxel.ps1"><Filter>构建</Filter></None>
