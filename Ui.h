@@ -54,11 +54,12 @@ struct Tray {
 bool openLicense(ui::Window&);
 struct Hotkeys {
     unsigned pending = 0, registered = 0;
+    Json foreground;
 };
 std::string bindKeys(ui::Window&, Hotkeys&, const Json&);
 bool pointerPosition(ui::Window&, ui::Point&);
 struct CropEditor;
-std::string foregroundTarget();
+Json foregroundTarget();
 std::shared_ptr<CropEditor> openCrop(Host&, Json target, bool dxgi, const Json& crop, bool dark);
 void themeCrop(CropEditor&, bool dark);
 bool pollCrop(std::shared_ptr<CropEditor>&, Json& crop, std::string& error);

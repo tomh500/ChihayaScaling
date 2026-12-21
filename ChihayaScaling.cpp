@@ -2807,16 +2807,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr("cropError"));
         }
     });
-    auto launch = [&] {
-        if (pendingFocus) {
+    auto launch = [&](const Json *hotkeyTarget = nullptr) {
+        if (pendingFocus || hotkeyTarget) {
             pendingFocus = false;
-            auto hwnd = foregroundTarget();
-            if (hwnd.empty()) {
+            Json focus;
+            if (hotkeyTarget) {
+                focus = *hotkeyTarget;
+            } else {
+                focus = foregroundTarget();
+            }
+            if (focus.empty()) {
                 throw std::runtime_error("focusMissing");
             }
             reload();
             auto found = std::find_if(targets.begin(), targets.end(), [&](const Json &item) {
-                return item.at("hwnd") == hwnd;
+                return item.at("hwnd") == focus.at("hwnd") && item.at("pid") == focus.at("pid");
             });
             if (found == targets.end()) {
                 throw std::runtime_error("focusMissing");
@@ -2941,7 +2946,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(state));
         }
     };
-    auto toggle = [&](bool boundGame = false) {
+    auto toggle = [&](bool boundGame = false, const Json *hotkeyTarget = nullptr) {
         try {
             if (running) {
                 deadline = 0;
@@ -2962,20 +2967,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 if (mixed()) {
                     throw std::runtime_error("engine.lsMix");
                 }
-                pendingFocus = !boundGame && focusStart.checked();
-                if (!pendingFocus && target->value() <= 0) {
+                pendingFocus = !hotkeyTarget && !boundGame && focusStart.checked();
+                if (!hotkeyTarget && !pendingFocus && target->value() <= 0) {
                     showInfo(tr("window"));
                     return;
                 }
                 read();
                 int seconds = 5;
-                if (!pendingFocus) {
+                if (hotkeyTarget) {
+                    seconds = 0;
+                } else if (!pendingFocus) {
                     seconds = cfg["Countdown"].get<int>();
                 }
                 if (seconds) {
                     deadline = GetTickCount64() + seconds * 1000;
                 } else {
-                    launch();
+                    launch(hotkeyTarget);
                 }
                 running = true;
                 win.redraw();
@@ -3339,7 +3346,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         unsigned actions = std::exchange(hotkeys.pending, 0u);
         if (actions & 1) {
-            toggle();
+            toggle(false, &hotkeys.foreground);
         }
         if (actions & 2) {
             pauseResume();

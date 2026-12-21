@@ -1359,7 +1359,7 @@ Json windows() {
 }
 // The foreground window can change after the countdown. Apply the same eligibility
 // rules as the picker, excluding the shell and our own windows.
-std::string foregroundTarget() {
+Json foregroundTarget() {
     HWND hwnd = GetForegroundWindow();
     if (!hwnd || hwnd == GetShellWindow() || hwnd == GetDesktopWindow()) {
         return {};
@@ -1369,7 +1369,7 @@ std::string foregroundTarget() {
     if (list.empty()) {
         return {};
     }
-    return list[0]["hwnd"].get<std::string>();
+    return list[0];
 }
 bool alive(HWND window, DWORD pid) {
     DWORD current = 0;
@@ -1542,6 +1542,10 @@ static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         auto &keys = *reinterpret_cast<Hotkeys *>(data);
         unsigned bit = 1u << (w - 0x4651);
         if (keys.registered & bit) {
+            if (bit == 1) {
+                // 消息到达时记录目标，防止定时器处理前切窗。
+                keys.foreground = foregroundTarget();
+            }
             keys.pending |= bit;
             return 0;
         }

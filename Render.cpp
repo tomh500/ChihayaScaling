@@ -1814,7 +1814,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (c.fsr3()) {
                 output12->temporal(dt);
             }
-            double interval = std::min(40., dt);
+            // 这里的帧对已经通过 1 至 150 毫秒的连续性检查。
+            double interval = dt;
             if (dropped) {
                 interval = std::min(interval, period);
             }
@@ -1826,7 +1827,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
             }
             if (c.evenSource) {
-                interval = std::clamp(cadence.budgetMs(), 1., 40.);
+                interval = std::clamp(cadence.budgetMs(), 1., 150.);
             }
             if (c.autoSpread) {
                 spread = std::clamp(1. - (age + meter.mid) / interval, .5, 1.);
