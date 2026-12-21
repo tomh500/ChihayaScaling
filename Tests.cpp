@@ -46,6 +46,11 @@ int testCore() {
     if (!adaptivePixel.adaptive || adaptivePixel.fxPixel || !fixedPixel.fxPixel) {
         return 186;
     }
+    pixel.update({{"Hdr", true}, {"NativeHdr", true}, {"Backend", 0}});
+    Config hdrPixel(request(pixel));
+    if (!hdrPixel.hdr || hdrPixel.fxPixel) {
+        return 187;
+    }
     fx["FxBackend"] = 2;
     auto vkRequest = request(fx);
 #ifdef CHI_VULKAN

@@ -321,6 +321,7 @@ Json request(const Json &profile) {
         s["Renderer"] = "auto";
         s["Backend"] = 0;
     }
+    bool hdr = !dxgi && s["Backend"] == 0 && s["Hdr"] == true;
     Json captureGpu = s["CaptureCard"];
     if (dxgi) {
         captureGpu = 1;
@@ -331,7 +332,7 @@ Json request(const Json &profile) {
                    {"autotune", s["Autotune"]},
                    {"dxgi", dxgi},
                    {"crop", s["Crop"]},
-                   {"hdr", !dxgi && s["Backend"] == 0 && s["Hdr"] == true},
+                   {"hdr", hdr},
                    {"screen", s["Screen"]},
                    {"osd", s["Osd"]},
                    {"osd_rows", s["Rows"]},
@@ -356,7 +357,7 @@ Json request(const Json &profile) {
                    {"fx_dx11", dx11},
                    {"fx_performance", fx && s["FxVersion"] == 1},
                    {"fx_wide", fx && !ai && s["FxWide"] == true},
-                   {"fx_pixel", dx11 && !ai && mode != 1 && s["FxPixel"] == true},
+                   {"fx_pixel", dx11 && !ai && mode != 1 && !hdr && s["FxPixel"] == true},
                    {"full", s["Full"]},
                    {"adaptive", mode == 1},
                    {"model", model},

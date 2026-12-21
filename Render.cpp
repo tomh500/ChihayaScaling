@@ -631,6 +631,7 @@ bool testSwitch() {
 // SDK 给出的是有效位图，不保证所有相位都有结果。首个相位优先，后续相位过期就跳过。
 static double presentFrayxel(const Config &c, unsigned mask, double dt, double start, double age, HANDLE timer,
                              int &generated, const PhasePlan &plan, auto present, auto stop) {
+    int before = generated;
     double interval = std::clamp(dt, 0., 40.);
     int count = c.factor - 1;
     if (c.adaptive) {
@@ -652,13 +653,30 @@ static double presentFrayxel(const Config &c, unsigned mask, double dt, double s
         if (!(mask & (1u << (i - 1))) || (i > 1 && milliseconds() > due)) {
             continue;
         }
+        // 自适应组不一定包含真实帧，按相位时刻先等待再呈现。
+        if (c.adaptive) {
+            double now = milliseconds();
+            waitMs(timer, due - now - age);
+            slept += milliseconds() - now;
+            if (stop()) {
+                return slept;
+            }
+        }
         bool newer = present(i);
         ++generated;
         if (newer) {
-            break;
+            return slept;
+        }
+        if (c.adaptive) {
+            continue;
         }
         double now = milliseconds();
         waitMs(timer, due - now - age);
+        slept += milliseconds() - now;
+    }
+    if (c.adaptive && plan.presentReal && generated > before && !stop()) {
+        double now = milliseconds();
+        waitMs(timer, start + interval - now - age);
         slept += milliseconds() - now;
     }
     return slept;
