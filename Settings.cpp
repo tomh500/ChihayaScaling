@@ -93,9 +93,9 @@ Json settings(const Json &profile) {
         int min, max;
     };
     static constexpr Range ranges[] = {{"FrameEngine", 0, 4},
-                                       {"FluxModel", 0, 1},
+                                       {"FluxModel", 0, 2},
                                        {"RifeModel", 0, 1},
-                                       {"FxMode", 0, 2},
+                                       {"FxMode", 0, 5},
                                        {"FxVersion", 0, 2},
                                        {"FxBackend", 0, 2},
                                        {"Schema", 1, 1},
@@ -147,7 +147,7 @@ Json settings(const Json &profile) {
     }
     s["Backend"] = int(s["Renderer"] == "vulkan");
     if (!s["GpuId"].is_null()) {
-        static const std::regex gpu("[a-f0-9]{4,8}:[a-f0-9]{4,8}");
+        static const std::regex gpu("([a-f0-9]{4,8}:[a-f0-9]{4,8}(#[1-9][0-9]*)?|luid:[a-f0-9]{16})");
         require(std::regex_match(s["GpuId"].get<std::string>(), gpu));
     }
     auto &rows = s["Rows"];
@@ -255,11 +255,21 @@ Json request(const Json &profile) {
         }
         s["Backend"] = int(vk);
         s["Mode"] = 0;
-        if (!ai && s["FxMode"] != 0) {
-            s["Mode"] = s["FxMode"].get<int>() + 1;
+        if (!ai && s["FxMode"] == 5) {
+            s["Mode"] = 1;
         }
-        for (auto key : {"Hdr", "Warp", "Autotune", "Smart", "FollowRefresh"}) {
+        for (auto key : {"Warp", "Autotune", "Smart"}) {
             s[key] = false;
+        }
+        if (ai || s["FxMode"] != 5) {
+            s["FollowRefresh"] = false;
+        }
+        if (ai) {
+            s["Hdr"] = false;
+        }
+        // 新 SDK 原生 HDR 显式选择后才生效，缺省仍沿用旧会话的 SDR 行为。
+        if (s["NativeHdr"] != true) {
+            s["Hdr"] = false;
         }
     }
     if (rife) {
@@ -281,6 +291,12 @@ Json request(const Json &profile) {
     if (mode == 2 || mode == 3) {
         factor = mode + 1;
     }
+    if (fx && !ai) {
+        factor = s["FxMode"].get<int>() + 2;
+        if (mode == 1) {
+            factor = 6;
+        }
+    }
     bool dxgi = s["Dxgi"];
     auto pick = [&](const char *key, Json choices) {
         return choices.at(s[key].get<size_t>());
@@ -296,7 +312,7 @@ Json request(const Json &profile) {
     auto model = pick("FrameModel", {"flyhighfg", "flyhighfg2", "flyhighfg2s", "lsfg", "lsfg2", "lsfg1", "lsfg4"});
     if (flux) {
         engine = "fluxscale";
-        model = pick("FluxModel", {"fsfg-base", "fsfg-lite"});
+        model = pick("FluxModel", {"fsfg-base", "fsfg-lite", "fsfg-pro"});
     } else if (rife) {
         engine = "rife";
         model = pick("RifeModel", {"rife-v4.22-lite", "rife-v4.26"});
@@ -339,7 +355,7 @@ Json request(const Json &profile) {
                    {"fx_ai", ai},
                    {"fx_dx11", dx11},
                    {"fx_performance", fx && s["FxVersion"] == 1},
-                   {"fx_wide", dx11 && !ai && s["FxWide"] == true},
+                   {"fx_wide", fx && !ai && s["FxWide"] == true},
                    {"fx_pixel", dx11 && !ai && s["FxPixel"] == true},
                    {"full", s["Full"]},
                    {"adaptive", mode == 1},
@@ -686,7 +702,7 @@ Config::Config(const Json &j) {
         hdr = cursorWarp = autotune = smart = pacer = warmup = contrail = pin = false;
         slicePair = evenSource = halfFast = autoSpread = arrival = false;
     }
-    nativeHdr = hdr && fg && !cursorWarp && quick && j.value("native_hdr", false);
+    nativeHdr = hdr && fg && !cursorWarp && (quick || frayxel) && j.value("native_hdr", false);
     if (!frayxel && hdr && renderer == "vulkan") {
         throw std::runtime_error("engine.hdrDx12");
     }
@@ -706,6 +722,9 @@ Config::Config(const Json &j) {
         filter = 1;
     }
     int maxFactor = 4;
+    if (frayxel) {
+        maxFactor = 6;
+    }
     if (fg && (model == "lsfg" || model == "lsfg4")) {
         maxFactor = 20;
     }
@@ -717,15 +736,22 @@ Config::Config(const Json &j) {
         fxPerformance = j.value("fx_performance", false);
         fxWide = j.value("fx_wide", false);
         fxPixel = j.value("fx_pixel", false);
-        if (hdr || pacer || adaptive || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxWide || fxPixel)) ||
-            (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
+        if (adaptive) {
+            factor = 6;
+        }
+        if (pacer || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxPixel)) ||
+            (hdr && (fxAi || fxPixel || !nativeHdr)) ||
+            (adaptive && (fxAi || fxPixel)) || (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
             throw std::runtime_error("engine.frayxelMode");
         }
         // SDK 的 DX11 采用 D3D11On12，不允许回退到独立的 D3D11 呈现队列。
         if (renderer != "vulkan") {
             renderer = "dx12";
         }
-        automaticRenderer = cursorWarp = autotune = smart = followRefresh = false;
+        automaticRenderer = cursorWarp = autotune = smart = false;
+        if (!adaptive) {
+            followRefresh = false;
+        }
         regions = Json::array();
     }
     // full 控制项目的预览和全屏输出。旧配置未指定 DLL 适配方式时继续保持宽高比。
@@ -777,6 +803,7 @@ Json Config::frayxelStats(int w, int h, uint64_t bytes) const {
     return {{"engine", "frayxel"}, {"api", api},       {"model", version},
             {"width", w},          {"height", h},      {"wide", fxWide},
             {"pixel", fxPixel},    {"factor", factor}, {"image_bytes", imageBytes},
+            {"native_hdr", nativeHdr}, {"adaptive", adaptive},
             {"plus_nodes", 0}};
 }
 
@@ -815,6 +842,54 @@ int Budget::choose(double dt, double target) {
     int extra = int(credit);
     credit -= extra;
     return std::min(1 + extra, factor);
+}
+PhasePlan PhaseScheduler::plan(double dt, double target, unsigned maximum) {
+    PhasePlan result;
+    unsigned cap = std::min(maximum, 5u);
+    if (!cap || !std::isfinite(dt) || dt < 1 || dt > 150 || !std::isfinite(target) || target <= 0) {
+        next = 0;
+        return result;
+    }
+    double period = 1000. / target;
+    if (dt <= period * 1.02) {
+        next = period;
+        return result;
+    }
+    if (next <= 0 || next > period * 1.5) {
+        next = period;
+    }
+    double edge = std::min(dt * .02, period * .15);
+    while (next <= edge) {
+        next += period;
+    }
+    result.presentReal = false;
+    float previous = 0;
+    while (next < dt - edge) {
+        if (result.times.size() == cap) {
+            result.times.clear();
+            for (unsigned i = 0; i < cap; ++i) {
+                result.times.push_back(float(i + 1) / (cap + 1));
+            }
+            next = period;
+            result.presentReal = true;
+            return result;
+        }
+        float t = float(next / dt);
+        if (t > previous + 1e-4f && t < 1.f - 1e-4f) {
+            result.times.push_back(t);
+            previous = t;
+        }
+        next += period;
+    }
+    if (next <= dt + edge) {
+        result.presentReal = true;
+        next += period;
+    }
+    next = std::max(0., next - dt);
+    if (result.times.empty()) {
+        result.presentReal = true;
+    }
+    return result;
 }
 void Budget::account(double cost, double dt, int produced) {
     if (!produced) {

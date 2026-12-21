@@ -4,6 +4,7 @@
 #include "Strings.h"
 #include "Monitor.h"
 #include <set>
+#include <map>
 #include <objbase.h>
 #include <format>
 #include <future>
@@ -304,7 +305,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox presetChoice(form, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
     ui::CheckBox fg(form, tr("generation")), sr(form, tr("scaling")), fast(form, tr("fast"));
     ui::ComboBox fxVersion(form, choices({"fxStandard", "fxPerformance", "AI"}));
-    ui::ComboBox fxMode(form, choices({"fixed2", "fixed3", "fixed4"}));
+    ui::ComboBox fxMode(form, choices({"fixed2", "fixed3", "fixed4", "fixed5", "fixed6", "adaptive"}));
     ui::CheckBox fxWide(form, tr("fxWide")), fxPixel(form, tr("fxPixel"));
 
     bool hasLsfg = false, checkingLsfg = false;
@@ -354,7 +355,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::stop_source cancelCheck;
     bool silentCheck = false;
     ui::ComboBox model(form, choices({"classicModel", "fullModel", "lightModel"}));
-    ui::ComboBox fluxModel(form, choices({"FSFG Base R3", "FSFG Lite R3"}));
+    ui::ComboBox fluxModel(form, choices({"FSFG Base R3", "FSFG Lite R3", "FSFG Pro R3"}));
     fluxModel.hide();
     ui::ComboBox rifeModel(form, choices({"RIFE v4.22 Lite", "RIFE v4.26"}));
     rifeModel.hide();
@@ -506,8 +507,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox screen(form, names);
     auto devices = adapters();
     auto deviceNames = choices({"auto", "high", "low"});
+    std::map<std::string, int> deviceTotals, deviceOrdinals;
     for (auto &adapter : devices) {
-        deviceNames.items.push_back(adapter["name"]);
+        ++deviceTotals[adapter.at("name").get<std::string>()];
+    }
+    for (auto &adapter : devices) {
+        auto name = adapter.at("name").get<std::string>();
+        auto label = name;
+        if (deviceTotals[name] > 1) {
+            label += std::format(" (#{})", ++deviceOrdinals[name]);
+        }
+        deviceNames.items.push_back(label);
     }
     ui::ComboBox gpu(form, deviceNames), captureGpu(form, choices({"auto", "sourceCard", "renderCard"}));
     ui::ComboBox transfer(form, choices({"auto", "compatTransfer", "directTransfer"}));
@@ -557,15 +567,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return false;
         }
         if (frameEngine.value() == 1) {
-            return fxVersion.value() != 2 && fxBackend.value() == 1;
+            return fxVersion.value() != 2;
         }
         return mode.value() == 1 || mode.value() == 4;
     };
     int initialRenderer = 1;
     ui::CheckBox fallback(form, tr("gpuFallback"));
     ui::CheckBox priority(form, tr("gpuPriority"));
+    ui::ComboBox priorityLevel(form, choices({"gpuHigh", "gpuRealtime"}));
+    priorityLevel.value(0).hide();
     std::optional<int> originalPriority;
     int previousPriority = -1;
+    bool restoringPriority = false;
     std::future<DWORD> changingPriority;
     std::string priorityNotice;
     ui::TextBox pointerScale(form), fontSize(form);
@@ -892,6 +905,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             if (expanded) {
                 lower = 452;
             }
+            if (engineLayout == 1 && fxVersion.value() != 2 && fxMode.value() == 5) {
+                lower = 536;
+            }
             panel(left, 124, lower - 140, "generation");
             panel(right, 124, lower - 140, "scaling");
             place(fg, 364, 134, 48);
@@ -916,6 +932,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     if (expanded) {
                         toggleRow(left, 302, fxWide);
                         toggleRow(left, 344, fxPixel);
+                        if (fxMode.value() == 5) {
+                            field(left, 386, "target", targetFps);
+                            toggleRow(left, 428, follow);
+                        }
                     }
                 }
                 label(40, lower - 59, 372, tr("fxHint"), 13);
@@ -1014,6 +1034,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(left, 552, nativeHdr);
             panel(left, 624, 96, nullptr, both);
             toggleRow(left, 636, priority);
+            place(priorityLevel, 300, 636, 144);
             int level = gpuPriority();
             constexpr const char *levels[]{"gpuIdle", "gpuBelow", "gpuNormal", "gpuAbove", "gpuHigh", "gpuRealtime"};
             if (level >= 0 && level < 6) {
@@ -1232,8 +1253,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         for (auto box : {&fxVersion, &fxMode, &fxBackend}) {
             box->enabled(edit && fx);
         }
-        fxWide.enabled(edit && fx);
-        fxPixel.enabled(edit && fx);
+        fxWide.enabled(edit && fx && fxVersion.value() != 2);
+        fxPixel.enabled(edit && fx && fxVersion.value() != 2 && fxBackend.value() == 1 &&
+                        fxMode.value() != 5 && !hdr.checked());
         staticHud.enabled(fly);
         pin.enabled(fly);
         blend.enabled(fly && !flux);
@@ -1252,7 +1274,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             shortcut.enabled(edit);
         }
         bool vulkan = usingVulkan();
-        gpu.enabled(edit && !vulkan);
+        gpu.enabled(edit);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
         renderer.enabled(local && !fx && !fsr);
         transfer.enabled(!vulkan && canTransfer && (fx || renderer.value() != 0));
@@ -1278,17 +1300,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         anchor.enabled(advancedFg && quick && staticHud.checked());
         crosswind.enabled(advancedFg && !flux && quick && linear);
         vernier.enabled(advancedFg && !flux && quick && linear);
-        nativeHdr.enabled(advancedFg && quick && api.value() == 0 && hdr.checked() && cfg["Warp"] != true);
+        bool fxHdr = fx && fxVersion.value() != 2 && (fxBackend.value() != 1 || !fxPixel.checked());
+        nativeHdr.enabled(((advancedFg && quick) || fxHdr) && api.value() == 0 && (fxHdr || cfg["Warp"] != true));
         for (auto box : {&slicePair, &evenSource, &halfFast, &autoSpread, &arrival}) {
             box->enabled(advancedFg && mode.value() == 4);
         }
         captureGpu.enabled(edit && !vulkan && api.value() == 0);
         bool canMap = local && !vulkan && (api.value() == 0 || full.value() == 1);
         pointerScale.enabled(canMap && independent.checked());
-        bool variable = (fly || rife || useLsfg()) && (mode.value() == 1 || mode.value() == 4);
+        bool variable = ((fly || rife || useLsfg()) && (mode.value() == 1 || mode.value() == 4)) ||
+                        (fx && fxVersion.value() != 2 && fxMode.value() == 5);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0 && !vulkan && !fx && !rife && !fsr);
+        hdr.enabled(edit && api.value() == 0 && (!vulkan || fxHdr) && (!fx || fxHdr) && !rife && !fsr);
         clip.enabled(edit && (ls || full.value() == 1));
         screen.enabled(edit && full.value() == 1);
         independent.enabled(canMap);
@@ -1351,6 +1375,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (section == 0 &&
             (engineLayout != frameEngine.value() || lsLayout != selectedModel || expanded != expandGeneration() ||
              shown(&gdi) != vulkan || shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
+             (fx && shown(&targetFps) != (fxVersion.value() != 2 && fxMode.value() == 5)) ||
              shown(&renderer) == fx)) {
             layout();
         } else {
@@ -1410,7 +1435,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         Json gpuId = nullptr;
         if (device >= 3) {
             gpuIndex = 0;
-            gpuId = devices.at(device - 3).at("id");
+            auto &adapter = devices.at(device - 3);
+            gpuId = adapter.at("id");
+            if (adapter.at("luid") != "0000000000000000") {
+                gpuId = "luid:" + adapter.at("luid").get<std::string>();
+            }
         }
         next.update({{"Gpu", gpuIndex},
                      {"GpuId", gpuId},
@@ -1583,8 +1612,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         color.value(cfg["Color"]);
         gpu.value(cfg["Gpu"]);
         for (int i = 0; i < int(devices.size()); ++i) {
-            if (devices[i]["id"] == cfg["GpuId"]) {
+            if (devices[i]["id"] == cfg["GpuId"] || devices[i].value("pci", Json()) == cfg["GpuId"] ||
+                Json("luid:" + devices[i].at("luid").get<std::string>()) == cfg["GpuId"]) {
                 gpu.value(i + 3);
+                break;
             }
         }
         captureGpu.value(cfg["CaptureCard"]);
@@ -1642,18 +1673,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         info = std::move(message);
         win.redraw();
     };
-    priority.on_click([&] {
+    auto changePriority = [&](bool restore) {
         priority.checked(originalPriority.has_value());
         if (changingPriority.valid()) {
             return;
         }
         previousPriority = gpuPriority();
-        if (previousPriority < 0 || (!originalPriority && previousPriority >= 5)) {
+        if (previousPriority < 0) {
             priorityNotice = tr("gpuPriorityUnavailable");
         } else {
             try {
-                changingPriority = std::async(std::launch::async, setGpuPriority, originalPriority.value_or(5));
+                restoringPriority = restore;
+                int target = priorityLevel.value() + 4;
+                if (restore) {
+                    target = originalPriority.value_or(previousPriority);
+                }
+                changingPriority = std::async(std::launch::async, setGpuPriority, target);
                 priority.enabled(false);
+                priorityLevel.enabled(false);
                 priorityNotice.clear();
             } catch (...) {
                 priorityNotice = tr("gpuPriorityFailed");
@@ -1661,6 +1698,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         layout();
         form.redraw();
+    };
+    priority.on_click([&] {
+        changePriority(originalPriority.has_value());
+    });
+    priorityLevel.on_change([&] {
+        if (originalPriority) {
+            changePriority(false);
+        }
     });
     auto savePreference = [&](const char *key, Json value, std::optional<bool> reading = std::nullopt) {
         try {
@@ -1848,7 +1893,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(lsMode, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
         replaceLabels(lsFixed, choices({"fixed2", "fixed3", "fixed4"}));
         replaceLabels(fxVersion, choices({"fxStandard", "fxPerformance", "AI"}));
-        replaceLabels(fxMode, choices({"fixed2", "fixed3", "fixed4"}));
+        replaceLabels(fxMode, choices({"fixed2", "fixed3", "fixed4", "fixed5", "fixed6", "adaptive"}));
+        replaceLabels(priorityLevel, choices({"gpuHigh", "gpuRealtime"}));
         replaceLabels(anchor, choices({"auto", "anchorHold", "anchorContours", "off"}));
         for (auto [box, key] : advanced) {
             box->text(tr(key));
@@ -2784,6 +2830,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
         history.frame = -1;
+        history.samples.clear();
+        history.frozen.clear();
         if (csv.checked()) {
             history.file = logPath("session");
         } else {
@@ -3254,12 +3302,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 priorityNotice = tr("gpuPriorityCancelled");
             } else if (code) {
                 priorityNotice = tr("gpuPriorityFailed") + std::format(" (0x{:08X})", code);
-            } else if (originalPriority) {
+            } else if (restoringPriority) {
                 originalPriority.reset();
-            } else {
+            } else if (!originalPriority) {
                 originalPriority = previousPriority;
             }
             priority.checked(originalPriority.has_value()).enabled(true);
+            priorityLevel.enabled(true);
             if (section == 2) {
                 layout();
                 form.redraw();
@@ -3473,7 +3522,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
-        if (mode == L"--smoke" || mode.starts_with(L"--fsr3-test")) {
+        if (mode == L"--smoke" || mode == L"--self-test" || mode == L"--model-test" ||
+            mode.starts_with(L"--fsr3-test")) {
             fprintf(stderr, "%s\n", e.what());
         }
         return 1;

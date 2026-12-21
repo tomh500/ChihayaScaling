@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include "Monitor.h"
+#include "Frayxel.h"
 
 namespace chihaya {
 // Read-only test adapter. Exercise exactly the same schema translation as the UI.
@@ -33,7 +34,7 @@ int testCore() {
                {"Warp", true},     {"Autotune", true}, {"FxPixel", true}, {"FxWide", true}, {"FrameModel", 2}};
     Config flow(request(fx));
     if (!flow.frayxel || !flow.fxPerformance || flow.renderer != "dx12" || flow.factor != 4 || flow.hdr ||
-        flow.cursorWarp || flow.pacer || flow.autotune || flow.fxPixel || flow.fxWide) {
+        flow.cursorWarp || flow.pacer || flow.autotune || flow.fxPixel || !flow.fxWide) {
         return 109;
     }
     // 旧配置仍可指向 Vulkan。无 SDK 的构建要明确拒绝该请求。
@@ -42,7 +43,7 @@ int testCore() {
 #ifdef CHI_VULKAN
     Config vk(vkRequest);
     if (!vk.frayxel || !vk.fxPerformance || vk.renderer != "vulkan" || vk.factor != 4 || vk.hdr || vk.cursorWarp ||
-        vk.pacer || vk.autotune || vk.fxPixel || vk.fxWide) {
+        vk.pacer || vk.autotune || vk.fxPixel || !vk.fxWide) {
         return 113;
     }
 #else
@@ -93,14 +94,79 @@ int testCore() {
     if (!flyAgain.hdr || !flyAgain.cursorWarp || !flyAgain.autotune || !flyAgain.smart || !flyAgain.pacer) {
         return 184;
     }
+    Config pro(request({{"FrameEngine", 3}, {"FluxModel", 2}, {"Fast", true}}));
+    if (pro.model != "fsfg-pro" || pro.internal != 240 || pro.passes != 1 || !isFsfg(pro.model)) {
+        return 187;
+    }
     for (auto key : {"FluxModel", "RifeModel"}) {
         try {
-            settings({{key, 2}});
+            int invalid = 2;
+            if (std::string_view(key) == "FluxModel") {
+                invalid = 3;
+            }
+            settings({{key, invalid}});
             return 185;
         } catch (const std::runtime_error &e) {
             if (std::string_view(e.what()) != "badProfile") {
                 return 186;
             }
+        }
+    }
+    for (int factor : {5, 6}) {
+        auto session = request({{"FrameEngine", 1}, {"FxMode", factor - 2}});
+        Config expanded(session);
+        if (expanded.factor != factor || !expanded.frayxel || expanded.fxAi) {
+            return 188;
+        }
+    }
+    Config scrgb(request({{"FrameEngine", 1}, {"Hdr", true}, {"NativeHdr", true}, {"FxMode", 4}}));
+    if (!scrgb.hdr || !scrgb.nativeHdr || scrgb.factor != 6) {
+        return 189;
+    }
+    Config phaseMode(request({{"FrameEngine", 1}, {"FxMode", 5}, {"Target", 144}}));
+    if (!phaseMode.adaptive || phaseMode.factor != 6 || phaseMode.target != 144) {
+        return 190;
+    }
+#ifdef _WIN32
+    // 25 ms 的旧间隔会留下半个输出周期；恢复后必须从新历史重新计时。
+    Frayxel restoredClock;
+    restoredClock.adaptive = true;
+    restoredClock.schedule(100, true, 60);
+    restoredClock.schedule(125, false, 60);
+    restoredClock.schedule(150, true, 60);
+    if (!restoredClock.plan.times.empty() || restoredClock.scheduler.next != 0) {
+        return 196;
+    }
+    restoredClock.schedule(175, false, 60);
+    if (restoredClock.plan.times.size() != 1 ||
+        std::abs(restoredClock.plan.times[0] - 2.f / 3) > 1e-5f || restoredClock.plan.presentReal) {
+        return 197;
+    }
+#endif
+    PhaseScheduler scheduler;
+    auto half = scheduler.plan(1000. / 30, 60);
+    if (half.times.size() != 1 || std::abs(half.times[0] - .5f) > 1e-5f || !half.presentReal) {
+        return 191;
+    }
+    scheduler = {};
+    auto arbitrary = scheduler.plan(25, 60);
+    if (arbitrary.times.size() != 1 || std::abs(arbitrary.times[0] - 2.f / 3) > 1e-5f ||
+        arbitrary.presentReal) {
+        return 192;
+    }
+    auto next = scheduler.plan(25, 60);
+    if (next.times.size() != 1 || std::abs(next.times[0] - 1.f / 3) > 1e-5f || !next.presentReal) {
+        return 193;
+    }
+    auto capped = scheduler.plan(150, 360);
+    if (capped.times.size() != 5 || !capped.presentReal) {
+        return 194;
+    }
+    for (int i = 0; i < 64; ++i) {
+        auto pass = scheduler.plan(1000. / 64, 60);
+        if (!pass.times.empty() || !pass.presentReal ||
+            autoFactor(1000. / 64, 1000. / 120, 60, 1, 1) != 1) {
+            return 195;
         }
     }
     for (auto key : {"hdr", "adaptive", "pacer", "fx_pixel", "fx_wide", "fx_performance"}) {

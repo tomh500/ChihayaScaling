@@ -10,8 +10,12 @@
 #include <d3d12.h>
 #include <d3d11on12.h>
 #include "Frayxel.h"
-#include "build/frayxel-src/native/frayxel_rt_d3d11.h"
-#include "build/frayxel-src/native/frayxel_rt_d3d12.h"
+#include "build/frayxel075-src/native/frayxel_rt_d3d11.h"
+#include "build/frayxel075-src/native/frayxel_rt_d3d12.h"
+#ifdef _WIN64
+static_assert(sizeof(FxRtInput11) == 80);
+static_assert(sizeof(FxRtInput12) == 96);
+#endif
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
@@ -62,15 +66,17 @@ struct Texture {
 struct FrayxelDx : Frayxel {
     FxRtApi11 api11{};
     FxRtApi12 api12{};
+    FxRtSubmitPhases11Fn submitPhases{};
+    FxRtRecordPhases12Fn recordPhases{};
     FxRtStream11 *s11{};
     FxRtStream12 *s12{};
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<ID3D11On12Device> bridge;
-    com_ptr<ID3D11Resource> wrapped[4];
-    ID3D11Resource *resources[4]{};
+    com_ptr<ID3D11Resource> wrapped[FX_MAX_OUTPUTS + 1];
+    ID3D11Resource *resources[FX_MAX_OUTPUTS + 1]{};
     com_ptr<ID3D11ShaderResourceView> srv;
-    com_ptr<ID3D11UnorderedAccessView> views[3];
-    Texture images[4];
+    com_ptr<ID3D11UnorderedAccessView> views[FX_MAX_OUTPUTS];
+    Texture images[FX_MAX_OUTPUTS + 1];
     Pipeline convert;
     bool fullCopy{}, directInput{}, queued{};
     bool midpoint4608{};
@@ -94,12 +100,12 @@ struct FrayxelDx : Frayxel {
             model = "performance";
         }
         if (model == "standard") {
-            return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_STANDARD") == L'5';
+            return !c.fx11 && api12.abiVersion == legacyAbi && option(L"CHIHAYA_FRAY_STANDARD") == L'5';
         } else if (model == "performance") {
             // 原版已经使用半分辨率光流，试验仅减少输入复制和同步等待。
-            return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_PERFORMANCE") == L'5';
+            return !c.fx11 && api12.abiVersion == legacyAbi && option(L"CHIHAYA_FRAY_PERFORMANCE") == L'5';
         } else if (model == "ai") {
-            return c.fx11 && api11.abiVersion == FXRT_ABI_V1 && midpoint4608 && !c.fxPerformance &&
+            return c.fx11 && api11.abiVersion == legacyAbi && midpoint4608 && !c.fxPerformance &&
                    option(L"CHIHAYA_FRAY_AI") == L'5';
         }
         return false;
@@ -125,13 +131,13 @@ struct FrayxelDx : Frayxel {
         bool eligible = false;
         if (model == "standard") {
             mode = option(L"CHIHAYA_FRAY_STANDARD");
-            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
+            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == legacyAbi;
         } else if (model == "performance") {
             mode = option(L"CHIHAYA_FRAY_PERFORMANCE");
-            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
+            eligible = c.renderer == "dx12" && s12 && api12.abiVersion == legacyAbi;
         } else if (model == "ai") {
             mode = option(L"CHIHAYA_FRAY_AI");
-            eligible = c.renderer == "dx12" && s11 && api11.abiVersion == FXRT_ABI_V1 && midpoint4608;
+            eligible = c.renderer == "dx12" && s11 && api11.abiVersion == legacyAbi && midpoint4608;
         }
         if (trial) {
             mode = L'3';
@@ -193,11 +199,15 @@ struct FrayxelDx : Frayxel {
     void open(ID3D12Device *d, ID3D12CommandQueue *queue, const Config &c, int w, int h) {
         FxRtCaps caps{sizeof caps};
         uint32_t flags{};
-        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (c.nativeHdr) {
+            rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
         if (!c.fx11) {
             load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
             Frayxel::check(api12.getCaps(queue, &caps));
             auto cfg = options(c, caps, w, h);
+            phaseFunction("fxRecordPhasesD3D12", recordPhases);
             trial = wantsTrial(c, w, h);
             if (trial && !c.fxPerformance) {
                 // 保留标准搜索核，仅缩小光流网格，细线与遮挡边界需另验。
@@ -213,6 +223,7 @@ struct FrayxelDx : Frayxel {
             bridge = dev.as<ID3D11On12Device>();
             Frayxel::check(api11.getCaps(dev.get(), &caps));
             auto cfg = options(c, caps, w, h);
+            phaseFunction("fxSubmitPhasesD3D11", submitPhases);
             std::vector<float> weights;
             if (c.fxAi) {
                 try {
@@ -287,15 +298,20 @@ struct FrayxelDx : Frayxel {
             resources[0] = capture[index].get();
             in.current = captureView[index].get();
         }
-        for (unsigned i = 1; i < factor; ++i) {
+        for (unsigned i = 1; i <= outputs(); ++i) {
             in.outputs[i - 1] = views[i - 1].get();
         }
         FxRtResult out{sizeof out};
         bridge->AcquireWrappedResources(resources, factor);
-        int rc = api11.submit(s11, &in, &out);
+        int rc = FXRT_OK;
+        if (adaptive) {
+            rc = submitPhases(s11, &in, &phases, &out);
+        } else {
+            rc = api11.submit(s11, &in, &out);
+        }
         bridge->ReleaseWrappedResources(resources, factor);
         ctx->Flush();
-        mask = out.validMask & in.outputMask;
+        mask = out.validMask & this->mask();
         return rc;
     }
 };
@@ -696,11 +712,11 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
     }
     check(d->CreateCommandList(0, direct, a.slots[0].allocator.get(), nullptr, IID_PPV_ARGS(a.cmd.put())));
     check(a.cmd->Close());
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 34,
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 36,
                                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.views.put())));
     a.stride = d->GetDescriptorHandleIncrementSize(heap.Type);
-    heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 32};
+    heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 36};
     check(d->CreateDescriptorHeap(&heap, IID_PPV_ARGS(a.targets.put())));
     a.rtvStride = d->GetDescriptorHandleIncrementSize(heap.Type);
 
@@ -738,9 +754,13 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
     a.scale = a.graphics(cfg.scaleShader(), format);
     if (cfg.frayxel) {
         auto &fx = *(a.fx = std::make_unique<FrayxelDx>());
-        constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (cfg.nativeHdr) {
+            rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        }
         fx.convert = a.graphics("copyFrame", rgba);
-        constexpr int ids[] = {2, 3, 4, 7}; // HDR 与 FlyHigh 图空出的描述符。
+        // 10..21 留给轮换叠加纹理，32..33 留给场景检测；新增输出独占末端槽位。
+        constexpr int ids[] = {2, 3, 4, 7, 34, 35};
         for (int i = 0; i < cfg.factor; ++i) {
             fx.images[i] = a.texture(ids[i], w, h, rgba, false, nullptr, i != 0);
         }
@@ -1257,9 +1277,10 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
     a.used[0] = a.used[1] = a.serial;
 }
 
-unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
+unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, double target) {
     auto &a = *data;
     auto &fx = *a.fx;
+    fx.schedule(pts, reset, target);
     a.retireFrayxel();
     auto *source = &fx.images[0];
     if (fx.directInput) {
@@ -1309,24 +1330,29 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         in.current = source->res.get();
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         a.transition(source->res, common, read);
-        for (unsigned i = 1; i < fx.factor; ++i) {
+        for (unsigned i = 1; i <= fx.outputs(); ++i) {
             in.outputs[i - 1] = fx.images[i].res.get();
             a.transition(fx.images[i].res, common, uav);
         }
         FxRtResult out{sizeof out};
-        int rc = fx.api12.record(fx.s12, &in, &out);
+        int rc = FXRT_OK;
+        if (fx.adaptive) {
+            rc = fx.recordPhases(fx.s12, &in, &fx.phases, &out);
+        } else {
+            rc = fx.api12.record(fx.s12, &in, &out);
+        }
         if (fx.directInput && (rc == FXRT_INVALID || rc == FXRT_UNSUPPORTED)) {
             // SDK 校验失败时尚未占用槽位。丢弃未提交的屏障，改用转换纹理重新建历史。
             // 本会话关闭直读，重试失败时直接上报。
             check(a.cmd->Close());
             fx.directInput = false;
-            return frayxel(pts, true, pair, mid);
+            return frayxel(pts, true, pair, mid, target);
         }
         if (rc < 0) {
             Frayxel::check(rc);
         }
         a.transition(source->res, read, common);
-        for (unsigned i = 1; i < fx.factor; ++i) {
+        for (unsigned i = 1; i <= fx.outputs(); ++i) {
             a.transition(fx.images[i].res, uav, common);
         }
         try {
@@ -1345,13 +1371,16 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
             if (!fx.queued) {
                 a.retireFrayxel();
             }
-            mask = out.validMask & in.outputMask;
+            mask = out.validMask & fx.mask();
         }
     }
     a.used[a.current] = a.serial;
     pair = fx.pair;
     mid = fx.mid;
     return mask;
+}
+const PhasePlan &Render12::frayxelPlan() const {
+    return data->fx->plan;
 }
 void Render12::selectPhase(int phase) {
     data->fx->phase = phase;
