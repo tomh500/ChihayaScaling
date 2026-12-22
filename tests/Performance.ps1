@@ -238,6 +238,30 @@ function Measure-Preview($exe,$name,$variant) {
                                     $s.compute_api -ne $apis[0] -or $s.present_api -ne $apis[1]
                             }
                         }
+                        if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
+                            $variant -in 'base','plus') {
+                            $proTileEnabled=$false
+                            if ($variant -eq 'base') {
+                                $proTileEnabled=$env:CHIHAYA_PRO_720P_TILE -eq '1'
+                            } else {
+                                $proTileEnabled=$env:CHIHAYA_PRO_720P_PLUS -eq '1'
+                            }
+                            if ($proTileEnabled) {
+                                $wrongDispatch=$wrongDispatch -or $s.generation.r3_tile_mode -ne 3 -or
+                                    $s.generation.r3_tile_nodes -ne 29 -or
+                                    ($variant -eq 'plus' -and $s.generation.plus_nodes -le 0)
+                            } else {
+                                $wrongDispatch=$wrongDispatch -or $s.generation.r3_tile_nodes -ne 0 -or
+                                    $s.generation.r3_tile_mode -ne 0 -or
+                                    ($variant -eq 'plus' -and $s.generation.plus_nodes -ne 0)
+                            }
+                            if ($variant -eq 'plus' -and $proTileEnabled) {
+                                $flowEnabled=$env:CHIHAYA_PRO_720P_FLOW -eq '1'
+                                $wrongDispatch=$wrongDispatch -or
+                                    ($flowEnabled -and $s.generation.r3_pyramid_fusions -le 0) -or
+                                    (!$flowEnabled -and $s.generation.r3_pyramid_fusions -ne 0)
+                            }
+                        }
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $wrongModel -or $wrongDispatch -or
                             $s.capture_api -ne 'WGC' -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or

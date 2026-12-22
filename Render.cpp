@@ -2197,7 +2197,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (net.rife) {
                     report["generation"]["arena_bytes"] = net.arenaBytes;
                 }
-                if (net.model == "fsfg-base") {
+                if (net.model == "fsfg-base" || net.model == "fsfg-pro") {
                     auto &generation = report["generation"];
                     generation["r3_merged_adds"] = net.r3MergedAdds;
                     generation["r3_pyramid_fusions"] = net.r3PyramidFusions;
