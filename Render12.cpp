@@ -1407,10 +1407,16 @@ const char *Render12::frayxelInput() const {
         return "ai-performance-full-copy-combined";
     }
     if (fx.trial && !data->c.fxPerformance) {
-        if (fx.directInput) {
-            return "standard-half-direct-deferred";
+        // HALF_FLOW 在建流时选定，格式回退只改变输入和同步路径。
+        if (fx.queued) {
+            if (fx.directInput) {
+                return "standard-half-direct-deferred";
+            }
+            if (fx.fullCopy) {
+                return "standard-half-full-copy-deferred";
+            }
         }
-        return "standard-half-full-copy-deferred";
+        return "standard-half-converted-sync";
     }
     if (fx.queued && fx.s12) {
         if (fx.directInput) {
