@@ -13,7 +13,7 @@ param(
     [ValidateRange(1,12)][int]$Pairs=5,
     [guid]$RoundId=[guid]::NewGuid(),
     [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI',
-        'fsfg-lite','rife-v4.22-lite','rife-v4.26')]
+        'fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
@@ -47,14 +47,14 @@ if ($ModelOnly) {
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
 $rife=$Model.StartsWith('rife-')
-$lite=$Model -eq 'fsfg-lite'
+$fixedFsfg=$Model -in 'fsfg-lite','fsfg-pro'
 if ($Renderer -eq 'vulkan' -and ($rife -or $Model -eq 'frayxelai')) {
     throw "Unsupported Vulkan model: $Model"
 }
-if (($rife -or $lite) -and !$ModelOnly) {
+if (($rife -or $fixedFsfg) -and !$ModelOnly) {
     throw "$Model requires -ModelOnly"
 }
-if ($lite) {
+if ($fixedFsfg) {
     $FsfgHeight=240
 }
 if ($frayxel -and !$ModelOnly) {
@@ -79,7 +79,7 @@ if ($ComparePlus -or $PlusOptimizations) {$runs.plus=$Candidate}
 $hashes=@{}
 foreach ($path in ($runs.Values | Select-Object -Unique)) {
     $hashes[$path]=(Get-FileHash $path).Hash
-    if ($FsfgHeight -and !$lite) {
+    if ($FsfgHeight -and !$fixedFsfg) {
         foreach ($file in 'graph.json','manifest.json','motion.bin') {
             $src=Join-Path (Split-Path $ReferenceEngine) "models/fsfg-base/$file"
             $dst=Join-Path (Split-Path $path) "models/fsfg-base/$file"
@@ -87,7 +87,7 @@ foreach ($path in ($runs.Values | Select-Object -Unique)) {
         }
         continue
     }
-    if ($lite) {
+    if ($fixedFsfg) {
         $files=@('graph.json','manifest.json','motion.bin')
     } elseif ($rife) {
         $files=@('manifest.json','weights.bin')
@@ -163,7 +163,7 @@ function Measure-Preview($exe,$name,$variant) {
                 $alignedHeight=384
             }
         } elseif ($FsfgHeight) {
-            if (!$lite) {
+            if (!$fixedFsfg) {
                 $options.model='fsfg-base'
             }
             $options.fg_engine='fluxscale'
@@ -211,11 +211,10 @@ function Measure-Preview($exe,$name,$variant) {
                             $wrongModel=$g.model -notin $Model,$displayName -or $g.width -ne 640 -or $g.height -ne $alignedHeight -or
                                 (($variant -eq 'reference' -or $null -ne $g.engine) -and $g.engine -ne 'rife')
                         } elseif ($FsfgHeight) {
+                            $expectedWidth=[int](8*[math]::Round(1280*$FsfgHeight/720/8))
                             $wrongModel=$wrongModel -or $s.generation.height -ne $FsfgHeight -or
+                                $s.generation.width -ne $expectedWidth -or
                                 $s.generation.anchor -ne 'contours' -or !$s.generation.linear -or $s.generation.k -ne 1
-                            if ($lite -and $s.generation.width -ne 424) {
-                                $wrongModel=$true
-                            }
                         } else {
                             $wrongModel=$wrongModel -or $s.generation.width -ne 1280 -or $s.generation.height -ne 720 -or $s.generation.blend -ne 'soft'
                         }
@@ -388,6 +387,9 @@ try {
             if ($ComparePlus -and $row.name -eq 'dx12') {
                 $required=1.12*($base | Where-Object name -ne 'vulkan' | Measure-Object percent -Maximum).Maximum
             }
+        }
+        if ($Quick -and $ModelOnly -and !$rife -and !$frayxel -and $row.variant -in 'base','plus') {
+            $required=Get-ShortGpuTarget $row.name $base.percent ($row.variant -eq 'plus')
         }
         $row | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $required
         if ($null -ne $required) {$ok=$row.percent -ge $required}

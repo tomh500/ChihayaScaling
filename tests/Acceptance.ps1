@@ -27,6 +27,14 @@ function Get-PerformanceAdapter($Status,$Adapters,[bool]$Reference) {
     return $luid
 }
 
+function Get-ShortGpuTarget([string]$Renderer,[double]$BasePercent,[bool]$Plus) {
+    $baseTarget=@{'dx11'=95; 'dx11-enhanced'=98.5; 'dx12'=101}[$Renderer]
+    if ($null -eq $baseTarget -or !$Plus) {return $baseTarget}
+    if ($BasePercent -le 100) {return 101}
+    if ($BasePercent -le 105) {return $BasePercent*1.10}
+    return $BasePercent*1.20
+}
+
 # 采样器与被测引擎是不同进程。采样失败时先检查引擎，再由调用方关闭管道。
 function Add-EngineFailure($Failures,$CaseName,$Engine,[bool]$ContactLost) {
     if ($null -eq $Failures) {return}
