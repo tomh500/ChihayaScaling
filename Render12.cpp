@@ -100,7 +100,8 @@ struct FrayxelDx : Frayxel {
             model = "performance";
         }
         if (model == "standard") {
-            return !c.fx11 && api12.abiVersion == legacyAbi && option(L"CHIHAYA_FRAY_STANDARD") == L'5';
+            return !c.fx11 && w == 1280 && h == 720 && api12.abiVersion == FXRT_ABI_V2 &&
+                   option(L"CHIHAYA_FRAY_STANDARD_V2") == L'5';
         } else if (model == "performance") {
             // 原版已经使用半分辨率光流，试验仅减少输入复制和同步等待。
             return !c.fx11 && api12.abiVersion == legacyAbi && option(L"CHIHAYA_FRAY_PERFORMANCE") == L'5';
@@ -132,6 +133,10 @@ struct FrayxelDx : Frayxel {
         if (model == "standard") {
             mode = option(L"CHIHAYA_FRAY_STANDARD");
             eligible = c.renderer == "dx12" && s12 && api12.abiVersion == legacyAbi;
+            if (trial && s12 && api12.abiVersion == FXRT_ABI_V2 &&
+                option(L"CHIHAYA_FRAY_STANDARD_V2") == L'5') {
+                eligible = true;
+            }
         } else if (model == "performance") {
             mode = option(L"CHIHAYA_FRAY_PERFORMANCE");
             eligible = c.renderer == "dx12" && s12 && api12.abiVersion == legacyAbi;
@@ -155,11 +160,19 @@ struct FrayxelDx : Frayxel {
         // BGRA8 和 RGBA8 输入都配 RGBA8 输出，其他格式保留转换。
         auto format = frames[0].res->GetDesc().Format;
         if (format != bgra && format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            if (trial && api12.abiVersion == FXRT_ABI_V2) {
+                queued = false;
+                fullCopy = false;
+            }
             return;
         }
         uint32_t flags{};
         if (s12) {
             directInput = api12.queryFormat(s12, format, &flags) == FXRT_OK && (flags & 1);
+            if (!directInput && trial && api12.abiVersion == FXRT_ABI_V2) {
+                queued = false;
+                fullCopy = false;
+            }
             return;
         }
         if (api11.queryFormat(s11, format, &flags) != FXRT_OK || !(flags & 1)) {

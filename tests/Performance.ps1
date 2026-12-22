@@ -262,6 +262,11 @@ function Measure-Preview($exe,$name,$variant) {
                                     (!$flowEnabled -and $s.generation.r3_pyramid_fusions -ne 0)
                             }
                         }
+                        if ($ModelOnly -and $Model -eq 'frayxelstandard' -and $variant -eq 'plus' -and
+                            $env:CHIHAYA_FRAY_STANDARD_V2 -eq '5') {
+                            $wrongDispatch=$wrongDispatch -or
+                                $s.generation.input_path -ne 'standard-half-direct-deferred'
+                        }
                         if ($s.width -ne 1280 -or $s.height -ne 720 -or $wrongModel -or $wrongDispatch -or
                             $s.capture_api -ne 'WGC' -or
                             $s.gpu_pair_ms -le 0 -or $s.gpu_mid_ms -le 0 -or $s.recovered -or
