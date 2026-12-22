@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string]$Output,[string]$Vulkan=$env:VULKAN_SDK,[string]$Dxc)
 $ErrorActionPreference='Stop'
-$source=Join-Path $PSScriptRoot 'build/frayxel-src'
-$revision='0cf35d4e3d775ec97753c93d5eac2332d515b201'
+$source=Join-Path $PSScriptRoot 'build/frayxel075-src'
+$revision='40be0bc8d3a07b5ec9baa494b97ce639125f2532'
 $url='https://github.com/shiquc/Frayxel-Frame-Generation.git'
 if (!(Test-Path -LiteralPath $source)) {
     git init $source
@@ -30,7 +30,7 @@ if (!$Dxc) {throw 'Windows SDK dxc.exe is required'}
 $targets=@('frayxel_gpu','frayxel_d3d12')
 $options=@('-DBUILD_TESTING=OFF','-DFRAYXEL_D3D12=ON',"-DFX_DXC=$Dxc")
 if (!$Vulkan) {$Vulkan=Join-Path $PSScriptRoot 'build/VulkanSDK'}
-$build=Join-Path $PSScriptRoot 'build/frayxel-msvc'
+$build=Join-Path $PSScriptRoot 'build/frayxel075-msvc'
 if ((Test-Path "$Vulkan/Include/vulkan/vulkan.h") -and (Test-Path "$Vulkan/Lib/vulkan-1.lib")) {
     $env:VULKAN_SDK=$Vulkan
     $targets+='frayxel_vk'

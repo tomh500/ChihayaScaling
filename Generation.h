@@ -44,6 +44,7 @@ struct Dispatch {
     int candidate = 0;
 };
 struct Network {
+    std::string weightHash;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;
@@ -65,6 +66,7 @@ struct Network {
     int winogradNodes = 0;
     int r3Row4Nodes = 0;
     int r3UnitNodes = 0;
+    bool r3EnhancedTile = false;
     int r3TileNodes = 0;
     int r3TileMode = 0;
     bool r3Refine = false;

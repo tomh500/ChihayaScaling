@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ChihayaScaling VERSION 0.1.1 LANGUAGES CXX)
+project(ChihayaScaling VERSION 0.1.2 LANGUAGES CXX)
 set(NINA_SOURCE "" CACHE PATH "Local NinaUI source tree")
 if(NINA_SOURCE)
   add_subdirectory("${NINA_SOURCE}" nina EXCLUDE_FROM_ALL)

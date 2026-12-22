@@ -60,17 +60,17 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 Windows 原生程序使用 C++/WinRT 和 MSVC 版 vcpkg 依赖，未支持 MinGW。WSL 默认用系统发行版，用 `CHIHAYA_WSL` 或 `build/wsl-distro.txt` 的一行名称可以改选发行版。g++ 失败会返回非零退出码。Linux 依赖与 `NINA_SOURCE` 见 [Linux.md](Linux.md)。
 
-Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
+Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
 
-Windows Vulkan 路径用 GDI 读取客户区，GPU 插帧、缩放和呈现均使用 Vulkan。部分硬件加速游戏可能无法捕获。此路径尚未接入 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时，比较时应考虑捕获方式不同。
+Windows Vulkan 路径用 WGC 捕获后经 CPU 中转，GPU 插帧、缩放和呈现均使用 Vulkan。Frayxel 纯光流支持 RGBA16F 线性 scRGB 输入与输出，需要 `VK_EXT_swapchain_colorspace` 和相应显示表面格式；不支持时明确报告错误。FlyHigh Vulkan 的 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载仍待接入。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时。
 
 ### Frayxel 源码构建
 
-VS x64 的 `PrepareFrayxel` 目标调用 [PrepareFrayxel.ps1](PrepareFrayxel.ps1)。首次运行需要 Git、网络、可生成当前 VS 工程的 CMake 和 `dxc.exe`。脚本把 [官方 MPL 2.0 源码](https://github.com/shiquc/Frayxel-Frame-Generation/tree/0cf35d4e3d775ec97753c93d5eac2332d515b201) 浅取到忽略目录 `build/frayxel-src`，后续检查提交号和工作区状态，离线可复用。脚本只编译原项目的 `frayxel_gpu` 与 `frayxel_d3d12`，启用 Vulkan 时加上 `frayxel_vk`。运行库使用 Release 配置，外部 SDK 的构建目录为 `build/frayxel-msvc` 或 `build/frayxel-msvc-vk`。产品的 EXE 由本项目自行编译，独立于对照测试用的 Rust 程序。
+VS x64 的 `PrepareFrayxel` 目标调用 [PrepareFrayxel.ps1](PrepareFrayxel.ps1)。首次运行需要 Git、网络、可生成当前 VS 工程的 CMake 和 `dxc.exe`。脚本把 [官方 MIT 许可的 0.7.5 源码](https://github.com/shiquc/Frayxel-Frame-Generation/tree/40be0bc8d3a07b5ec9baa494b97ce639125f2532) 浅取到忽略目录 `build/frayxel075-src`，后续检查提交号和工作区状态，离线可复用。脚本只编译原项目的 `frayxel_gpu` 与 `frayxel_d3d12`，启用 Vulkan 时加上 `frayxel_vk`。构建目录为 `build/frayxel075-msvc` 或 `build/frayxel075-msvc-vk`，原 dev13 构建目录保留。产品的 EXE 由本项目自行编译，独立于对照测试用的 Rust 程序。ABI V2 的头与 DLL 必须同版，不能只替换旧 DLL。
 
 Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spirv`，实际会报 `SPIR-V CodeGen not available`。优先使用 `build/dxc/bin/x64/dxc.exe`，其次是 Vulkan SDK 的 `Bin/dxc.exe`。本轮验证使用微软的 [DXC v1.8.2505.1](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2505.1)，压缩包 `dxc_2025_07_14.zip` 的 SHA-256 为 `9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4`，解压到 `build/dxc` 即可。DXC 只用于构建。
 
-运行库和 `LICENSE-Frayxel.txt`、[NOTICE-Frayxel.txt](NOTICE-Frayxel.txt) 随 EXE 发布，官方 `motion.json` 放在 `models/frayxel`。`FrameEngine` 独立选择插帧器，旧 FlyHigh 配置仍使用 `FrameModel`。Frayxel 使用固定倍率和 SDR，AI 固定 DirectX 11、2 倍。DirectX 11 插帧器运行在 D3D11On12 上，呈现仍使用 DirectX 12。全局 Plus 开关只影响适用的缩放算法，Frayxel 标准版和性能版由 `FxVersion` 单独控制。Linux 构建目前没有 Frayxel。
+运行库和 `LICENSE-Frayxel.txt`、[NOTICE-Frayxel.txt](NOTICE-Frayxel.txt) 随 EXE 发布，官方 `motion.json` 放在 `models/frayxel`。`FrameEngine` 独立选择插帧器，旧 FlyHigh 配置仍使用 `FrameModel`。`FxMode` 原有 0/1/2 保持 2×/3×/4×，新增 3/4 为 5×/6×、5 为任意相位自适应。HDR 需同时选择 `Hdr` 与 `NativeHdr`，缺省仍为 SDR。AI 固定 DirectX 11、2×、SDR。DirectX 11 插帧器运行在 D3D11On12 上，呈现仍使用 DirectX 12。旧 dev13 的实验环境变量只适用旧 ABI，不在 V2 上启用未经验证的优化。Linux 构建目前没有 Frayxel。
 
 ### 主程序
 

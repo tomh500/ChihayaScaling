@@ -1359,7 +1359,7 @@ Json windows() {
 }
 // The foreground window can change after the countdown. Apply the same eligibility
 // rules as the picker, excluding the shell and our own windows.
-std::string foregroundTarget() {
+Json foregroundTarget() {
     HWND hwnd = GetForegroundWindow();
     if (!hwnd || hwnd == GetShellWindow() || hwnd == GetDesktopWindow()) {
         return {};
@@ -1369,7 +1369,7 @@ std::string foregroundTarget() {
     if (list.empty()) {
         return {};
     }
-    return list[0]["hwnd"].get<std::string>();
+    return list[0];
 }
 bool alive(HWND window, DWORD pid) {
     DWORD current = 0;
@@ -1382,8 +1382,19 @@ bool supportsEnhancedRenderer() {
 }
 Json adapters() {
     using Microsoft::WRL::ComPtr;
+    // 独立参考引擎的 display 字段使用 DPI 虚拟化后的逻辑坐标。
+    // 仅枚举协议元数据时沿用该单位，不改变 UI 或捕获线程的 PerMonitorV2。
+    struct MetadataDpi {
+        DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE);
+        ~MetadataDpi() {
+            if (previous) {
+                SetThreadDpiAwarenessContext(previous);
+            }
+        }
+    } dpi;
     auto list = Json::array();
-    std::set<std::string> seen;
+    auto render = Json::array();
+    std::set<uint64_t> seen;
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
         return list;
@@ -1394,12 +1405,64 @@ Json adapters() {
             break;
         }
         DXGI_ADAPTER_DESC1 d{};
-        if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+        if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) ||
+            (d.VendorId == 0x1414 && d.DeviceId == 0x008c)) {
             continue;
         }
-        auto id = std::format("{:04x}:{:04x}", d.VendorId, d.DeviceId);
-        if (seen.insert(id).second) {
-            list.push_back({{"id", id}, {"name", utf8(d.Description)}});
+        auto pci = std::format("{:04x}:{:04x}", d.VendorId, d.DeviceId);
+        uint64_t luid = (uint64_t(uint32_t(d.AdapterLuid.HighPart)) << 32) | d.AdapterLuid.LowPart;
+        if (luid && !seen.insert(luid).second) {
+            continue;
+        }
+        Json display = nullptr, first = nullptr;
+        unsigned outputs = 0;
+        bool primary = false;
+        for (UINT j = 0;; ++j) {
+            ComPtr<IDXGIOutput> output;
+            if (FAILED(adapter->EnumOutputs(j, &output))) {
+                break;
+            }
+            ++outputs;
+            DXGI_OUTPUT_DESC description{};
+            if (FAILED(output->GetDesc(&description))) {
+                continue;
+            }
+            auto rect = description.DesktopCoordinates;
+            Json resolution = nullptr;
+            if (rect.right > rect.left && rect.bottom > rect.top) {
+                resolution = std::format("{}×{}", rect.right - rect.left, rect.bottom - rect.top);
+                if (first.is_null()) {
+                    first = resolution;
+                }
+            }
+            MONITORINFO monitor{sizeof monitor};
+            if (GetMonitorInfoW(description.Monitor, &monitor) && (monitor.dwFlags & MONITORINFOF_PRIMARY)) {
+                primary = true;
+                display = resolution;
+            }
+        }
+        if (display.is_null()) {
+            display = first;
+        }
+        Json row{{"id", pci}, {"pci", pci}, {"luid", std::format("{:016x}", luid)},
+                 {"name", utf8(d.Description)}, {"vram_mib", d.DedicatedVideoMemory >> 20},
+                 {"outputs", outputs}, {"primary", primary}, {"display", display}};
+        list.push_back(row);
+        if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), nullptr))) {
+            render.push_back(std::move(row));
+        }
+    }
+    if (!render.empty()) {
+        list = std::move(render);
+    }
+    std::map<std::string, unsigned> counts, ordinals;
+    for (auto &row : list) {
+        ++counts[row.at("pci").get<std::string>()];
+    }
+    for (auto &row : list) {
+        auto pci = row.at("pci").get<std::string>();
+        if (counts[pci] > 1) {
+            row["id"] = pci + "#" + std::to_string(++ordinals[pci]);
         }
     }
     return list;
@@ -1479,6 +1542,10 @@ static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
         auto &keys = *reinterpret_cast<Hotkeys *>(data);
         unsigned bit = 1u << (w - 0x4651);
         if (keys.registered & bit) {
+            if (bit == 1) {
+                // 消息到达时记录目标，防止定时器处理前切窗。
+                keys.foreground = foregroundTarget();
+            }
             keys.pending |= bit;
             return 0;
         }
