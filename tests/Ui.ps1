@@ -1,7 +1,7 @@
 #requires -Version 7.4
 param([ValidateSet("Debug","Release")] [string]$Configuration="Release", [switch]$StartBehavior, [switch]$HudOnly,
     [ValidateSet("dx12","dx11-enhanced","dx11")][string]$Renderer="dx12", [switch]$PlusOptimizations, [switch]$ControlsOnly,
-    [switch]$Lsfg)
+    [switch]$Lsfg, [switch]$ForegroundHotkey)
 $ErrorActionPreference="Stop"
 Add-Type -AssemblyName System.Windows.Forms
 if (!("ChihayaControls" -as [type])) {
@@ -49,7 +49,11 @@ public static class ChihayaControls {
         while ((h=FindWindowEx(IntPtr.Zero,h,null,"Lossless Scaling"))!=IntPtr.Zero) {
             GetWindowThreadProcessId(h,out uint owner);
             if(owner!=pid || !IsWindowVisible(h) || !GetClientRect(h,out var b)) continue;
-            var button=ChildWindowFromPointEx(h,new Point{x=(yes?460:320)*b.r/548,y=199*b.b/240},1);
+            int x=320;
+            if(yes) {
+                x=460;
+            }
+            var button=ChildWindowFromPointEx(h,new Point{x=x*b.r/548,y=199*b.b/240},1);
             if(button==IntPtr.Zero || button==h) continue;
             SendMessageW(button,0xf5,0,0);
             return true;
@@ -86,7 +90,10 @@ public static class ChihayaControls {
         return h!=form && h!=IntPtr.Zero;
     }
     public static void Page(int index) {
-        int y=index==7 ? height-px(32) : px(86+44*index);
+        int y=px(86+44*index);
+        if(index==7) {
+            y=height-px(32);
+        }
         var h=ChildWindowFromPointEx(window,new Point{x=px(80),y=y},1);
         if(h==window || h==IntPtr.Zero) throw new Exception("Missing navigation");
         SendMessageW(h,0xf5,0,0);
@@ -174,7 +181,10 @@ function Wait-UiEvent([scriptblock]$Accept,[string]$Name) {
             [Windows.Forms.Application]::DoEvents()
             if ($watch.Elapsed.TotalSeconds -gt 20) {throw "Timeout reading $Name"}
         }
-        if (!$line.Result) {throw "UI exited during $Name"}
+        if (!$line.Result) {
+            if ($process.WaitForExit(1000)) {throw "UI exited during $Name with code $($process.ExitCode)"}
+            throw "UI status pipe closed during $Name"
+        }
         $event=$line.Result | ConvertFrom-Json -AsHashtable
         if ($event.state -eq "error") {throw "Engine error during $Name $($event.message)"}
         if (& $Accept $event) {return $event}
@@ -349,6 +359,48 @@ function Test-StartBehavior {
             raw=@($raw.width,$raw.height);cancel=$true;restart=$true;preferences=$saved}
     } finally { Stop-TestUi; $other.Dispose() }
 }
+if ($ForegroundHotkey) {
+    try {
+        $null=New-Item -ItemType Directory "$root/Profiles"
+        @('ToggleEnabled: true','ToggleKey: CTRL+SHIFT+F8','Countdown: 10','Generate: true','Full: false','SuperResolutionEnabled: false',"Renderer: $Renderer") | Set-Content "$root/Profiles/default.yml"
+        Set-Content "$root/settings.yml" 'FocusStart: false'
+        $form.Show()
+        $process=Start-TestUi
+        $null=Wait-UiEvent {param($s) $s.state -eq 'idle'} 'startup'
+        $process.Refresh()
+        [ChihayaControls]::Attach($process.MainWindowHandle)
+        $form.TopMost=$true
+        $form.Activate()
+        [Windows.Forms.Application]::DoEvents()
+        if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {[ChihayaControls]::FocusTestWindow($form.Handle)}
+        if ([ChihayaControls]::GetForegroundWindow() -ne $form.Handle) {throw 'Target did not receive focus'}
+        foreach ($round in 1,2) {
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+            $launch=Wait-UiEvent {param($s) $s.request} 'foreground hotkey'
+            $elapsed=$watch.ElapsedMilliseconds
+            if ($launch.request.hwnd -ne "$($form.Handle)" -or $launch.request.pid -ne $PID -or $elapsed -ge 5000) {
+                throw "Unexpected hotkey target or delay $elapsed ms"
+            }
+            $live=Wait-UiEvent {param($s) $s.state -eq 'running' -and $s.generated -gt 0} 'interpolation'
+            [Windows.Forms.SendKeys]::SendWait('^+{F8}')
+            $null=Wait-UiEvent {param($s) !$s.active -and $s.state -eq 'idle'} 'hotkey stop'
+            if ($live.renderer -ne $Renderer) {throw "Unexpected renderer $($live.renderer)"}
+            [pscustomobject]@{round=$round; renderer=$live.renderer; startMs=$elapsed; generated=$live.generated; stopped=$true}
+        }
+        Stop-TestUi
+        $process=$null
+        if ($evidence.closeError) {throw $evidence.closeError}
+    } finally {
+        if ($process) {
+            if (!$process.HasExited) {$process.Kill(); $process.WaitForExit()}
+            $process.Dispose()
+        }
+        $form.Dispose()
+        $root.Delete($true)
+    }
+    return
+}
 if ($StartBehavior) {
     try { Test-StartBehavior } finally {
         $form.Dispose()
@@ -519,6 +571,28 @@ try {
             $live.regions -eq 1 -and $regions.Count -eq 1 -and ($regions[0] -join ',') -eq '2500,2000,5000,5000'
         return [pscustomobject]@{cases=$result;notes=$evidence}
     }
+    [ChihayaControls]::Page(0)
+    [ChihayaControls]::Select(280,150,1)
+    [ChihayaControls]::Select(280,190,0)
+    [ChihayaControls]::Select(280,274,5)
+    [ChihayaControls]::Text(280,402,"144")
+    $fx=Wait-UiEvent {param($s) $s.saved.FrameEngine -eq 1 -and $s.saved.FxMode -eq 5 -and
+        $s.saved.Target -eq 144} "Frayxel adaptive controls"
+    $result['frayxel-adaptive-controls']=[ChihayaControls]::Count(280,274) -eq 6 -and
+        [ChihayaControls]::Visible(280,402) -and [ChihayaControls]::Enabled(280,402) -and
+        [ChihayaControls]::Enabled(390,316)
+    [ChihayaControls]::Text(280,402,"120")
+    [ChihayaControls]::Select(280,274,4)
+    $fx=Wait-UiEvent {param($s) $s.saved.FxMode -eq 4 -and $s.saved.Target -eq 120} "Frayxel fixed 6x"
+    $result['frayxel-six-controls']=![ChihayaControls]::Visible(280,402)
+    [ChihayaControls]::Select(280,274,0)
+    $fluxIndex=[ChihayaControls]::Count(280,150)-2
+    [ChihayaControls]::Select(280,150,$fluxIndex)
+    [ChihayaControls]::Select(280,190,2)
+    $pro=Wait-UiEvent {param($s) $s.saved.FrameEngine -eq 3 -and $s.saved.FluxModel -eq 2} "Pro model controls"
+    $result['pro-model-controls']=[ChihayaControls]::Count(280,190) -eq 3
+    [ChihayaControls]::Select(280,190,0)
+    [ChihayaControls]::Select(280,150,0)
     [ChihayaControls]::Select(720,520,2)
     $null=Wait-UiEvent {param($s) $s.saved.Ratio -eq 2} "unbound autosave"
     [ChihayaControls]::Select(720,520,3)
@@ -580,7 +654,8 @@ try {
     $result['target-selection']=$disabled -and $selected -and $r.pid -eq $PID -and $r.hwnd -eq "$($form.Handle)"
     $result['preset-to-engine']=$r.model -eq "flyhighfg2" -and $r.fast -and $r.target -eq 120 -and
         $r.internal -eq 480 -and $r.queue -eq 3 -and $r.filter -eq 0 -and $r.strength -eq 0.85
-    $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^[0-9a-f]+:[0-9a-f]+$' -and
+    $result['gpu-selection']=$route -and $r.gpu -eq $saved.GpuId -and $r.gpu -match '^luid:[0-9a-f]{16}$' -and
+        $live.gpu_id -eq $r.gpu -and
         !$live.gpu_fallback -and !$live.recovered -and $live.gpu -and $live.renderer -eq $Renderer
     $result['hud-region-to-engine']=$live.regions -eq 1 -and $r.regions.Count -eq 1 -and
         ($r.regions[0] -join ',') -eq '2500,2000,5000,5000'

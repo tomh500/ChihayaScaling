@@ -8,7 +8,7 @@ using Json = nlohmann::json;
 namespace fs = std::filesystem;
 inline constexpr int firstLsfg = 3, lsfg2Index = 4, retiredLsfg = 5, lsfg4Id = 6;
 inline bool isFsfg(std::string_view model) {
-    return model == "fsfg-base" || model == "fsfg-lite";
+    return model == "fsfg-base" || model == "fsfg-lite" || model == "fsfg-pro";
 }
 inline bool isRife(std::string_view model) {
     return model == "rife-v4.22-lite" || model == "rife-v4.26";
@@ -170,6 +170,15 @@ struct Budget {
     int factor = 4, stable = 0;
     int choose(double dt, double target);
     void account(double cost, double dt, int produced);
+};
+struct PhasePlan {
+    std::vector<float> times;
+    bool presentReal = true;
+};
+// 输出时钟跨源帧对连续运行；时间均为毫秒，times 为当前帧对内的归一化相位。
+struct PhaseScheduler {
+    double next = 0;
+    PhasePlan plan(double dt, double target, unsigned maximum = 5);
 };
 int fitPhases(int n, double period, double pair, double mid);
 struct Cadence {

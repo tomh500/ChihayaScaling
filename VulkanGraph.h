@@ -36,8 +36,12 @@ struct VulkanGraph {
     bool pending=false,first=true,hud=false;
 
     ~VulkanGraph() {
-        if (!d) return;
-        if (previous) vkUnmapMemory(d,memory[Previous]);
+        if (!d) {
+            return;
+        }
+        if (previous) {
+            vkUnmapMemory(d,memory[Previous]);
+        }
         for (auto k:kernels) vkDestroyPipeline(d,k,nullptr);
         vkDestroyQueryPool(d,queries,nullptr);
         vkDestroyPipelineLayout(d,layout,nullptr);
@@ -70,15 +74,20 @@ struct VulkanGraph {
             b.size=bytes;
             b.usage=VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             if (i<Previous) {
-                if (bytes>props.limits.maxStorageBufferRange) throw std::runtime_error("engine.gpuInit");
+                if (bytes>props.limits.maxStorageBufferRange) {
+                    throw std::runtime_error("engine.gpuInit");
+                }
                 b.usage|=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
             }
             checkVk(vkCreateBuffer(d,&b,nullptr,&buffers[i]));
             VkMemoryRequirements req{};
             vkGetBufferMemoryRequirements(d,buffers[i],&req);
             bool mapped=data || i==Previous;
-            s.allocate(req,mapped ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT :
-                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,memory[i]);
+            VkMemoryPropertyFlags flags=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+            if (mapped) {
+                flags=VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            }
+            s.allocate(req,flags,memory[i]);
             checkVk(vkBindBufferMemory(d,buffers[i],memory[i],0));
             if (mapped) {
                 void* ptr{};
@@ -86,11 +95,15 @@ struct VulkanGraph {
                 if (data) {
                     std::memcpy(ptr,data,bytes);
                     vkUnmapMemory(d,memory[i]);
-                } else previous=ptr;
+                } else {
+                    previous=ptr;
+                }
             }
         };
         auto mask=protectionMask(cfg.regions,w,h);
-        if (mask.empty()) mask.resize(w*h);
+        if (mask.empty()) {
+            mask.resize(w*h);
+        }
         buffer(Mask,w*h,mask.data());
         buffer(Previous,w*h*4);
         buffer(Output,w*h*4);
@@ -103,7 +116,10 @@ struct VulkanGraph {
         for (int i=0;i<3;++i) {
             VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             ic.imageType=VK_IMAGE_TYPE_2D;
-            ic.format=i==2 ? VK_FORMAT_R8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+            ic.format=VK_FORMAT_B8G8R8A8_UNORM;
+            if (i==2) {
+                ic.format=VK_FORMAT_R8_UNORM;
+            }
             ic.extent={w,h,1};
             ic.mipLevels=ic.arrayLayers=1;
             ic.samples=VK_SAMPLE_COUNT_1_BIT;
@@ -138,8 +154,11 @@ struct VulkanGraph {
         checkVk(vkAllocateDescriptorSets(d,&ai,&set));
         int slots[]={0,1,Weights,Arena,2,History,0,Arena,History,Output};
         for (unsigned i=0;i<10;++i) {
-            VkDescriptorImageInfo image{s.filters->sampler,types[i]==tex ? views[slots[i]] : VK_NULL_HANDLE,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkImageView view=VK_NULL_HANDLE;
+            if (types[i]==tex) {
+                view=views[slots[i]];
+            }
+            VkDescriptorImageInfo image{s.filters->sampler,view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkDescriptorBufferInfo storage{buffers[slots[i]],0,VK_WHOLE_SIZE};
             VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,nullptr,set,i,0,1,types[i],&image,&storage};
             vkUpdateDescriptorSets(d,1,&write,0,nullptr);
@@ -157,7 +176,11 @@ struct VulkanGraph {
             ci.layout=layout;
             ci.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             ci.stage.stage=cs;
-            ci.stage.pName=i<6 ? graphKernels[i].name : extra[i-6];
+            if (i<6) {
+                ci.stage.pName=graphKernels[i].name;
+            } else {
+                ci.stage.pName=extra[i-6];
+            }
             checkVk(vkCreateShaderModule(d,&mi,nullptr,&ci.stage.module));
             auto result=vkCreateComputePipelines(d,VK_NULL_HANDLE,1,&ci,nullptr,&kernels[i]);
             vkDestroyShaderModule(d,ci.stage.module,nullptr);
@@ -165,7 +188,9 @@ struct VulkanGraph {
         }
     }
     void timing() {
-        if (!pending) return;
+        if (!pending) {
+            return;
+        }
         uint64_t ticks[3]{};
         checkVk(vkGetQueryPoolResults(d,queries,0,3,sizeof ticks,ticks,8,VK_QUERY_RESULT_64_BIT));
         pair=(ticks[1]-ticks[0])*period;
@@ -176,10 +201,18 @@ struct VulkanGraph {
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         auto barrier=[&](bool upload,bool final=false) {
             VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-            b.srcAccessMask=upload ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_SHADER_WRITE_BIT;
-            b.dstAccessMask=final ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
-            vkCmdPipelineBarrier(cmd,upload ? VK_PIPELINE_STAGE_TRANSFER_BIT : compute,
-                                 final ? VK_PIPELINE_STAGE_TRANSFER_BIT : compute,0,1,&b,0,nullptr,0,nullptr);
+            b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+            b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+            VkPipelineStageFlags source=compute,destination=compute;
+            if (upload) {
+                b.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+                source=VK_PIPELINE_STAGE_TRANSFER_BIT;
+            }
+            if (final) {
+                b.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+                destination=VK_PIPELINE_STAGE_TRANSFER_BIT;
+            }
+            vkCmdPipelineBarrier(cmd,source,destination,0,1,&b,0,nullptr,0,nullptr);
         };
         if (phase==1) {
             if (first) {
@@ -187,9 +220,15 @@ struct VulkanGraph {
                 vkCmdCopyBuffer(cmd,buffers[WeightUpload],buffers[Weights],1,&copy);
             }
             std::memcpy(previous,last,size_t(w)*h*4);
-            if (first || !net->previousPair) vkCmdFillBuffer(cmd,buffers[History],0,VK_WHOLE_SIZE,0);
+            if (first || !net->previousPair) {
+                vkCmdFillBuffer(cmd,buffers[History],0,VK_WHOLE_SIZE,0);
+            }
             VkBuffer inputs[]={buffers[Previous],current,buffers[Mask]};
-            for (int i=0;i<(first ? 3 : 2);++i) {
+            int count=2;
+            if (first) {
+                count=3;
+            }
+            for (int i=0;i<count;++i) {
                 VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
                 b.image=images[i];
                 b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
@@ -212,29 +251,50 @@ struct VulkanGraph {
             vkCmdResetQueryPool(cmd,queries,0,3);
         }
         auto mark=[&](int index) {
-            if (phase==1) vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,index);
+            if (phase==1) {
+                vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,index);
+            }
         };
         mark(0);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
         float t=float(phase)/factor;
-        float time[]={net->linear ? .5f : t,float(net->previousPair),0,0};
+        float time[]={t,float(net->previousPair),0,0};
+        if (net->linear) {
+            time[0]=.5f;
+        }
         auto dispatch=[&](int kernel,const Args& args,int x,int y,int z) {
-            if (!x) return;
+            if (!x) {
+                return;
+            }
             vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,kernels[kernel]);
             vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,0,80,&args);
             vkCmdPushConstants(cmd,layout,VK_SHADER_STAGE_COMPUTE_BIT,80,16,time);
             vkCmdDispatch(cmd,x,y,z);
             barrier(false,kernel==8);
         };
-        if (hud && phase==1)
-            for (int k:{6,7}) dispatch(k,net->render,(w+7)/8,(h+7)/8,1);
-        size_t start=phase==1 ? 0 : net->linear ? net->plan.size() : net->phaseStart;
+        if (hud && phase==1) {
+            for (int k:{6,7}) {
+                dispatch(k,net->render,(w+7)/8,(h+7)/8,1);
+            }
+        }
+        size_t start=0;
+        if (phase!=1) {
+            if (net->linear) {
+                start=net->plan.size();
+            } else {
+                start=net->phaseStart;
+            }
+        }
         for (size_t i=start;i<net->plan.size();++i) {
-            if (int(i)==net->phaseStart) mark(1);
+            if (int(i)==net->phaseStart) {
+                mark(1);
+            }
             const auto& step=net->step(i);
             dispatch(step.shader,step.constants,step.x,step.y,step.z);
         }
-        if (net->phaseStart==int(net->plan.size())) mark(1);
+        if (net->phaseStart==int(net->plan.size())) {
+            mark(1);
+        }
         time[0]=t;
         time[2]=float(net->linear);
         dispatch(8,net->render,(w+7)/8,(h+7)/8,1);

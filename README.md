@@ -14,7 +14,9 @@
 
 ### FluxScale 实验插帧
 
-Windows 版可选择 FSFG Base R3。请将 [FluxScale 的模型目录](https://github.com/kldhsh123/FluxScale/tree/1791315/models/fsfg-base) 中的 `graph.json`、`manifest.json` 和 `motion.bin` 放到程序同级的 `models/fsfg-base/`。权重由 kldhsh123 按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 单独授权，商业使用须另获许可。便携包不附带该模型。
+Windows 版可选择 FSFG Base R3、Lite R3 和 Pro R3。请将 [FluxScale 0.2.9 的对应模型目录](https://github.com/kldhsh123/FluxScale/tree/040965a432602255351f8f4460be448b2ede4d25/models) 中的 `graph.json`、`manifest.json` 和 `motion.bin` 分别放到程序同级的 `models/fsfg-base/`、`models/fsfg-lite/` 或 `models/fsfg-pro/`。权重由 kldhsh123 按 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/) 单独授权，商业使用须另获许可。便携包不附带这些模型。Pro R3 暂无单独验证的 Plus 优化，开关两种状态均使用兼容实现。
+
+Frayxel 0.7.5 支持固定 2× 至 6× 和自适应目标帧率。纯光流可使用 scRGB HDR，需启用 HDR 与 Native HDR；Vulkan 还要求显示表面支持线性 scRGB。AI 保持 DirectX 11、2×、SDR。GPU 优先级可选 High 或 Realtime，默认 High，需主动开启。
 
 快速模式默认使用 240p 运动估计，其他模式默认使用 480p。降低运动估计分辨率可以减少计算量，可能增加运动边缘的重影。高负载下 4 倍插帧可能达不到目标帧率。提高 GPU 优先级可能降低游戏原生帧率，默认关闭，开启时可能需要管理员授权。
 

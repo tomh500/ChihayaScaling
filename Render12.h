@@ -6,6 +6,7 @@
 namespace chihaya {
 struct Network;
 struct Overlay;
+struct PhasePlan;
 struct Render12 {
     struct Data;
     std::unique_ptr<Data> data;
@@ -25,7 +26,8 @@ struct Render12 {
     void reset();
     void finish();
     void generate(Network&, int, int, double&, double&, double* extra = nullptr, bool sample = true);
-    unsigned frayxel(double pts,bool reset,double& pair,double& mid);
+    unsigned frayxel(double pts,bool reset,double& pair,double& mid,double target);
+    const PhasePlan& frayxelPlan() const;
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
     const char* frayxelInput() const;
