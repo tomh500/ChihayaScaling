@@ -1,4 +1,32 @@
 #requires -Version 7.4
+function Get-PerformanceAdapter($Status,$Adapters,[bool]$Reference) {
+    if (!$Reference) {
+        if ($Status.gpu_id -notmatch '^luid:([0-9a-f]{16})$' -or $Matches[1] -eq '0000000000000000') {
+            throw "Missing candidate adapter LUID: $($Status.gpu_id)"
+        }
+        return $Matches[1]
+    }
+
+    # FluxScale 的采集状态用同名适配器在 DXGI 列表中的序号生成标签。
+    $name=$Status.gpu
+    $index=0
+    if ($name -match '^(.+) \(#([1-9][0-9]*)\)$') {
+        $name=$Matches[1]
+        $index=[int]$Matches[2]
+    }
+    $devices=@($Adapters | Where-Object name -eq $name)
+    if (($index -eq 0 -and $devices.Count -ne 1) -or
+        ($index -gt 0 -and ($devices.Count -lt 2 -or $index -gt $devices.Count))) {
+        throw "Cannot identify reference adapter: $($Status.gpu)"
+    }
+    if ($index -eq 0) {$index=1}
+    $luid=$devices[$index-1].luid
+    if ($luid -notmatch '^[0-9a-f]{16}$' -or $luid -eq '0000000000000000') {
+        throw "Missing reference adapter LUID: $($Status.gpu)"
+    }
+    return $luid
+}
+
 # 采样器与被测引擎是不同进程。采样失败时先检查引擎，再由调用方关闭管道。
 function Add-EngineFailure($Failures,$CaseName,$Engine,[bool]$ContactLost) {
     if ($null -eq $Failures) {return}

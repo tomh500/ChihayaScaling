@@ -2,6 +2,25 @@
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/Acceptance.ps1"
 
+$gpuA='000000000000013b'
+$gpuB='000000000000021c'
+$adapters=@(
+    @{name='Test GPU';luid=$gpuA}
+    @{name='Other GPU';luid='00000000000002ec'}
+    @{name='Test GPU';luid=$gpuB}
+)
+if ((Get-PerformanceAdapter @{gpu='Test GPU (#2)'} $adapters $true) -ne $gpuB -or
+    (Get-PerformanceAdapter @{gpu='Test GPU (#1)'} $adapters $true) -ne $gpuA -or
+    (Get-PerformanceAdapter @{gpu='Test GPU'} @($adapters[0]) $true) -ne $gpuA -or
+    (Get-PerformanceAdapter @{gpu='Test GPU';gpu_id="luid:$gpuA"} $null $false) -ne $gpuA) {
+    throw 'Adapter lookup'
+}
+foreach ($label in 'Test GPU','Test GPU (#3)','Unknown GPU') {
+    $resolved=$false
+    try {$resolved=!!(Get-PerformanceAdapter @{gpu=$label} $adapters $true)} catch {}
+    if ($resolved) {throw "Ambiguous or invalid adapter accepted: $label"}
+}
+
 foreach ($boundary in 0.8,1.0,1.25) {
     $interval=Measure-PairedRatio (@($boundary)*5)
     if (!$interval.equivalent) {throw "Inclusive boundary failed: $boundary"}

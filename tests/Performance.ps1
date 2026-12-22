@@ -134,6 +134,8 @@ function Measure-Preview($exe,$name,$variant) {
     try {
         $log=$engine.StandardError.ReadToEndAsync()
         if ((Read-Reply).event -ne "ready") {throw "Handshake failed"}
+        $adapterList=@()
+        if ($variant -eq 'reference') {$adapterList=(Send-Request @{command='adapters'}).adapters}
         $target=(Send-Request @{command='list_windows'}).windows | Where-Object { $_.hwnd -eq "$($form.Handle)" -and $_.pid -eq $PID }
         if (!$target) {throw 'Missing test window'}
         $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
@@ -180,6 +182,7 @@ function Measure-Preview($exe,$name,$variant) {
         $null=Send-Request $options
         $samples=@()
         $ready=$first=$prev=$null
+        $gpuLuid=$null
         $next=0
         for ($i=0;$timer.Elapsed.TotalSeconds -lt 270;$i++) {
             $form.BackgroundImage=$pictures[$i%2]
@@ -243,6 +246,9 @@ function Measure-Preview($exe,$name,$variant) {
                             throw ($s | ConvertTo-Json -Compress)
                         }
                         $prev=$s.frames
+                        $sampleLuid=Get-PerformanceAdapter $s $adapterList ($variant -eq 'reference')
+                        if ($gpuLuid -and $gpuLuid -ne $sampleLuid) {throw 'Adapter changed during measurement'}
+                        $gpuLuid=$sampleLuid
                         if (!$first) {$first=$s; $begin=$timer.Elapsed.TotalSeconds}
                         $samples+=($s | Select-Object frames,generated,cuts,gpu_pair_ms,gpu_mid_ms,gpu_extra_ms,output_fps,fps,skipped,capture_ms,capture_p95_ms,capture_valid,capture_invalid,capture_min_negative_ms,fetch_ms,fetch_p95_ms,invalid_capture_samples,invalid_delay_samples,work_ms,max_work_ms,copy_ms,queue_ms,overload,delay_ms,surface_ms,surface_p95_ms,low_fps)
                         if (($Quick -and $samples.Count -ge 5) -or $timer.Elapsed.TotalSeconds-$begin -ge 15) {break}
@@ -276,7 +282,7 @@ function Measure-Preview($exe,$name,$variant) {
         if ($ModelOnly -and !$FsfgHeight -and !$frayxel -and !$rife -and $variant -eq 'plus' -and $s.generation.plus_nodes -eq 0) {
             Write-Warning "$Model Plus used the shared graph (plus_nodes=0)"
         }
-        [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;generation=$s.generation;ready=$ready
+        [pscustomobject]@{name=$name;sha256=(Get-FileHash $exe).Hash;gpu=$s.gpu;gpuLuid=$gpuLuid;generation=$s.generation;ready=$ready
             variant=$variant;round=$RoundId.ToString();plusOptimizations=$s.plus_optimizations
             quick=[bool]$Quick;motionHeight=$FsfgHeight;multiplier=$Multiplier
             backend=$s.backend;computeApi=$s.compute_api;presentApi=$s.present_api;captureApi=$s.capture_api
@@ -325,7 +331,9 @@ try {
             $path=$runs[$variant]
             $row=Measure-Preview $path $name $variant
             if ($name -eq 'vulkan' -and ($row.presentApi -ne 'Vulkan' -or $row.computeApi -ne 'Vulkan')) {throw 'Expected native Vulkan'}
-            if ($baseline.gpu -ne $row.gpu -or $hashes[$path] -ne $row.sha256) {throw 'Adapter or executable changed'}
+            if ($baseline.gpuLuid -ne $row.gpuLuid -or $hashes[$path] -ne $row.sha256) {
+                throw "Adapter or executable changed: $($baseline.gpu) [$($baseline.gpuLuid)] vs $($row.gpu) [$($row.gpuLuid)]"
+            }
             $rows+=$row
         }
     }
@@ -354,7 +362,7 @@ try {
                     $reference=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
                 }
                 if ($reference.sha256 -ne $spec.referenceSha256 -or $trial.sha256 -ne $hashes[$path] -or
-                    $reference.gpu -ne $baseline.gpu -or $trial.gpu -ne $baseline.gpu) {
+                    $reference.gpuLuid -ne $baseline.gpuLuid -or $trial.gpuLuid -ne $baseline.gpuLuid) {
                     throw 'Adapter or executable changed between pairs'
                 }
                 [pscustomobject]@{
