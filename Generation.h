@@ -66,6 +66,7 @@ struct Network {
     int winogradNodes = 0;
     int r3Row4Nodes = 0;
     int r3UnitNodes = 0;
+    bool r3Enhanced192 = false;
     int r3TileNodes = 0;
     int r3TileMode = 0;
     bool r3Refine = false;

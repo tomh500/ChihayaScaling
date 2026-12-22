@@ -251,7 +251,7 @@ void selectKernel(Network &net, int mode) {
         }
         if (step.candidate == r3TileKernel || step.candidate == r3WideKernel || step.candidate == r3QuadKernel) {
             // 组内按 16×4 个位置、32 个输出通道分块。切换时恢复原卷积的三个分派维度。
-            if (mode == unitStrideKernel || mode == plusKernel) {
+            if (mode == unitStrideKernel || mode == plusKernel || net.r3Enhanced192) {
                 step.shader = step.candidate;
                 step.x = p.w / 16;
                 step.y = p.h / 4;
@@ -763,7 +763,20 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     bool dualRow = false;
     int tileR3 = 0;
     if (cfg.model == "fsfg-base") {
-        if (r3Default) {
+        const wchar_t *tileKey = L"CHIHAYA_R3_ENHANCED_192_NORMAL_TILE";
+        if (cfg.plusOptimizations) {
+            tileKey = L"CHIHAYA_R3_ENHANCED_192_TILE";
+        }
+        if (cfg.renderer == "dx11-enhanced" && cfg.factor == 2 && !cfg.autotune &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 344 && h == 192 && cfg.fast && net.linear &&
+            passes == 1 && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail && cfg.staticHud && cfg.anchor == "contours" &&
+            experiment(tileKey) &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C") {
+            // 只复用已有的卷积分块，不改写这两个模式各自的图。
+            tileR3 = 3;
+            net.r3Enhanced192 = true;
+        } else if (r3Default) {
             tileR3 = 3;
         } else if (knownR3) {
             const bool unit = !cfg.plusOptimizations && experiment(L"CHIHAYA_R3_UNIT2");
