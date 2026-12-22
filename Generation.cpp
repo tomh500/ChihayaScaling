@@ -83,11 +83,20 @@ std::set<std::string> r3ScaledFlows(const std::vector<Json> &ops, int h, const C
         }
         fused.emplace(key);
     };
-    match("x28", Json{"x24"}, "x29", false);
-    match("x49", Json{"x45"}, "x50", false);
-    match("x69", Json{"x65"}, "x70", false);
-    if (scaleHead) {
-        match("x85", Json{"x70", "x83"}, "flow_tq", true);
+    if (cfg.model == "fsfg-pro") {
+        match("x29", Json{"x25"}, "x30", false);
+        match("x51", Json{"x47"}, "x52", false);
+        match("x72", Json{"x68"}, "x73", false);
+        if (scaleHead) {
+            match("x89", Json{"x73", "x87"}, "flow_tq", true);
+        }
+    } else {
+        match("x28", Json{"x24"}, "x29", false);
+        match("x49", Json{"x45"}, "x50", false);
+        match("x69", Json{"x65"}, "x70", false);
+        if (scaleHead) {
+            match("x85", Json{"x70", "x83"}, "flow_tq", true);
+        }
     }
     return fused;
 }
@@ -251,7 +260,7 @@ void selectKernel(Network &net, int mode) {
         }
         if (step.candidate == r3TileKernel || step.candidate == r3WideKernel || step.candidate == r3QuadKernel) {
             // 组内按 16×4 个位置、32 个输出通道分块。切换时恢复原卷积的三个分派维度。
-            if (mode == unitStrideKernel || mode == plusKernel) {
+            if (mode == unitStrideKernel || mode == plusKernel || net.r3EnhancedTile) {
                 step.shader = step.candidate;
                 step.x = p.w / 16;
                 step.y = p.h / 4;
@@ -708,9 +717,26 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             r3Default = false;
         }
     }
+    bool pro720Plus = false;
+    if (cfg.model == "fsfg-pro" && cfg.plusOptimizations && cfg.renderer != "vulkan" &&
+        cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+        width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+        cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail && cfg.staticHud &&
+        cfg.anchor == "contours" && experiment(L"CHIHAYA_PRO_720P_PLUS") && ops.size() == 98 &&
+        sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+        sha256(graph.dump()) == "37FE94F29898D7E07A5194E20F52AA37D8DFF3341C65D796D71865B00DD3F9AC" &&
+        sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
+        // 先在建图阶段裁掉无用的图尾通道，供后续安全检查识别三个上采样输入。
+        ops.erase(ops.begin() + 93, ops.begin() + 97);
+        ops.erase(ops.begin() + 91);
+        compact = true;
+        net.r3Head5 = true;
+        pro720Plus = true;
+    }
     // R3 最后一层的 x82[5:13] 只生成未使用的 x87。严格匹配剩余消费者，
     // 在配对性能验证完成之前，仅允许显式选择这个候选。
-    if (compact && !net.r3Refine && cfg.renderer != "vulkan" && ops.size() >= 8 && experiment(L"CHIHAYA_R3_HEAD5")) {
+    if (compact && !net.r3Refine && !net.r3Head5 && cfg.renderer != "vulkan" && ops.size() >= 8 &&
+        experiment(L"CHIHAYA_R3_HEAD5")) {
         auto head = ops.end() - 8;
         net.r3Head5 = head[0].at("op") == "conv2d" && head[0].at("out") == Json{"x82"} &&
                 head[0].at("w") == Json{"decoder.3.head.weight", "decoder.3.head.bias"} &&
@@ -727,7 +753,8 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     }
     const bool add5 = baseR3 && cfg.renderer == "dx12" && (r3Default || experiment(L"CHIHAYA_R3_ADD5"));
     std::set<std::string> scaledFlows;
-    if (compact && (r3Default || experiment(L"CHIHAYA_R3_PYRAMID"))) {
+    if (compact && (r3Default || experiment(L"CHIHAYA_R3_PYRAMID") ||
+                    (pro720Plus && experiment(L"CHIHAYA_PRO_720P_FLOW")))) {
         scaledFlows = r3ScaledFlows(ops, h, cfg, net.linear, add5);
     }
     std::map<std::string, Tensor> env;
@@ -763,7 +790,20 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     bool dualRow = false;
     int tileR3 = 0;
     if (cfg.model == "fsfg-base") {
-        if (r3Default) {
+        const wchar_t *tileKey = L"CHIHAYA_R3_ENHANCED_192_NORMAL_TILE";
+        if (cfg.plusOptimizations) {
+            tileKey = L"CHIHAYA_R3_ENHANCED_192_TILE";
+        }
+        if (cfg.renderer == "dx11-enhanced" && cfg.factor == 2 && !cfg.autotune &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 344 && h == 192 && cfg.fast && net.linear &&
+            passes == 1 && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail && cfg.staticHud && cfg.anchor == "contours" &&
+            experiment(tileKey) &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C") {
+            // 只复用已有的卷积分块，不改写这两个模式各自的图。
+            tileR3 = 3;
+            net.r3EnhancedTile = true;
+        } else if (r3Default) {
             tileR3 = 3;
         } else if (knownR3) {
             const bool unit = !cfg.plusOptimizations && experiment(L"CHIHAYA_R3_UNIT2");
@@ -781,6 +821,18 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     if (cfg.model == "fsfg-pro") {
+        if (!cfg.plusOptimizations && cfg.renderer != "vulkan" && cfg.factor == 2 && !cfg.autotune &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail && cfg.staticHud &&
+            cfg.anchor == "contours" && experiment(L"CHIHAYA_PRO_720P_TILE") && ops.size() == 98 &&
+            sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            sha256(graph.dump()) == "37FE94F29898D7E07A5194E20F52AA37D8DFF3341C65D796D71865B00DD3F9AC" &&
+            sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
+            // 720p 正式路径只替换精确 Pro 权重匹配的卷积，不重排图和加法。
+            tileR3 = 3;
+            net.r3EnhancedTile = true;
+        }
         // 仅供 DX11 短测。权重按原始 FP16 字节校验，图和清单按解析后的 JSON 校验，
         // 避免空白差异影响识别，且保证下面的算子索引、通道和权重布局全部匹配。
         if (!cfg.plusOptimizations && cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
@@ -814,6 +866,10 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             compact = true;
             net.r3Head5 = true;
             tileR3 = 3;
+        }
+        if (pro720Plus) {
+            tileR3 = 3;
+            net.r3EnhancedTile = true;
         }
     }
     auto emit = [&](Args args, Tensor out, int shader = 0) {

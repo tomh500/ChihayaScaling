@@ -2,6 +2,39 @@
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot/Acceptance.ps1"
 
+$gpuA='000000000000013b'
+$gpuB='000000000000021c'
+$adapters=@(
+    @{name='Test GPU';luid=$gpuA}
+    @{name='Other GPU';luid='00000000000002ec'}
+    @{name='Test GPU';luid=$gpuB}
+)
+if ((Get-PerformanceAdapter @{gpu='Test GPU (#2)'} $adapters $true) -ne $gpuB -or
+    (Get-PerformanceAdapter @{gpu='Test GPU (#1)'} $adapters $true) -ne $gpuA -or
+    (Get-PerformanceAdapter @{gpu='Test GPU'} @($adapters[0]) $true) -ne $gpuA -or
+    (Get-PerformanceAdapter @{gpu='Test GPU';gpu_id="luid:$gpuA"} $null $false) -ne $gpuA) {
+    throw 'Adapter lookup'
+}
+foreach ($label in 'Test GPU','Test GPU (#3)','Unknown GPU') {
+    $resolved=$false
+    try {$resolved=!!(Get-PerformanceAdapter @{gpu=$label} $adapters $true)} catch {}
+    if ($resolved) {throw "Ambiguous or invalid adapter accepted: $label"}
+}
+
+foreach ($case in @(
+    @('dx11',    100,     $false, 95),
+    @('dx11-enhanced', 99,$false, 98.5),
+    @('dx12',    101,     $false, 101),
+    @('dx11',    100,     $true, 101),
+    @('dx11',    100.001, $true, 110.0011),
+    @('dx12',    105,     $true, 115.5),
+    @('dx12',    105.001, $true, 126.0012)
+)) {
+    $target=Get-ShortGpuTarget $case[0] $case[1] $case[2]
+    if ([Math]::Abs($target-$case[3]) -gt 1e-9) {throw "Wrong short threshold: $case"}
+}
+if ($null -ne (Get-ShortGpuTarget vulkan 120 $true)) {throw 'Vulkan has no required short threshold'}
+
 foreach ($boundary in 0.8,1.0,1.25) {
     $interval=Measure-PairedRatio (@($boundary)*5)
     if (!$interval.equivalent) {throw "Inclusive boundary failed: $boundary"}
