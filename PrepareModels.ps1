@@ -29,7 +29,7 @@ function Export-Models([string]$Revision,[string[]]$Files) {
     $temp=Join-Path $PSScriptRoot "build/models-$([guid]::NewGuid())"
     $zip="$temp.zip"
     try {
-        git -C $PSScriptRoot -c core.eol=lf archive --format=zip "--output=$zip" $Revision -- @Files
+        git -C $PSScriptRoot -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$zip" $Revision -- @Files
         if ($LASTEXITCODE) {throw "Cannot export model snapshot $Revision"}
         [IO.Compression.ZipFile]::ExtractToDirectory($zip,$temp)
         foreach ($file in $Files) {
@@ -79,7 +79,7 @@ $license=Join-Path $Output 'FSFG-LICENSE.txt'
 $archive=Join-Path $PSScriptRoot "build/license-$([guid]::NewGuid()).zip"
 $folder=$archive.Substring(0,$archive.Length-4)
 try {
-    git -C $PSScriptRoot -c core.eol=lf archive --format=zip "--output=$archive" $licenseRevision LICENSE
+    git -C $PSScriptRoot -c core.autocrlf=false -c core.eol=lf archive --format=zip "--output=$archive" $licenseRevision LICENSE
     if ($LASTEXITCODE) {throw 'Cannot export FSFG license'}
     [IO.Compression.ZipFile]::ExtractToDirectory($archive,$folder)
     Copy-Item -LiteralPath (Join-Path $folder 'LICENSE') -Destination $license -Force
