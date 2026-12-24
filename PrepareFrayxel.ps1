@@ -17,6 +17,8 @@ if ($LASTEXITCODE -or $head -ne $revision -or $changes) {throw "Expected clean F
 
 if (Test-Path "$PSScriptRoot/build/dxc/bin/x64/dxc.exe") {
     $Dxc="$PSScriptRoot/build/dxc/bin/x64/dxc.exe"
+} elseif (Test-Path "$PSScriptRoot/build/vcpkg_installed/x64-windows/tools/directx-dxc/dxc.exe") {
+    $Dxc="$PSScriptRoot/build/vcpkg_installed/x64-windows/tools/directx-dxc/dxc.exe"
 } elseif (Test-Path "$Vulkan/Bin/dxc.exe") {
     $Dxc="$Vulkan/Bin/dxc.exe"
 } elseif (!$Dxc -or !(Test-Path -LiteralPath $Dxc)) {
@@ -26,7 +28,7 @@ if (Test-Path "$PSScriptRoot/build/dxc/bin/x64/dxc.exe") {
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     }
 }
-if (!$Dxc) {throw 'Windows SDK dxc.exe is required'}
+if (!$Dxc) {throw 'A DirectX Shader Compiler is required; Vulkan builds also need SPIR-V support'}
 $targets=@('frayxel_gpu','frayxel_d3d12')
 $options=@('-DBUILD_TESTING=OFF','-DFRAYXEL_D3D12=ON',"-DFX_DXC=$Dxc")
 if (!$Vulkan) {$Vulkan=Join-Path $PSScriptRoot 'build/VulkanSDK'}
