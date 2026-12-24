@@ -25,6 +25,7 @@
 #include <iostream>
 #include <dwmapi.h>
 #include <fstream>
+#include <DirectXPackedVector.h>
 
 namespace chihaya {
 namespace {
@@ -3534,7 +3535,7 @@ static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const 
                  {"scope", "final flow and three mask groups only; not all hidden activations"}};
 }
 
-int testRife426Quality() {
+int testRife426Quality(int sceneOnly) {
     int w = 256;
     int h = 192;
     wchar_t exe[32768]{};
@@ -3574,8 +3575,79 @@ int testRife426Quality() {
     auto device = d.as<IDXGIDevice>();
     com_ptr<IDXGIAdapter> adapter;
     check(device->GetAdapter(adapter.put()));
-    DXGI_ADAPTER_DESC gpu{};
-    check(adapter->GetDesc(&gpu));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
+    if (sceneOnly == 1) {
+        emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
+                   {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+                   {"scene_only", true}, {"implementation_standard", 2147483647},
+                   {"manifest_sha256", rife426QualityHash(manifest)}, {"weights_sha256", rife426QualityHash(weights)},
+                   {"quality_verdict", "scene UINT transport correctness only; no interpolation or image-quality verdict"}});
+        bool valid = true;
+        for (int shape = 0; shape < 2; ++shape) {
+            int factor = 4;
+            if (shape == 1) {
+                w = 1280;
+                h = 720;
+                factor = 2;
+            }
+            auto a = image(d.get(), w, h);
+            auto b = image(d.get(), w, h);
+            std::vector<UINT> black(w * h, 0xff000000u);
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, black.data(), w * 4, 0);
+            for (int mode = 0; mode < 2; ++mode) {
+                Config c(Json{{"fg", true}, {"model", "rife-v4.26"}, {"renderer", "dx11"}, {"internal", 1},
+                              {"factor", factor}, {"scene", true}, {"autotune", false}, {"static_hud", false},
+                              {"contrail", "off"}, {"linear", false}, {"hdr", false},
+                              {"native_hdr", false}, {"adaptive", false}});
+                c.implementationStandard = 2147483647;
+                c.plusOptimizations = mode != 0;
+                auto net = loadNetwork(d.get(), w, h, c, &gpu);
+                const GUID tag{0x56460261, 0x820a, 0x4535, {0x97, 0xac, 0x41, 0x2e, 0x83, 0x42, 0x22, 0x01}};
+                char name[64] = "rifeDiff";
+                UINT length = sizeof name;
+                if (FAILED(net.detector[0]->GetPrivateData(tag, &length, name))) {
+                    std::copy_n("rifeDiff", 9, name);
+                }
+                D3D11_BUFFER_DESC stats{};
+                net.stats->GetDesc(&stats);
+                bool selected = std::string(name) == "rife426DiffUint";
+                valid = valid && selected && stats.StructureByteStride == 4;
+                emit(Json{{"kind", "dispatch"}, {"plus", c.plusOptimizations}, {"w", w}, {"h", h}, {"factor", factor},
+                           {"internal_w", net.width}, {"internal_h", net.height}, {"detector", name},
+                           {"selector", "CHIHAYA_RIFE426_SCENE_UINT=1"}, {"candidate_selected", selected},
+                           {"weight_hash", net.weightHash}, {"uav_stride_bytes", stats.StructureByteStride}});
+                const int levels[] = {0, 255, 1, 71, 72};
+                for (int level : levels) {
+                    UINT color = 0xff000000u | UINT(level) | (UINT(level) << 8) | (UINT(level) << 16);
+                    std::vector<UINT> pixels(w * h, color);
+                    ctx->UpdateSubresource(b.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
+                    bool cut = sceneCut(ctx.get(), net, a.view.get(), b.view.get(), 1000);
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    check(ctx->Map(net.readback.get(), 0, D3D11_MAP_READ, 0, &mapped));
+                    UINT observed = *static_cast<const UINT *>(mapped.pData);
+                    ctx->Unmap(net.readback.get(), 0);
+                    // 常值图先按原算法转 FP16；256 个相等二进制数的树形求和无舍入误差。
+                    float value = DirectX::PackedVector::XMConvertHalfToFloat(
+                        DirectX::PackedVector::XMConvertFloatToHalf(float(level) / 255));
+                    UINT expected = UINT(value * 1000000.f);
+                    bool expectedCut = expected > 280000;
+                    bool ok = observed == expected && cut == expectedCut && net.mean == observed / 1000000.;
+                    valid = valid && ok;
+                    emit(Json{{"kind", "scene_case"}, {"plus", c.plusOptimizations}, {"w", w}, {"h", h},
+                               {"factor", factor}, {"gray_unorm8", level}, {"expected_uint", expected},
+                               {"observed_uint", observed}, {"expected_cut", expectedCut}, {"observed_cut", cut},
+                               {"mean", net.mean}, {"pass", ok}});
+                }
+            }
+        }
+        emit(Json{{"kind", "summary"}, {"scene_transport_pass", valid}, {"frames", 0},
+                   {"models_executed", Json::array({"rife-v4.26"})}, {"performance_measured", false}});
+        if (!valid) {
+            return 105;
+        }
+        return 0;
+    }
     emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
                {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
                {"w", w}, {"h", h}, {"factor", 4}, {"output_format", "R32G32B32A32_FLOAT"},
@@ -3600,8 +3672,8 @@ int testRife426Quality() {
                       {"contrail", "off"}, {"linear", false}});
         c.implementationStandard = 2147483647;
         c.plusOptimizations = mode != 0;
-        auto net = loadNetwork(d.get(), w, h, c);
-        auto fresh = loadNetwork(d.get(), w, h, c);
+        auto net = loadNetwork(d.get(), w, h, c, &gpu);
+        auto fresh = loadNetwork(d.get(), w, h, c, &gpu);
         auto s = pipeline(d.get(), c, w, h, w, h);
         if (!net.rife || net.model != "rife-v4.26" || net.width != w || net.height != h) {
             throw std::runtime_error("Unexpected RIFE v4.26 dispatch");
