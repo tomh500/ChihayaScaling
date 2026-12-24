@@ -40,11 +40,16 @@ jobs:
         run: |
           vcpkg integrate install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows
+          vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows vulkan-loader:x64-windows 'glslang[tools]:x64-windows'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in @('include/vulkan/vulkan.h','lib/vulkan-1.lib','tools/glslang/glslangValidator.exe')) {
+            if (!(Test-Path "build/vcpkg_installed/x64-windows/$file")) { throw "Missing Vulkan build input: $file" }
+          }
+          "VULKAN_SDK=$((Resolve-Path build/vcpkg_installed/x64-windows).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build Release x64
         run: |
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find MSBuild\Current\Bin\MSBuild.exe | Select-Object -First 1
-          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME /p:FsrEnabled=true
+          & $msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME /p:FsrEnabled=true "/p:Glslang=$env:VULKAN_SDK/tools/glslang/glslangValidator.exe"
       - name: Run self-tests
         run: |
           $exe = ./tests/Product.ps1
@@ -62,6 +67,7 @@ jobs:
           $exe = ./tests/Product.ps1
           if (!(Test-Path build/flyhigh/models/flyhighfg.bin)) { throw 'Missing FlyHigh models' }
           $vk = Test-Path x64/Release/frayxel_vk.dll
+          if (!$vk) { throw 'Missing Vulkan backend in the development package' }
           ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk -AllModels "$($env:GITHUB_REF_NAME -eq 'dev')"
           $name = [IO.Path]::GetFileNameWithoutExtension($exe)
           Move-Item -LiteralPath "x64/Release/$name-win-x64.zip" -Destination nightly.zip
