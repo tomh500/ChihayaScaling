@@ -24,6 +24,7 @@
 #include <format>
 #include <iostream>
 #include <dwmapi.h>
+#include <fstream>
 
 namespace chihaya {
 namespace {
@@ -3324,6 +3325,349 @@ int testRenderer() {
         if (!match || reference[8][6 * 4] != 192 || reference[8][16 * 4] == 192) {
             return 99;
         }
+    }
+    return 0;
+}
+
+// 独立合成场景，不调用通用模型测试，也不读取其他模型权重。
+static std::string rife426QualityHash(const fs::path &path) {
+    std::string data(size_t(fs::file_size(path)), '\0');
+    std::ifstream file(path, std::ios::binary);
+    if (!file.read(data.data(), std::streamsize(data.size()))) {
+        throw std::runtime_error("Cannot read RIFE quality input");
+    }
+    return sha256(data);
+}
+
+static std::vector<UINT> rife426QualityPixels(int w, int h, int scene, double shift) {
+    std::vector<UINT> pixels(w * h);
+    if (scene == 0) {
+        shift = 0;
+    }
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            double r = 24;
+            double g = 32;
+            double b = 48;
+            if (scene == 2) {
+                int cell = int(std::floor((x - shift) / 12)) + y / 12;
+                if (cell % 2 == 0) {
+                    r = 170;
+                    g = 190;
+                    b = 210;
+                }
+                double dx = (x + 0.5 - w * 0.5) / (w * 0.5);
+                double dy = (y + 0.5 - h * 0.5) / (h * 0.5);
+                double v = std::clamp(1.0 - 0.35 * (dx * dx + dy * dy), 0.2, 1.0);
+                r *= v;
+                g *= v;
+                b *= v;
+            } else {
+                // 四个水平子像素给分数位移真值做覆盖率积分，端点仍精确对齐整数像素。
+                int covered = 0;
+                for (int k = 0; k < 4; ++k) {
+                    double u = x + (k + 0.5) / 4;
+                    if (u >= 64 + shift && u < 112 + shift && y >= 64 && y < 128) {
+                        ++covered;
+                    }
+                }
+                double a = covered / 4.0;
+                r += a * (240 - r);
+                g += a * (180 - g);
+                b += a * (32 - b);
+            }
+            pixels[y * w + x] = 0xff000000u | (UINT(std::lround(r)) << 16) |
+                                 (UINT(std::lround(g)) << 8) | UINT(std::lround(b));
+        }
+    }
+    return pixels;
+}
+
+static std::vector<float> rife426QualityRead(ID3D11DeviceContext *ctx, ID3D11Texture2D *source,
+                                            ID3D11Texture2D *staging, int w, int h) {
+    ctx->CopyResource(staging, source);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    check(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &data));
+    std::vector<float> pixels(size_t(w) * h * 4);
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(pixels.data() + size_t(y) * w * 4,
+                    static_cast<const BYTE *>(data.pData) + y * data.RowPitch, size_t(w) * 16);
+    }
+    ctx->Unmap(staging, 0);
+    return pixels;
+}
+
+static void rife426QualityImage(const fs::path &path, const std::vector<float> &pixels, int w, int h) {
+    std::ofstream file(path, std::ios::binary);
+    file << "P6\n" << w << ' ' << h << "\n255\n";
+    for (int i = 0; i < w * h; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            float value = pixels[size_t(i) * 4 + k];
+            if (!std::isfinite(value)) {
+                value = 0;
+            }
+            BYTE byte = BYTE(std::lround(std::clamp(value, 0.0f, 1.0f) * 255));
+            file.write(reinterpret_cast<const char *>(&byte), 1);
+        }
+    }
+    if (!file) {
+        throw std::runtime_error("Cannot write RIFE quality image");
+    }
+}
+
+static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::vector<UINT> &truth, int w, int h) {
+    double error = 0;
+    double absolute = 0;
+    double sum = 0;
+    double weight = 0;
+    double center = 0;
+    double minimum = 1;
+    double maximum = 0;
+    int nonfinite = 0;
+    int outside = 0;
+    int alphaError = 0;
+    int intersection = 0;
+    int combined = 0;
+    for (int i = 0; i < w * h; ++i) {
+        for (int k = 0; k < 4; ++k) {
+            float value = pixels[size_t(i) * 4 + k];
+            if (!std::isfinite(value)) {
+                ++nonfinite;
+                continue;
+            }
+            if (k == 3) {
+                if (std::abs(value - 1) > 1e-6f) {
+                    ++alphaError;
+                }
+                continue;
+            }
+            minimum = std::min(minimum, double(value));
+            maximum = std::max(maximum, double(value));
+            if (value < -1e-6f || value > 1.000001f) {
+                ++outside;
+            }
+            double expected = double((truth[i] >> (16 - 8 * k)) & 255) / 255;
+            double delta = value - expected;
+            absolute += std::abs(delta);
+            error += delta * delta;
+            sum += value;
+        }
+        float red = pixels[size_t(i) * 4];
+        float green = pixels[size_t(i) * 4 + 1];
+        bool predicted = red > 0.6f && green > 0.3f;
+        bool expected = ((truth[i] >> 16) & 255) > 153 && ((truth[i] >> 8) & 255) > 76;
+        if (predicted && expected) {
+            ++intersection;
+        }
+        if (predicted || expected) {
+            ++combined;
+        }
+        if (predicted) {
+            weight += 1;
+            center += i % w + 0.5;
+        }
+    }
+    double n = double(w) * h * 3;
+    Json psnr = nullptr;
+    if (error > 0 && nonfinite == 0) {
+        psnr = 10 * std::log10(n / error);
+    }
+    Json centroid = nullptr;
+    if (weight > 0) {
+        centroid = center / weight;
+    }
+    Json iou = nullptr;
+    if (combined > 0) {
+        iou = double(intersection) / combined;
+    }
+    return Json{{"nonfinite", nonfinite}, {"outside_0_1", outside}, {"alpha_error", alphaError},
+                 {"minimum", minimum}, {"maximum", maximum}, {"mean_rgb", sum / n},
+                 {"all_black", maximum <= 1e-6}, {"mae", absolute / n}, {"psnr_db", psnr},
+                 {"exact_truth", error == 0 && nonfinite == 0}, {"mask_iou", iou}, {"centroid_x", centroid}};
+}
+
+// FP16 被两个一组存入 float 槽；不能把槽的 32 位原码直接当作浮点数检查。
+static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const Network &net) {
+    com_ptr<ID3D11Resource> source;
+    net.arena->GetResource(source.put());
+    int n = net.width * net.height;
+    UINT begin = UINT(net.render.a) * 8;
+    UINT end = UINT(net.render.b + 3 * n) * 8;
+    com_ptr<ID3D11Buffer> staging;
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = end - begin;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    check(d->CreateBuffer(&desc, nullptr, staging.put()));
+    D3D11_BOX box{begin, 0, 0, end, 1, 1};
+    ctx->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, source.get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+    auto values = static_cast<const uint16_t *>(data.pData);
+    int nonfinite = 0;
+    for (UINT i = 0; i < desc.ByteWidth / 2; ++i) {
+        if ((values[i] & 0x7c00) == 0x7c00) {
+            ++nonfinite;
+        }
+    }
+    ctx->Unmap(staging.get(), 0);
+    return Json{{"fp16_values", desc.ByteWidth / 2}, {"nonfinite", nonfinite},
+                 {"scope", "final flow and three mask groups only; not all hidden activations"}};
+}
+
+int testRife426Quality() {
+    int w = 256;
+    int h = 192;
+    wchar_t exe[32768]{};
+    DWORD size = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!size || size >= 32768) {
+        throw std::runtime_error("Cannot resolve RIFE quality executable");
+    }
+    auto root = fs::path(exe).parent_path();
+    auto weights = root / "models/rife-v4.26/weights.bin";
+    auto manifest = root / "models/rife-v4.26/manifest.json";
+    if (!fs::exists(weights) || !fs::exists(manifest)) {
+        throw std::runtime_error("RIFE v4.26 weights/manifest are required; no model fallback");
+    }
+    wchar_t directory[32768]{};
+    fs::path output = root / "quality-rife426" / std::to_string(GetCurrentProcessId());
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_QUALITY_DIR", directory, 32768);
+    if (length > 0 && length < 32768) {
+        output = directory;
+    }
+    if (fs::exists(output)) {
+        throw std::runtime_error("RIFE quality output directory must be new");
+    }
+    fs::create_directories(output);
+    std::ofstream report(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        report << row.dump() << '\n';
+        report.flush();
+        if (!report) {
+            throw std::runtime_error("Cannot write RIFE quality report");
+        }
+        std::cout << row.dump() << std::endl;
+    };
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    auto device = d.as<IDXGIDevice>();
+    com_ptr<IDXGIAdapter> adapter;
+    check(device->GetAdapter(adapter.put()));
+    DXGI_ADAPTER_DESC gpu{};
+    check(adapter->GetDesc(&gpu));
+    emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
+               {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+               {"w", w}, {"h", h}, {"factor", 4}, {"output_format", "R32G32B32A32_FLOAT"},
+               {"production_color", "sRGB encoded SDR UNORM inputs; unchanged rifeGenerate saturates RGB"},
+               {"manifest_sha256", rife426QualityHash(manifest)}, {"weights_sha256", rife426QualityHash(weights)},
+               {"quality_verdict", "synthetic diagnostics only; no calibrated image-quality threshold"}});
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto result = image(d.get(), w, h, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    D3D11_TEXTURE2D_DESC desc{};
+    result.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    bool valid = true;
+    std::vector<std::vector<float>> ordinary;
+    for (int mode = 0; mode < 2; ++mode) {
+        Config c(Json{{"fg", true}, {"model", "rife-v4.26"}, {"renderer", "dx11"}, {"internal", 1},
+                      {"factor", 4}, {"scene", true}, {"autotune", false}, {"static_hud", false},
+                      {"contrail", "off"}, {"linear", false}});
+        c.implementationStandard = 2147483647;
+        c.plusOptimizations = mode != 0;
+        auto net = loadNetwork(d.get(), w, h, c);
+        auto fresh = loadNetwork(d.get(), w, h, c);
+        auto s = pipeline(d.get(), c, w, h, w, h);
+        if (!net.rife || net.model != "rife-v4.26" || net.width != w || net.height != h) {
+            throw std::runtime_error("Unexpected RIFE v4.26 dispatch");
+        }
+        emit(Json{{"kind", "dispatch"}, {"plus", c.plusOptimizations}, {"model", net.model},
+                   {"weight_hash", net.weightHash}, {"plus_nodes", net.plusNodes}, {"carry", net.rifeCarry},
+                   {"plan_nodes", net.plan.size()}, {"carried_nodes", net.carried.size()},
+                   {"arena_bytes", net.arenaBytes}, {"internal_w", net.width}, {"internal_h", net.height}});
+        for (int scene = 0; scene < 3; ++scene) {
+            auto first = rife426QualityPixels(w, h, scene, 0);
+            auto second = rife426QualityPixels(w, h, scene, 16);
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+            ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+            net.previousPair = false;
+            for (int phase = 1; phase < 4; ++phase) {
+                interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(),
+                            w, h, phase, 4);
+                auto pixels = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+                auto truth = rife426QualityPixels(w, h, scene, 4 * phase);
+                Json metrics = rife426QualityMetrics(pixels, truth, w, h);
+                Json maps = rife426QualityMaps(d.get(), ctx.get(), net);
+                bool ok = metrics["nonfinite"] == 0 && metrics["outside_0_1"] == 0 &&
+                          metrics["alpha_error"] == 0 && !metrics["all_black"].get<bool>() &&
+                          maps["nonfinite"] == 0;
+                valid = valid && ok;
+                auto name = std::format("mode{}-scene{}-phase{}.ppm", mode, scene, phase);
+                rife426QualityImage(output / name, pixels, w, h);
+                Json difference = nullptr;
+                int index = scene * 3 + phase - 1;
+                if (mode == 0) {
+                    ordinary.push_back(pixels);
+                } else {
+                    double maximum = 0;
+                    for (size_t i = 0; i < pixels.size(); ++i) {
+                        maximum = std::max(maximum, std::abs(double(pixels[i]) - ordinary[index][i]));
+                    }
+                    difference = maximum;
+                }
+                emit(Json{{"kind", "frame"}, {"plus", c.plusOptimizations}, {"scene", scene}, {"phase", phase},
+                           {"metrics", metrics}, {"final_maps", maps}, {"numeric_pass", ok},
+                           {"max_difference_from_ordinary", difference}, {"image", name},
+                           {"float_sha256", sha256(std::string_view(reinterpret_cast<const char *>(pixels.data()),
+                                                                    pixels.size() * sizeof(float)))}});
+            }
+            net.previousPair = true;
+        }
+        // 旧场景运行两对后，使上一帧复用失效；与全新图比较同一新场景的三个相位。
+        for (int pair = 0; pair < 2; ++pair) {
+            auto first = rife426QualityPixels(w, h, 1, 16 * pair);
+            auto second = rife426QualityPixels(w, h, 1, 16 * (pair + 1));
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+            ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, 1, 4);
+            net.previousPair = true;
+        }
+        std::vector<UINT> black(w * h, 0xff000000u);
+        std::vector<UINT> white(w * h, 0xffffffffu);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, black.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, white.data(), w * 4, 0);
+        bool cut = sceneCut(ctx.get(), net, a.view.get(), b.view.get(), 1000);
+        bool still = sceneCut(ctx.get(), net, a.view.get(), a.view.get(), 1000);
+        valid = valid && cut && !still;
+        emit(Json{{"kind", "scene_detector"}, {"plus", c.plusOptimizations},
+                   {"black_to_white_cut", cut}, {"identical_cut", still}});
+        auto first = rife426QualityPixels(w, h, 2, 0);
+        auto second = rife426QualityPixels(w, h, 2, 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+        net.previousPair = false;
+        for (int phase = 1; phase < 4; ++phase) {
+            interpolate(ctx.get(), fresh, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            auto expected = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            auto actual = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+            bool same = std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(float)) == 0;
+            valid = valid && same;
+            emit(Json{{"kind", "history_reset"}, {"plus", c.plusOptimizations}, {"phase", phase},
+                       {"bit_identical_to_fresh", same}, {"reset", "previousPair=false"}});
+        }
+    }
+    emit(Json{{"kind", "summary"}, {"numeric_and_reset_pass", valid}, {"frames", 18},
+               {"models_executed", Json::array({"rife-v4.26"})}, {"performance_measured", false},
+               {"other_backends_tested", false}});
+    if (!valid) {
+        return 105;
     }
     return 0;
 }

@@ -3733,6 +3733,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--self-test") {
             return testCore();
         }
+        if (mode == L"--quality-rife426") {
+            return testRife426Quality();
+        }
         if (mode == L"--model-test") {
             return testModels();
         }
@@ -3742,6 +3745,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
+        if (mode == L"--quality-rife426") {
+            fprintf(stderr, "%s\n", e.what());
+        }
         if (mode == L"--smoke" || mode == L"--self-test" || mode == L"--model-test" ||
             mode.starts_with(L"--fsr3-test")) {
             fprintf(stderr, "%s\n", e.what());
