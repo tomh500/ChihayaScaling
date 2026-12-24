@@ -13,6 +13,7 @@
 #include "Transfer.h"
 #include "Monitor.h"
 #include <numeric>
+#include <bit>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -25,7 +26,6 @@
 #include <iostream>
 #include <dwmapi.h>
 #include <fstream>
-#include <DirectXPackedVector.h>
 
 namespace chihaya {
 namespace {
@@ -3577,10 +3577,12 @@ int testRife426Quality(int sceneOnly) {
     check(device->GetAdapter(adapter.put()));
     DXGI_ADAPTER_DESC1 gpu{};
     check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
-    if (sceneOnly == 1) {
+    if (sceneOnly > 0) {
         emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
                    {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
-                   {"scene_only", true}, {"implementation_standard", 2147483647},
+                   {"scene_only", true}, {"scene_rounding_only", sceneOnly == 2},
+                   {"oracle", "D3D f32tof16 round-to-zero; positive normal UNORM8 or zero"},
+                   {"implementation_standard", 2147483647},
                    {"manifest_sha256", rife426QualityHash(manifest)}, {"weights_sha256", rife426QualityHash(weights)},
                    {"quality_verdict", "scene UINT transport correctness only; no interpolation or image-quality verdict"}});
         bool valid = true;
@@ -3619,6 +3621,9 @@ int testRife426Quality(int sceneOnly) {
                            {"weight_hash", net.weightHash}, {"uav_stride_bytes", stats.StructureByteStride}});
                 const int levels[] = {0, 255, 1, 71, 72};
                 for (int level : levels) {
+                    if (sceneOnly == 2 && level != 72) {
+                        continue;
+                    }
                     UINT color = 0xff000000u | UINT(level) | (UINT(level) << 8) | (UINT(level) << 16);
                     std::vector<UINT> pixels(w * h, color);
                     ctx->UpdateSubresource(b.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
@@ -3627,9 +3632,11 @@ int testRife426Quality(int sceneOnly) {
                     check(ctx->Map(net.readback.get(), 0, D3D11_MAP_READ, 0, &mapped));
                     UINT observed = *static_cast<const UINT *>(mapped.pData);
                     ctx->Unmap(net.readback.get(), 0);
-                    // 常值图先按原算法转 FP16；256 个相等二进制数的树形求和无舍入误差。
-                    float value = DirectX::PackedVector::XMConvertHalfToFloat(
-                        DirectX::PackedVector::XMConvertFloatToHalf(float(level) / 255));
+                    // D3D f32tof16 向零舍入；本例正 UNORM8 非零值都在 half 正规范围。
+                    // 23 位尾数截去低 13 位，随后 256 项相等二进制数的树形求和无舍入误差。
+                    float value = float(level) / 255;
+                    UINT bits = std::bit_cast<UINT>(value);
+                    value = std::bit_cast<float>(bits & 0xffffe000u);
                     UINT expected = UINT(value * 1000000.f);
                     bool expectedCut = expected > 280000;
                     bool ok = observed == expected && cut == expectedCut && net.mean == observed / 1000000.;
