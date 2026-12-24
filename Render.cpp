@@ -3385,10 +3385,10 @@ static std::vector<UINT> rife426QualityPixels(int w, int h, int scene, double sh
 
 static std::vector<float> rife426QualityRead(ID3D11DeviceContext *ctx, ID3D11Texture2D *source,
                                             ID3D11Texture2D *staging, int w, int h) {
+    std::vector<float> pixels(size_t(w) * h * 4);
     ctx->CopyResource(staging, source);
     D3D11_MAPPED_SUBRESOURCE data{};
     check(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &data));
-    std::vector<float> pixels(size_t(w) * h * 4);
     for (int y = 0; y < h; ++y) {
         std::memcpy(pixels.data() + size_t(y) * w * 4,
                     static_cast<const BYTE *>(data.pData) + y * data.RowPitch, size_t(w) * 16);
@@ -3421,6 +3421,8 @@ static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::v
     double sum = 0;
     double weight = 0;
     double center = 0;
+    double expectedWeight = 0;
+    double expectedCenter = 0;
     double minimum = 1;
     double maximum = 0;
     int nonfinite = 0;
@@ -3462,6 +3464,10 @@ static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::v
         if (predicted || expected) {
             ++combined;
         }
+        if (expected) {
+            expectedWeight += 1;
+            expectedCenter += i % w + 0.5;
+        }
         if (predicted) {
             weight += 1;
             center += i % w + 0.5;
@@ -3476,6 +3482,17 @@ static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::v
     if (weight > 0) {
         centroid = center / weight;
     }
+    Json expectedCentroid = nullptr;
+    Json centroidError = nullptr;
+    Json centroidAbsoluteError = nullptr;
+    if (expectedWeight > 0) {
+        expectedCentroid = expectedCenter / expectedWeight;
+        if (weight > 0) {
+            double delta = center / weight - expectedCenter / expectedWeight;
+            centroidError = delta;
+            centroidAbsoluteError = std::abs(delta);
+        }
+    }
     Json iou = nullptr;
     if (combined > 0) {
         iou = double(intersection) / combined;
@@ -3483,7 +3500,9 @@ static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::v
     return Json{{"nonfinite", nonfinite}, {"outside_0_1", outside}, {"alpha_error", alphaError},
                  {"minimum", minimum}, {"maximum", maximum}, {"mean_rgb", sum / n},
                  {"all_black", maximum <= 1e-6}, {"mae", absolute / n}, {"psnr_db", psnr},
-                 {"exact_truth", error == 0 && nonfinite == 0}, {"mask_iou", iou}, {"centroid_x", centroid}};
+                 {"exact_truth", error == 0 && nonfinite == 0}, {"mask_iou", iou}, {"centroid_x", centroid},
+                 {"expected_centroid_x", expectedCentroid}, {"centroid_error_px", centroidError},
+                 {"centroid_abs_error_px", centroidAbsoluteError}};
 }
 
 // FP16 被两个一组存入 float 槽；不能把槽的 32 位原码直接当作浮点数检查。
