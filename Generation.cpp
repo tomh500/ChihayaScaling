@@ -138,6 +138,49 @@ Json readJson(const fs::path &file) {
     return Json::parse(input);
 }
 
+// 均差以百万分之一为单位。直接写 uint，避免 asfloat 的次正规数被 FXC 优化成零。
+com_ptr<ID3DBlob> rife426SceneShader() {
+    const char *source = R"(
+Texture2D<float4> first : register(t0);
+Texture2D<float4> second : register(t1);
+SamplerState bilinear : register(s0);
+RWStructuredBuffer<uint> result : register(u0);
+cbuffer Step : register(b0) {
+    int op, dst, width, height;
+    int input0, input1, iw, ih;
+    int channels, stride, kernel, bias;
+    int slope, param, offset, count;
+    float scale, value, sx, sy;
+};
+groupshared float errors[256];
+[numthreads(16, 16, 1)]
+void rife426DiffUint(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex) {
+    uint2 size = uint2(iw, ih);
+    uint2 p = (id.xy * size + size / 2u) / 16u;
+    float2 uv = (p + .5) / size;
+    float3 a = f16tof32(f32tof16(first.SampleLevel(bilinear, uv, 0).rgb));
+    float3 b = f16tof32(f32tof16(second.SampleLevel(bilinear, uv, 0).rgb));
+    float3 d = abs(a - b);
+    errors[i] = (d.x + d.y + d.z) / 3;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint k = 128; k > 0; k >>= 1) {
+        if (i < k) {
+            errors[i] += errors[i + k];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (i == 0) {
+        result[0] = uint(saturate(errors[0] / 256) * 1000000);
+    }
+}
+)";
+    com_ptr<ID3DBlob> code, errors;
+    check(D3DCompile(source, std::strlen(source), "rife426DiffUint", nullptr, nullptr,
+                     "rife426DiffUint", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
+    return code;
+}
+
 std::string fileHash(const fs::path &file) {
     valid(fs::file_size(file) < 1024 * 1024);
     std::ifstream input(file, std::ios::binary);
@@ -1557,7 +1600,44 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
         const char *steps[] = {"compare", "cells", "movement", "summarize"};
         if (net.rife) {
             auto cs = shader("rifeDiff");
+            int sceneMode = 0;
+            if (cfg.model == "rife-v4.26") {
+                bool size = false;
+                if (width == 256 && height == 192 && cfg.factor == 4 && net.width == 256 && net.height == 192) {
+                    size = true;
+                }
+                if (width == 1280 && height == 720 && cfg.factor == 2 && net.width == 1280 && net.height == 704) {
+                    size = true;
+                }
+                if (size && cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+                    !cfg.hdr && !cfg.nativeHdr && !cfg.adaptive &&
+                    gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+                    net.weightHash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D") {
+                    int sceneCandidate = 1;
+                    wchar_t option[2]{};
+                    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_RIFE426_SCENE_UINT", option, 2);
+                    if (length == 1 && option[0] == L'0') {
+                        sceneCandidate = 0;
+                    }
+                    if (sceneCandidate == 1) {
+                        std::ifstream input(path / cfg.model / "manifest.json", std::ios::binary);
+                        std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                        if (sha256(text) == "1A94634A53BCF4402D16894CCBCCDF06A6AB6A24880E36904910779DD5601AC4") {
+                            sceneMode = 1;
+                        }
+                    }
+                }
+            }
+            if (sceneMode == 1) {
+                cs = rife426SceneShader();
+            }
             check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detector[0].put()));
+            // 私有诊断标签不改变 Network 布局；测试读取实际建图选中的着色器。
+            if (sceneMode == 1) {
+                const GUID tag{0x56460261, 0x820a, 0x4535, {0x97, 0xac, 0x41, 0x2e, 0x83, 0x42, 0x22, 0x01}};
+                const char *name = "rife426DiffUint";
+                check(net.detector[0]->SetPrivateData(tag, UINT(std::strlen(name) + 1), name));
+            }
         } else {
             for (int i = 0; i < 4; ++i) {
                 auto cs = shader(steps[i], false, IDR_SCENE);
