@@ -549,6 +549,35 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     return reply;
 }
 
+static int fg2ModeRebuild(const Config &c, const Network &net) {
+    int rebuild = 0;
+    if (c.implementationStandard == 2147483647 && c.fg && !c.frayxel && !c.fsrGenerate) {
+        if (c.model == "flyhighfg2") {
+            if (c.renderer == "dx11-enhanced") {
+                if (net.renderMode > 0) {
+                    rebuild = 1;
+                }
+                for (auto key : {L"CHIHAYA_FG2_PACK_NORMAL", L"CHIHAYA_FG2_PACK_PLUS",
+                                 L"CHIHAYA_FG2_PACK_TWO_NORMAL", L"CHIHAYA_FG2_PACK_TWO_PLUS"}) {
+                    wchar_t value[2]{};
+                    if (GetEnvironmentVariableW(key, value, 2) == 1 && value[0] == L'1') {
+                        rebuild = 1;
+                    }
+                }
+            }
+        }
+    }
+    return rebuild;
+}
+
+static Network loadFg2ModeGraph(ID3D11Device *d, int w, int h, const Config &motion, bool plus,
+                               const DXGI_ADAPTER_DESC1 *gpu) {
+    // motion.internal 是当前真实网格，不能退回会话最初请求的尺寸。
+    auto options = motion;
+    options.plusOptimizations = plus;
+    return loadNetwork(d, w, h, options, gpu);
+}
+
 // 只在帧边界改分派表，不重启捕获。编译期间 UI 可以继续点击，提交前再核对最后一次请求。
 static bool updateMode(Host &host, std::stop_token stop, Config &c, Network &net, auto prepare, auto commit) {
     if (host.requestedPlus == c.plusOptimizations) {
@@ -626,6 +655,128 @@ bool testSwitch() {
         },
         commit);
     return commits == 0 && !c.plusOptimizations;
+}
+
+static int testFg2ModeSwitch() {
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_NORMAL", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_PLUS", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_NORMAL", L"1");
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", L"1");
+    Config c(Json{{"fg", true}, {"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                  {"fast", true}, {"linear", true}, {"contrail", "off"}, {"static_hud", false},
+                  {"pin", false}, {"blend", "soft"}, {"internal", 240}, {"factor", 4},
+                  {"implementation_standard", 2147483647}});
+    c.plusOptimizations = false;
+    auto motion = c;
+    c.internal = 192;
+    DXGI_ADAPTER_DESC1 gpu{};
+    gpu.VendorId = 0x10de;
+    gpu.DeviceId = 0x2f04;
+    auto net = loadFg2ModeGraph(nullptr, 1280, 720, motion, false, &gpu);
+    if (net.renderMode != 3 || !fg2ModeRebuild(c, net)) {
+        return 110;
+    }
+    for (int standard : {100, 101, 102}) {
+        auto legacy = c;
+        legacy.implementationStandard = standard;
+        if (fg2ModeRebuild(legacy, net)) {
+            return 111;
+        }
+    }
+    Host host;
+    host.pause = true;
+    std::stop_source stop;
+    std::unique_ptr<Network> pending;
+    int commits = 0;
+    bool fail = false;
+    bool supersede = false;
+    bool cancel = false;
+    auto prepare = [&](const Config &next) {
+        if (fail) {
+            throw std::runtime_error("engine.streamInit");
+        }
+        pending = std::make_unique<Network>(
+            loadFg2ModeGraph(nullptr, 1280, 720, motion, next.plusOptimizations, &gpu));
+        if (supersede) {
+            ++host.plusRevision;
+            host.requestedPlus = false;
+        }
+        if (cancel) {
+            stop.request_stop();
+        }
+    };
+    auto commit = [&](const Config &next) {
+        net = std::move(*pending);
+        pending.reset();
+        motion.plusOptimizations = next.plusOptimizations;
+        ++commits;
+    };
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    net.previousPair = true;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 4 ||
+        net.height != 240 || net.previousPair || !host.pause || !c.plusOptimizations) {
+        return 112;
+    }
+    host.requestedPlus = false;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        net.height != 240 || !host.pause || c.plusOptimizations) {
+        return 113;
+    }
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    supersede = true;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 2 || c.plusOptimizations || host.requestedPlus || !host.pause) {
+        return 114;
+    }
+    pending.reset();
+    supersede = false;
+    fail = true;
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 2 || host.switchError != "engine.streamInit" || host.requestedPlus || !host.pause) {
+        return 115;
+    }
+    fail = false;
+    host.switchError.clear();
+    host.state.erase("switch_error");
+    // 仅普通候选开关存在时，Plus 必须重建为兼容图，随后还能切回普通候选。
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", nullptr);
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode ||
+        net.height != 240 || !c.plusOptimizations || !fg2ModeRebuild(c, net)) {
+        return 116;
+    }
+    host.requestedPlus = false;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        net.height != 240 || c.plusOptimizations || !host.pause) {
+        return 117;
+    }
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", L"1");
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    cancel = true;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 4 || c.plusOptimizations || !host.pause) {
+        return 118;
+    }
+    pending.reset();
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_NORMAL", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", nullptr);
+    Network legacy;
+    if (fg2ModeRebuild(c, legacy) || !fg2ModeRebuild(c, net)) {
+        return 119;
+    }
+    std::cout << Json{{"kind", "fg2_switch"}, {"cpu_graph_only", true}, {"simulated_device", gpu.DeviceId},
+                       {"pause_kept", true}, {"motion_height", net.height}, {"commits", commits},
+                       {"stale_discarded", true}, {"failure_kept_old", true}, {"stop_won", true},
+                       {"candidate_legacy_roundtrip", true}}.dump() << std::endl;
+    return 0;
 }
 
 // SDK 给出的是有效位图，不保证所有相位都有结果。首个相位优先，后续相位过期就跳过。
@@ -1519,6 +1670,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     // R3 的紧凑图会改变通道和权重，RIFE 的打包输入地址和显存大小也随模式变化。
     // 使用当前调度过的 motion.internal，避免切换时意外恢复初始分辨率。
     const bool rebuildGraph = c.fg && !c.frayxel && !c.fsrGenerate && (isFsfg(c.model) || isRife(c.model));
+    int rebuildFg2 = fg2ModeRebuild(c, net);
     std::unique_ptr<Network> pendingGraph;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
@@ -1539,6 +1691,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (native) {
                 output12->prepareModel(*pendingGraph);
             }
+        } else if (rebuildFg2) {
+            // 份额地址与像素入口成对切换，不能只替换卷积内核。
+            pendingGraph = std::make_unique<Network>(
+                loadFg2ModeGraph(d.get(), a.w, a.h, motion, next.plusOptimizations, &gpu));
         } else if (!native && c.fg) {
             prepareKernel(d.get(), net, convolutionMode(next));
         }
@@ -2751,6 +2907,9 @@ static int testFg2Preview() {
 }
 
 int testModels() {
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_SWITCH", nullptr, 0)) {
+        return testFg2ModeSwitch();
+    }
     if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_PACK", nullptr, 0)) {
         return testFg2Preview();
     }
