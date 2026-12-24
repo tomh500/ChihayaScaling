@@ -2,7 +2,7 @@ name: Windows CI
 on:
   push:
     branches: [base, dev]
-    paths: ['ci.txt', '.github/workflows/ci.yml', 'Package.ps1', 'PrepareFrayxel.ps1', '**/*.vcxproj', '**/*.hlsl', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
+    paths: ['ci.txt', '.github/workflows/ci.yml', 'Package.ps1', 'PrepareFrayxel.ps1', 'PrepareModels.ps1', 'NOTICE-Models.txt', 'tests/Parity.json', '**/*.vcxproj', '**/*.hlsl', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: tomh500/NinaUI
-          ref: 000a61c72f664070fce165965b8802f3a80ef751
+          ref: c3ba3b25490a24a89b15606bd607ea6c97f82335
           path: build/NinaUI
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -53,7 +53,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: getflyhigh/flyhigh-engine
-          ref: f1c4db41bcc291429d3142b73ff17f2dc55eb02a
+          ref: 29d7f9d0c2e9b38cbc64185a205af61a8af61aa8
           sparse-checkout: models
           path: build/flyhigh
           persist-credentials: false
@@ -62,7 +62,7 @@ jobs:
           $exe = ./tests/Product.ps1
           if (!(Test-Path build/flyhigh/models/flyhighfg.bin)) { throw 'Missing FlyHigh models' }
           $vk = Test-Path x64/Release/frayxel_vk.dll
-          ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk
+          ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk -AllModels "$($env:GITHUB_REF_NAME -eq 'dev')"
           $name = [IO.Path]::GetFileNameWithoutExtension($exe)
           Move-Item -LiteralPath "x64/Release/$name-win-x64.zip" -Destination nightly.zip
           $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd')

@@ -22,6 +22,7 @@ param(
     [switch]$IncludeVulkan,
     [switch]$Performance,
     [ValidateRange(1,12)][int]$PerformancePairs=5,
+    [ValidateSet(0,1)][int]$PerformanceStandard=0,
     [string]$PlayerEvidence="",
     [string]$BasedCandidate=""
 )
@@ -56,7 +57,8 @@ if ($AllRenderers) {
     if ($Performance) {
         & "$PSScriptRoot/Performance.ps1" -ReferenceEngine $ReferenceEngine -Report "$Report-performance.json" `
             -Candidate $exe -BasedCandidate $BasedCandidate -ComparePlus:($ComparePlus -or $ComparePlusPerformance) `
-            -IncludeVulkan:$IncludeVulkan -PlusOptimizations:$PlusOptimizations -RoundId $round -Pairs $PerformancePairs
+            -IncludeVulkan:$IncludeVulkan -PlusOptimizations:$PlusOptimizations -RoundId $round -Pairs $PerformancePairs `
+            -PerformanceStandard $PerformanceStandard
         if (!$PlusOptimizations) {
             $performanceRows=Get-Content -Raw -LiteralPath "$Report-performance.json" | ConvertFrom-Json
             foreach ($rendererName in 'dx12','dx11-enhanced','dx11') {
@@ -65,6 +67,18 @@ if ($AllRenderers) {
                     throw 'Missing or changed performance result'
                 }
                 if (!$row[0].performancePass) {$passedAll=$false}
+                if ($PerformanceStandard -eq 1) {
+                    if (!$row[0].equivalence.medianGpuMs.equivalent -or
+                        !$row[0].equivalence.outputFps.equivalent) {$passedAll=$false}
+                    if ($ComparePlusPerformance -or $ComparePlus) {
+                        $plusRow=@($performanceRows | Where-Object {$_.variant -eq 'plus' -and $_.name -eq $rendererName})
+                        if ($plusRow.Count -ne 1 -or $plusRow[0].round -ne $round -or
+                            $plusRow[0].sha256 -ne $candidateHash) {
+                            throw 'Missing or changed Plus performance result'
+                        }
+                        if (!$plusRow[0].performancePass) {$passedAll=$false}
+                    }
+                }
             }
         }
     }

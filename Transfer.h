@@ -8,6 +8,7 @@ namespace chihaya {
 using winrt::com_ptr;
 struct Lane {
     com_ptr<ID3D12Device> device;
+    com_ptr<ID3D12Device5> recovery;
     com_ptr<ID3D12Heap> heap;
     com_ptr<ID3D12Resource> buffer, shared;
     com_ptr<ID3D12CommandQueue> queue;
@@ -24,7 +25,9 @@ struct Transfer {
     UINT64 serial = 0;
     com_ptr<ID3D11Texture2D> staging;
     bool direct = false;
+    int copyImplementation = 1;
+    void (*copy)(Lane&, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, bool, UINT64){};
 };
-void prepare(Transfer&, ID3D11Device*, ID3D11Device*, ID3D11Texture2D*, bool);
+void prepare(Transfer&, ID3D11Device*, ID3D11Device*, ID3D11Texture2D*, bool, int standard = 1);
 void transferFrame(Transfer&, ID3D11DeviceContext*, ID3D11DeviceContext*, ID3D11Texture2D*, ID3D11Texture2D*);
 } // namespace chihaya

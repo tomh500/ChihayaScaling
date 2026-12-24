@@ -74,21 +74,31 @@
     <GitMetadata>$(MSBuildProjectDirectory)\.git</GitMetadata>
     <GitMetadata Condition="Exists('$(GitMetadata)') and !Exists('$(GitMetadata)\HEAD') and !$([System.IO.Directory]::Exists('$(GitMetadata)'))">$([System.IO.File]::ReadAllText('$(GitMetadata)').Trim().Replace('gitdir: ', ''))</GitMetadata>
     <GitHead Condition="Exists('$(GitMetadata)\HEAD')">$([System.IO.File]::ReadAllText('$(GitMetadata)\HEAD').Trim())</GitHead>
+    <GitCommonMetadata>$(GitMetadata)</GitCommonMetadata>
+    <GitCommonMetadata Condition="Exists('$(GitMetadata)\commondir')">$([System.IO.Path]::GetFullPath('$(GitMetadata)\$([System.IO.File]::ReadAllText('$(GitMetadata)\commondir').Trim())'))</GitCommonMetadata>
     <ProductBranch Condition="'$(ProductBranch)'=='' and $(GitHead.StartsWith('ref: refs/heads/'))">$(GitHead.Substring(16))</ProductBranch>
     <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
     <ReleaseVersion>0.1.2</ReleaseVersion>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
+    <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">Development</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
+    <AllModels Condition="'$(AllModels)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">true</AllModels>
+    <AllModels Condition="'$(AllModels)'==''">false</AllModels>
     <BuildRevision Condition="'$(GITHUB_ACTIONS)'=='true'">$(GITHUB_SHA)</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
+    <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'==''">$(GitHead)</BuildRevision>
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
+    <DisplayVersion Condition="'$(BuildChannel)'=='Development' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">Dev $(ReleaseVersion)+$(BuildRevision.Substring(0,7))</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
   <Target Name="PrepareFrayxel" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)PrepareFrayxel.ps1&quot; -Output &quot;$(OutDir).&quot; -Vulkan &quot;$(VULKAN_SDK)&quot; -Dxc &quot;$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\x64\dxc.exe&quot;" />
+  </Target>
+  <Target Name="PrepareModels" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64' and '$(AllModels)'=='true'">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)PrepareModels.ps1&quot; -Output &quot;$(OutDir)models&quot;" />
   </Target>
   <PropertyGroup>
     <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>
@@ -121,6 +131,11 @@
       <AdditionalManifestFiles>$(ProjectDir)ChihayaScaling.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
       <EnableDpiAwareness>PerMonitorHighDPIAware</EnableDpiAwareness>
     </Manifest>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(BuildChannel)'=='Nightly' or '$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/'))">
+    <ClCompile>
+      <PreprocessorDefinitions>CHI_PREVIEW_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -198,6 +213,9 @@
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
   </ItemDefinitionGroup>
+  <PropertyGroup>
+    <Glslang Condition="'$(Glslang)'=='' and Exists('$(MSBuildProjectDirectory)\build\shader-tools\x64-windows\tools\glslang\glslangValidator.exe')">$(MSBuildProjectDirectory)\build\shader-tools\x64-windows\tools\glslang\glslangValidator.exe</Glslang>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(VULKAN_SDK)'=='' and Exists('$(MSBuildProjectDirectory)\build\VulkanSDK\Include\vulkan\vulkan.h')">
     <VULKAN_SDK>$(MSBuildProjectDirectory)\build\VulkanSDK</VULKAN_SDK>
     <Glslang Condition="'$(Glslang)'=='' and Exists('$(VULKAN_SDK)\glslang')">$(VULKAN_SDK)\glslang</Glslang>
@@ -294,6 +312,10 @@
     <None Include="GenerationPlus.hlsl" />
     <None Include="nina.cpp" />
     <None Include="tests\Lanczos.cpp" />
+    <None Include="tests\Transfer.cpp" />
+    <None Include="tests\Verify.ps1" />
+    <None Include="PrepareModels.ps1" />
+    <None Include="NOTICE-Models.txt" />
     <ClCompile Include="Overlay.cpp" />
     <ClInclude Include="Overlay.h" />
     <ClCompile Include="Transfer.cpp" />
@@ -330,7 +352,7 @@
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
   <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(GITHUB_ACTIONS)'!='true'">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -Vulkan &quot;$(ChihayaVulkan)&quot; -FsrEnabled &quot;$(FsrEnabled)&quot;" />
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -Vulkan &quot;$(ChihayaVulkan)&quot; -FsrEnabled &quot;$(FsrEnabled)&quot; -AllModels &quot;$(AllModels)&quot;" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

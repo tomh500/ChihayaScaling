@@ -138,6 +138,14 @@ Json readJson(const fs::path &file) {
     return Json::parse(input);
 }
 
+std::string fileHash(const fs::path &file) {
+    valid(fs::file_size(file) < 1024 * 1024);
+    std::ifstream input(file, std::ios::binary);
+    valid(bool(input));
+    std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    return sha256(data);
+}
+
 // 上一对的 B 帧就是下一对的 A 帧。仅匹配依赖单帧的算子，并要求 B 的对应算子
 // 排在 A 后面，以免上一帧的结果在复用前被覆盖。
 std::map<int, int> encoderTwins(const Network &net) {
@@ -678,6 +686,33 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
+    int fg2Render = 0;
+    if (cfg.model == "flyhighfg2") {
+        if (cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11-enhanced" && !cfg.autotune &&
+            cfg.fast && net.linear && cfg.factor == 4 && passes == 1 && !cfg.hdr && !cfg.nativeHdr &&
+            !cfg.crosswind && !cfg.vernier && !cfg.contrail && !cfg.staticHud && !cfg.pin &&
+            !cfg.decisive && !cfg.coherent && cfg.regions.empty() &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240) {
+            if (sha256(raw) == "C17D9BAECFEEC664607677CEA5F69FF2D6400D68D8AF4BB8FA0137853DC14E67" &&
+                fileHash(path / "graph.json") == "21773EE4DD02F81D8D1EDAE806E7032462EF53F4A842B95170FFCBB1ED7ECA71" &&
+                fileHash(path / "flyhighfg.json") == "AEA723F2587EE531F4BC643FEA47B7B96EA0815D8739ED74DA6B1C612EFB0EA6") {
+                // 新份额图改变 softmax 与插值的先后次序，只在预览和独立实验开关下使用。
+                if (!cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_NORMAL")) {
+                    fg2Render = 1;
+                }
+                if (cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_PLUS")) {
+                    fg2Render = 2;
+                }
+                if (!cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_TWO_NORMAL")) {
+                    fg2Render = 3;
+                }
+                if (cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_TWO_PLUS")) {
+                    fg2Render = 4;
+                }
+            }
+        }
+    }
     bool r3Default = false;
     bool knownR3 = false;
     if (cfg.model == "fsfg-base") {
@@ -1283,6 +1318,50 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     render.a = flow.base;
     render.b = vis.base;
     render.channels = vis.c;
+    if (fg2Render == 1) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackNormalKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 1;
+    }
+    if (fg2Render == 2) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackPlusKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 2;
+    }
+    if (fg2Render == 3) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackTwoNormalKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 3;
+    }
+    if (fg2Render == 4) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackTwoPlusKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 4;
+    }
     render.param = -1;
     if (env.contains("R_t")) {
         render.param = env.at("R_t").base;
@@ -1494,6 +1573,18 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     if (net.rife) {
         entry = "rifeGenerate";
     }
+    if (net.renderMode == 1) {
+        entry = "generateFg2Normal";
+    }
+    if (net.renderMode == 2) {
+        entry = "generateFg2Plus";
+    }
+    if (net.renderMode == 3) {
+        entry = "generateFg2TwoNormal";
+    }
+    if (net.renderMode == 4) {
+        entry = "generateFg2TwoPlus";
+    }
     auto ps = shader(entry, true);
     check(d->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, net.generate.put()));
     D3D11_SAMPLER_DESC sd{};
@@ -1574,6 +1665,82 @@ bool testMatch(ID3D11Device *d, ID3D11DeviceContext *ctx) {
                 !nearValue(4 + dir, peak / sum)) {
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+bool testPackedVisibility(ID3D11Device *d, ID3D11DeviceContext *ctx, int mode) {
+    int w = 7;
+    int h = 5;
+    int n = w * h;
+    std::vector<float> data(n * 6);
+    for (int i = 0; i < n; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            data[c * n + i] = float((i * 17 + c * 23) % 41 - 20) * 0.25f;
+        }
+    }
+    data[0] = -10000;
+    data[n] = -10000;
+    data[2 * n] = -10000;
+    data[3 * n] = 10000;
+    data[1] = 0;
+    data[n + 1] = 0;
+    data[2 * n + 1] = 0;
+    data[3 * n + 1] = 0;
+    auto arena = buffer(d, UINT(data.size() * sizeof(float)), D3D11_BIND_UNORDERED_ACCESS);
+    ctx->UpdateSubresource(arena.get(), 0, nullptr, data.data(), 0, 0);
+    com_ptr<ID3D11UnorderedAccessView> output;
+    check(d->CreateUnorderedAccessView(arena.get(), nullptr, output.put()));
+    Args p;
+    p.w = w;
+    p.h = h;
+    p.dst = n * 4;
+    auto params = buffer(d, sizeof(p), D3D11_BIND_CONSTANT_BUFFER, &p);
+    const char *entry = "packFg2Normal";
+    if (mode == 2) {
+        entry = "packFg2Plus";
+    }
+    if (mode == 3) {
+        entry = "packFg2TwoNormal";
+    }
+    if (mode == 4) {
+        entry = "packFg2TwoPlus";
+    }
+    auto code = shader(entry);
+    com_ptr<ID3D11ComputeShader> cs;
+    check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, cs.put()));
+    auto cb = params.get();
+    auto uav = output.get();
+    ctx->CSSetShader(cs.get(), nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &cb);
+    ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    ctx->ClearState();
+    D3D11_BUFFER_DESC desc{UINT(data.size() * sizeof(float)), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ};
+    com_ptr<ID3D11Buffer> copy;
+    check(d->CreateBuffer(&desc, nullptr, copy.put()));
+    ctx->CopyResource(copy.get(), arena.get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(ctx->Map(copy.get(), 0, D3D11_MAP_READ, 0, &mapped));
+    std::memcpy(data.data() + 4 * n, static_cast<float *>(mapped.pData) + 4 * n, 2 * n * sizeof(float));
+    ctx->Unmap(copy.get(), 0);
+    for (int i = 0; i < n; ++i) {
+        double m = std::max(double(data[i]), std::max(double(data[n + i]), double(data[2 * n + i])));
+        double a = std::exp(data[i] - m);
+        double b = std::exp(data[n + i] - m);
+        double c = std::exp(data[2 * n + i] - m);
+        double s = a + b + c;
+        double m4 = std::max(m, double(data[3 * n + i]));
+        double e3 = std::exp(data[3 * n + i] - m4);
+        double held = e3 / (s * std::exp(m - m4) + e3);
+        if (held < 1.0 / 256.0) {
+            held = 0;
+        }
+        if (!std::isfinite(data[4 * n + i]) || !std::isfinite(data[5 * n + i]) ||
+            std::abs(data[4 * n + i] - (a + 0.5 * c) / s) > 0.000002 ||
+            std::abs(data[5 * n + i] - held) > 0.000002) {
+            return false;
         }
     }
     return true;
