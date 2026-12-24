@@ -117,6 +117,93 @@ com_ptr<ID3D11Buffer> buffer(ID3D11Device *d, UINT bytes, UINT flags, const void
     check(d->CreateBuffer(&desc, source, result.put()));
     return result;
 }
+// Pro DX11 私有候选，每次暂存八个输入通道。旧卷积及其他模型不编译此入口。
+com_ptr<ID3DBlob> fsfgProDx11OctShader() {
+    const char source[] = R"hlsl(
+StructuredBuffer<float4> weights : register(t2);
+RWStructuredBuffer<float> mem : register(u0);
+cbuffer Step : register(b0) {
+    int op, dst, w, h;
+    int a, b, iw, ih;
+    int channels, stride, kernel, bias;
+    int slope, param, offset, count;
+    float scale, value, sx, sy;
+};
+groupshared float pixels[8 * 6 * 34];
+groupshared float4 taps[8 * 8 * 9];
+float scalarWeight(uint i) {
+    return weights[i / 4][i % 4];
+}
+[numthreads(32, 8, 1)]
+void fsfgProDx11Oct(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint tid : SV_GroupIndex) {
+    int x = group.x * 32;
+    int y = group.y * 4;
+    int co = group.z * 32 + lane.y * 4;
+    int n = w * h;
+    float4 acc = 0;
+    if (co < count) {
+        [unroll] for (int k = 0; k < 4; ++k) {
+            acc[k] = scalarWeight(bias + co + k);
+        }
+    }
+    float4 acc0 = acc;
+    float4 acc1 = acc;
+    float4 acc2 = acc;
+    float4 acc3 = acc;
+    [loop] for (int ci = 0; ci < channels; ci += 8) {
+        for (uint i = tid; i < 8 * 6 * 34; i += 256) {
+            int px = x + i % 34 - 1;
+            int py = y + i / 34 % 6 - 1;
+            float v = 0;
+            if (px >= 0 && px < w && py >= 0 && py < h) {
+                v = mem[a + (ci + i / 204) * n + py * w + px];
+            }
+            pixels[i] = v;
+        }
+        for (uint j = tid; j < 8 * 8 * 9; j += 256) {
+            int bank = group.z * 8 + j / 72;
+            float4 v = 0;
+            if (bank * 4 < count) {
+                v = weights[kernel + (bank * channels + ci) * 9 + j % 72];
+            }
+            taps[j] = v;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        // ci、ky、kx 的顺序与旧分块一致，仅合并共享内存装载和两侧屏障。
+        [loop] for (int cj = 0; cj < 8; ++cj) {
+            [unroll] for (int k = 0; k < 9; ++k) {
+                int i = lane.x + cj * 204 + k / 3 * 34 + k % 3;
+                float4 v = taps[lane.y * 72 + cj * 9 + k];
+                acc0 += pixels[i] * v;
+                acc1 += pixels[i + 34] * v;
+                acc2 += pixels[i + 68] * v;
+                acc3 += pixels[i + 102] * v;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (x + int(lane.x) >= w || co >= count) {
+        return;
+    }
+    [unroll] for (int k = 0; k < 4; ++k) {
+        float4 v = float4(acc0[k], acc1[k], acc2[k], acc3[k]);
+        float gain = scalarWeight(slope + co + k);
+        int i = dst + (co + k) * n + y * w + x + lane.x;
+        [unroll] for (int r = 0; r < 4; ++r) {
+            if (v[r] < 0) {
+                v[r] *= gain;
+            }
+            mem[i + r * w] = v[r];
+        }
+    }
+}
+)hlsl";
+    com_ptr<ID3DBlob> code, errors;
+    check(D3DCompile(source, sizeof(source) - 1, "fsfgProDx11Oct", nullptr, nullptr,
+                     "fsfgProDx11Oct", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
+    return code;
+}
+
 com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = IDR_GENERATION) {
     auto res = FindResourceW(nullptr, MAKEINTRESOURCEW(resource), RT_RCDATA);
     com_ptr<ID3DBlob> code, errors;
@@ -219,7 +306,12 @@ void prepareKernel(ID3D11Device *d, Network &net, int i) {
     if (net.kernels[i]) {
         return;
     }
-    auto code = shader(graphKernels[i].name, false, graphKernels[i].resource);
+    com_ptr<ID3DBlob> code;
+    if (i == fsfgProDx11OctKernel) {
+        code = fsfgProDx11OctShader();
+    } else {
+        code = shader(graphKernels[i].name, false, graphKernels[i].resource);
+    }
     check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, net.kernels[i].put()));
 }
 
@@ -246,8 +338,16 @@ void selectKernel(Network &net, int mode) {
     net.r3UnitNodes = 0;
     net.r3TileNodes = 0;
     net.r3TileMode = 0;
+    net.proDx11OctNodes = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == fsfgProDx11OctKernel) {
+            step.shader = fsfgProDx11OctKernel;
+            step.x = (p.w + 31) / 32;
+            step.y = p.h / 4;
+            step.z = (p.count + 31) / 32;
+            return;
+        }
         // 独立入口与原卷积共用常量。切换仅改分派表，原卷积不承担实验分支和寄存器开销。
         if (step.candidate == rifePairKernel || step.candidate == litePairKernel) {
             int span = 8;
@@ -311,7 +411,9 @@ void selectKernel(Network &net, int mode) {
     };
     for (auto &step : net.plan) {
         select(step);
-        if (step.shader == r3QuadKernel) {
+        if (step.shader == fsfgProDx11OctKernel) {
+            ++net.proDx11OctNodes;
+        } else if (step.shader == r3QuadKernel) {
             net.r3TileMode = 3;
             ++net.r3TileNodes;
         } else if (step.shader == r3WideKernel) {
@@ -907,6 +1009,20 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             net.r3EnhancedTile = true;
         }
     }
+    int proDx11Oct = 0;
+    if (cfg.model == "fsfg-pro") {
+        if (cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+            cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de &&
+            gpu->DeviceId == 0x2f04 && width == 1280 && height == 720 && w == 424 && h == 240 &&
+            passes == 1 && cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr &&
+            !cfg.contrail && cfg.staticHud && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_PRO_DX11_OCT") &&
+            sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            sha256(graph.dump()) == "37FE94F29898D7E07A5194E20F52AA37D8DFF3341C65D796D71865B00DD3F9AC" &&
+            sha256(manifest.dump()) == "86388C18286349EC5CD3B934AB620621424DE1C06CF77630EF06EE58092BD836") {
+            proDx11Oct = 1;
+        }
+    }
     auto emit = [&](Args args, Tensor out, int shader = 0) {
         args.dst = out.base;
         args.w = out.w;
@@ -916,7 +1032,11 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-            if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+            if (proDx11Oct == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w >= 16 && out.h % 4 == 0 && out.c % 4 == 0 && args.channels % 8 == 0 &&
+                args.param == 0 && args.slope >= 0) {
+                net.plan.back().candidate = fsfgProDx11OctKernel;
+            } else if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.w >= 16 && out.h % 4 == 0 && out.c % 4 == 0 && args.channels % 2 == 0 &&
                 args.param == 0 && args.slope >= 0) {
                 if (tileR3 == 3 && args.channels % 4 == 0) {

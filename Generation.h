@@ -35,13 +35,15 @@ inline constexpr int fg2PackNormalKernel = 20;
 inline constexpr int fg2PackPlusKernel = 21;
 inline constexpr int fg2PackTwoNormalKernel = 22;
 inline constexpr int fg2PackTwoPlusKernel = 23;
+inline int fsfgProDx11OctKernel = 24;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
     {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
     {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}, {"rifePair"}, {"rifeCarry"},
     {"convolutionR3Row4", IDR_GENERATION_PLUS}, {"convolutionR3Unit"}, {"r3Refine", IDR_GENERATION_PLUS},
     {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"},
-    {"packFg2Normal"}, {"packFg2Plus"}, {"packFg2TwoNormal"}, {"packFg2TwoPlus"}};
+    {"packFg2Normal"}, {"packFg2Plus"}, {"packFg2TwoNormal"}, {"packFg2TwoPlus"},
+    {"fsfgProDx11Oct"}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
@@ -74,6 +76,7 @@ struct Network {
     bool r3EnhancedTile = false;
     int r3TileNodes = 0;
     int r3TileMode = 0;
+    int proDx11OctNodes = 0;
     int renderMode = 0;
     bool r3Refine = false;
     bool rifeCarry = false;

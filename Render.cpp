@@ -2340,6 +2340,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"r3_unit_nodes", net.r3UnitNodes},
                                             {"r3_tile_nodes", net.r3TileNodes},
                                             {"r3_tile_mode", net.r3TileMode},
+                                            {"pro_dx11_oct_nodes", net.proDx11OctNodes},
                                             {"r3_refine", net.r3Refine},
                                             {"rife_carry", net.rifeCarry},
                                             {"crosswind", c.crosswind},
