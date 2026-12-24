@@ -40,9 +40,9 @@ jobs:
         run: |
           vcpkg integrate install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows vulkan-loader:x64-windows 'glslang[tools]:x64-windows'
+          vcpkg install --classic --editable --overlay-ports=build/NinaUI/ports --x-install-root=build/vcpkg_installed 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows vulkan-loader:x64-windows 'glslang[tools]:x64-windows' directx-dxc:x64-windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($file in @('include/vulkan/vulkan.h','lib/vulkan-1.lib','tools/glslang/glslangValidator.exe')) {
+          foreach ($file in @('include/vulkan/vulkan.h','lib/vulkan-1.lib','tools/glslang/glslangValidator.exe','tools/directx-dxc/dxc.exe')) {
             if (!(Test-Path "build/vcpkg_installed/x64-windows/$file")) { throw "Missing Vulkan build input: $file" }
           }
           "VULKAN_SDK=$((Resolve-Path build/vcpkg_installed/x64-windows).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
