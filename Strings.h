@@ -271,7 +271,7 @@ inline constexpr Translation dictionary[] = {
     {"lsLater","Checks your local Steam installation. You can change this in Settings.","选择“试试”将检查本机 Steam 安装记录，之后可在设置中更改。"},
     {"lsNo","No thanks","不了"},{"lsYes","Try it","试试"},
     {"lsSetting","Lossless Scaling integration","启用 Lossless Scaling（小黄鸭）超分和插帧"},
-    {"lsReady","LS filters and LSFG models are available.","已加载小黄鸭，可选择 LS 系列超分滤镜和 LSFG 插帧模型"},
+    {"lsReady","Local Lossless Scaling library verified. Session compatibility is checked at start.","已验证本机小黄鸭库。所选模型、后端和设备的兼容性将在启动会话时检查。"},
     {"lsDisabled","Off. Steam will not be checked.","已关闭，不检查 Steam 安装记录"},
     {"lsChecking","Checking the local Steam installation…","正在检查本机 Steam 安装记录…"},
     {"lsSteamMissing","Steam installation not found.","未找到 Steam 安装目录"},

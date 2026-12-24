@@ -616,6 +616,51 @@ static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
 
 // NinaUI has no font or collapsed selection-height setter for native inputs.
 bool inputFocused(ui::Widget &widget) { return ui::native::handle(widget) == GetFocus(); }
+// NinaUI 尚未公开弹出列表宽度；用控件实际字体计算，避免长选项继承折叠框的窄宽度。
+// TODO: NinaUI 提供列表宽度接口后，改由公共控件接口处理。
+static void fitComboDropdown(HWND h) {
+    auto dc = GetDC(h);
+    if (!dc) {
+        return;
+    }
+    auto font = HFONT(SendMessageW(h, WM_GETFONT, 0, 0));
+    HGDIOBJ old{};
+    if (font) {
+        old = SelectObject(dc, font);
+    }
+    int width = 0;
+    int n = int(SendMessageW(h, CB_GETCOUNT, 0, 0));
+    for (int i = 0; i < n; ++i) {
+        int length = int(SendMessageW(h, CB_GETLBTEXTLEN, i, 0));
+        if (length < 0 || length > 32768) {
+            continue;
+        }
+        std::wstring text(length + 1, L'\0');
+        if (SendMessageW(h, CB_GETLBTEXT, i, LPARAM(text.data())) == CB_ERR) {
+            continue;
+        }
+        SIZE size{};
+        if (GetTextExtentPoint32W(dc, text.data(), length, &size)) {
+            width = std::max(width, int(size.cx));
+        }
+    }
+    if (old) {
+        SelectObject(dc, old);
+    }
+    ReleaseDC(h, dc);
+    int dpi = GetDpiForWindow(h);
+    width += MulDiv(44, dpi, 96);
+    RECT bounds{};
+    if (GetWindowRect(h, &bounds)) {
+        width = std::max(width, int(bounds.right - bounds.left));
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        int limit = int(monitor.rcWork.right - monitor.rcWork.left) - MulDiv(24, dpi, 96);
+        width = std::min(width, std::max(1, limit));
+    }
+    SendMessageW(h, CB_SETDROPPEDWIDTH, width, 0);
+}
 bool styleInput(ui::Widget &widget, bool dark) {
     auto hwnd = static_cast<HWND>(ui::native::handle(widget));
     wchar_t type[32]{};
@@ -648,6 +693,7 @@ bool styleInput(ui::Widget &widget, bool dark) {
         SendMessageW(hwnd, WM_SETFONT, WPARAM(font), TRUE);
     }
     if (combo) {
+        fitComboDropdown(hwnd);
         DWORD_PTR flags = dark;
         if (widget.position().y < 110) {
             flags |= 2;
@@ -699,6 +745,9 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
         (HIWORD(w) == CBN_DROPDOWN || HIWORD(w) == CBN_CLOSEUP || HIWORD(w) == CBN_SELCHANGE)) {
         DWORD_PTR flags{};
         auto child = reinterpret_cast<HWND>(l);
+        if (HIWORD(w) == CBN_DROPDOWN) {
+            fitComboDropdown(child);
+        }
         if (GetWindowSubclass(child, inputProc, 1, &flags)) {
             InvalidateRect(child, nullptr, FALSE);
         }
