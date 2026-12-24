@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: getflyhigh/flyhigh-engine
-          ref: 29d7f9d0c2e9b38cbc64185a205af61a8af61aa8
+          ref: a479905ddbced95299123f1a05d552112a1db800
           sparse-checkout: models
           path: build/flyhigh
           persist-credentials: false
