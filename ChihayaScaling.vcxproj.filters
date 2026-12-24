@@ -91,6 +91,10 @@
     <None Include="GenerationPlus.hlsl"><Filter>源文件</Filter></None>
     <None Include="nina.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Lanczos.cpp"><Filter>源文件</Filter></None>
+    <None Include="tests\Transfer.cpp"><Filter>源文件</Filter></None>
+    <None Include="tests\Verify.ps1"><Filter>源文件</Filter></None>
+    <None Include="PrepareModels.ps1"><Filter>源文件</Filter></None>
+    <None Include="NOTICE-Models.txt"><Filter>资源文件</Filter></None>
     <ClCompile Include="Overlay.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Overlay.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Transfer.cpp"><Filter>源文件</Filter></ClCompile>

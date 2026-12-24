@@ -27,6 +27,29 @@ int settingsProbe() {
     return 0;
 }
 int testCore() {
+    // 正式与草案标准保持稳定编号；未知或未来字段不能静默切换已保存的选择。
+    for (int standard : {100, 101, 102, 2147483647}) {
+        Json prefs = {{"ImplementationStandard", standard}, {"PlusOptimizations", false}};
+        prefs["PlusOptimizations"] = true;
+        auto restored = Json::parse(prefs.dump());
+        if (readImplementationStandard(restored.at("ImplementationStandard"), -1) != standard) {
+            return 188;
+        }
+        Config cfg({{"implementation_standard", standard}});
+        if (cfg.implementationStandard != standard) {
+            return 189;
+        }
+    }
+    for (Json value : {Json(nullptr), Json(true), Json("102"), Json(103), Json(-1), Json(102.5)}) {
+        if (readImplementationStandard(value, 102) != 102 ||
+            readImplementationStandard(value, 2147483647) != 2147483647) {
+            return 190;
+        }
+    }
+    Config implicitStandard(Json::object());
+    if (implicitStandard.implementationStandard != defaultImplementationStandard()) {
+        return 191;
+    }
     if (!testSwitch()) {
         return 106;
     }

@@ -19,6 +19,7 @@ void publish(Host& host, Json s) {
     if (s.contains("plus_optimizations") && !host.switchError.empty()) {
         s["switch_error"] = host.switchError;
     }
+    s["implementation_standard"] = host.implementationStandard;
     host.state = std::move(s);
 }
 
@@ -160,6 +161,16 @@ Json command(Host& host, const Json& r) {
             return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
         }
         Config cfg(r);
+        int standard = cfg.implementationStandard;
+        if (standard == 100) {
+            throw std::runtime_error("engine.standardUnavailable");
+        } else if (standard == 101) {
+            throw std::runtime_error("engine.standardUnavailable");
+        } else if (standard == 102) {
+            // 0.1.2 的计算、权重和渲染默认路径继续保留。
+        } else if (standard == 2147483647) {
+            // 工作草案只在各模型、后端自己的分支中准入新实现。
+        }
 
         if (cfg.hdr && cfg.dxgi) {
             throw std::runtime_error("engine.hdrWgc");
@@ -174,6 +185,7 @@ Json command(Host& host, const Json& r) {
         {
             std::lock_guard lock(host.mutex);
             host.usingLossless = cfg.lossless();
+            host.implementationStandard = cfg.implementationStandard;
             host.requestedPlus = cfg.plusOptimizations;
             host.switchError.clear();
             ++host.plusRevision;

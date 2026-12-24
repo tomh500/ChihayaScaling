@@ -549,12 +549,38 @@ void saveProfile(const fs::path &path, const Json &profile) {
     saveDocument(path, settings(profile));
 }
 
+int defaultImplementationStandard() {
+#ifdef CHI_PREVIEW_BUILD
+    return 2147483647;
+#else
+    return 102;
+#endif
+}
+
+int readImplementationStandard(const Json& value, int fallback) {
+    if (value.is_number_integer()) {
+        if (value == 100) {
+            return 100;
+        } else if (value == 101) {
+            return 101;
+        } else if (value == 102) {
+            return 102;
+        } else if (value == 2147483647) {
+            return 2147483647;
+        }
+        // 0.1.3 发布前不启用：else if (value == 103) { return 103; }
+    }
+    return fallback;
+}
+
 Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
-    implementationStandard = j.value("implementation_standard", 102);
-    require(implementationStandard == 100 || implementationStandard == 101 || implementationStandard == 102 ||
-            implementationStandard == 2147483647);
+    implementationStandard = defaultImplementationStandard();
+    if (j.contains("implementation_standard")) {
+        implementationStandard = readImplementationStandard(j.at("implementation_standard"), -1);
+        require(implementationStandard >= 0);
+    }
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000}) {
         crop = j.at("crop");
     }

@@ -3,6 +3,7 @@
 #include "Ui.h"
 #include "Strings.h"
 #include "Monitor.h"
+#include <NinaModern>
 #include <set>
 #include <map>
 #include <objbase.h>
@@ -121,6 +122,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     }
     bool alternateTerms = appSettings.value("AlternateTerms", Json(false)) == true;
+    // 正式版缺省使用最新正式标准，开发版缺省使用工作草案；已保存的选择优先。
+    int implementationStandard = readImplementationStandard(
+        appSettings.value("ImplementationStandard", Json(nullptr)), defaultImplementationStandard());
+    // 后续任何偏好保存都必须一并带上标准，防止第二次启动隐式改变选择。
+    appSettings["ImplementationStandard"] = implementationStandard;
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
@@ -223,6 +229,32 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return ui::Color{channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue)};
     };
     auto style = [&](ui::Button &b, bool primary = false) {
+        int buttonStandard = implementationStandard;
+        if (buttonStandard == 2147483647 && !annotateJapanese) {
+            ui::modern::Theme theme;
+            theme.surface = surface;
+            if (b.position().y == 72) {
+                theme.surface = background;
+            }
+            theme.accent = accent;
+            theme.foreground = ink;
+            theme.on_accent = ui::colors::white;
+            if (dark) {
+                theme.on_accent = background;
+            }
+            theme.font = {face, 14, false, ui::TextAlign::Center};
+            theme.radius = 6;
+            theme.border = border;
+            theme.shadow = ui::colors::transparent;
+            theme.shadow_offset = 0;
+            theme.frame_clock = ui::FrameClock::Display;
+            auto role = ui::modern::Style::Standard;
+            if (primary) {
+                role = ui::modern::Style::Accent;
+            }
+            ui::modern::apply(b, role, theme, win.backend());
+            return;
+        }
         b.on_paint(
             [&, primary, fade = Transition{}, press = Transition{}](ui::Canvas &c, const ui::ButtonPaint &s) mutable {
                 float over = float(s.enabled && s.hovered), down = float(s.enabled && s.pressed);
@@ -297,6 +329,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     terminology.hide();
     ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, tr("focusStart"));
     ui::CheckBox plus(form, tr("plusAcceleration"));
+    ui::ComboBox standard(form, choices({"standard010", "standard011", "standard012", "standardPreview"}));
+    int standardIndex = 3;
+    if (implementationStandard == 100) {
+        standardIndex = 0;
+    } else if (implementationStandard == 101) {
+        standardIndex = 1;
+    } else if (implementationStandard == 102) {
+        standardIndex = 2;
+    }
+    standard.value(standardIndex);
+    ui::set_tooltip(standard, tr("standardNextStart"));
     plus.checked(appSettings["PlusOptimizations"]);
     autoCrop.checked(appSettings["AutoCrop"]);
     focusStart.checked(appSettings["FocusStart"]);
@@ -1124,13 +1167,15 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(right, 334 + dy, autoCrop);
             field(right, 376 + dy, "countdown", countdown, 108);
             field(right, 418 + dy, "closeAction", closeAction, 204);
-            panel(left, 492 + dy, 254, "experimental", both);
+            panel(left, 492 + dy, 338, "experimental", both);
             label(40, 545 + dy, 720, plus.text());
             place(plus, 784, 540 + dy, 48);
             label(40, 582 + dy, 792, tr("algorithmHint"), 13);
             label(40, 636 + dy, 710, tr("lsSetting"), 16);
             place(lsEnabled, 784, 632 + dy, 48);
             label(40, 672 + dy, 792, tr(lsStatus), 13);
+            label(40, 716 + dy, 792, tr("implementationStandard"));
+            place(standard, 40, 748 + dy, 792);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form, {ui::fixed(endOfPage, bottom + 16)}, {0, 0});
@@ -1235,6 +1280,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         lsMode.enabled(edit && useLsfg());
         lsFixed.enabled(edit && useLsfg() && selectedModel == lsfg2Index);
         lsEnabled.enabled(edit && !checkingLsfg);
+        standard.enabled(edit);
         plus.enabled(!ls || edit);
         bool fsr = amdActive();
         if (fsr && !fx) {
@@ -1753,6 +1799,24 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(e.what()));
         }
     });
+    standard.on_change([&] {
+        int next = 2147483647;
+        if (standard.value() == 0) {
+            next = 100;
+        } else if (standard.value() == 1) {
+            next = 101;
+        } else if (standard.value() == 2) {
+            next = 102;
+        }
+        if (!savePreference("ImplementationStandard", next)) {
+            standard.value(standardIndex);
+            return;
+        }
+        implementationStandard = next;
+        standardIndex = standard.value();
+        styleButtons();
+        form.redraw();
+    });
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) {
             focusStart.checked(appSettings["FocusStart"]);
@@ -1763,6 +1827,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         themeIndex = index;
         theme.value(index);
         palette();
+        styleButtons();
         titleTheme(win, dark);
         if (editor) {
             themeCrop(*editor, dark);
@@ -1886,6 +1951,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(foreground, choices({"focusTarget"}));
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
+        replaceLabels(standard, choices({"standard010", "standard011", "standard012", "standardPreview"}));
+        ui::set_tooltip(standard, tr("standardNextStart"));
+        styleButtons();
         replaceLabels(closeAction, choices({"askClose", "toTray", "exitApp"}));
         replaceLabels(presetChoice, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
         replaceLabels(model, choices({"classicModel", "fullModel", "lightModel"}));
@@ -2831,6 +2899,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto r = request(cfg);
         r["auto_crop"] = autoCrop.checked() && !r["dxgi"].get<bool>() && r["crop"].is_null();
         r["plus_optimizations"] = plus.checked();
+        r["implementation_standard"] = implementationStandard;
         auto &item = targets.at(target->value() - 1);
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
@@ -3480,6 +3549,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         return lsfgHost(mode.substr(lsPrefix.size()));
     }
     try {
+        if (mode == L"--standards") {
+            std::cout << Json{{"default", defaultImplementationStandard()},
+                              {"latest_release", 102},
+                              {"standards", Json::array({
+                                  {{"id", 100}, {"release", "0.1.0"}, {"fluxscale", "0.2.4"}, {"available", false}},
+                                  {{"id", 101}, {"release", "0.1.1"}, {"fluxscale", "0.2.8"}, {"available", false}},
+                                  {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
+                                  {{"id", 2147483647}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
+                              })}}.dump() << std::endl;
+            return 0;
+        }
         if (mode == L"--engine") {
             return engineMain();
         }

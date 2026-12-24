@@ -38,6 +38,8 @@ inline const LosslessFilter* lsFilter(int id) {
 Json settings(const Json& profile = Json::object());
 Json preset(Json profile, int index);
 Json request(const Json& profile);
+int defaultImplementationStandard();
+int readImplementationStandard(const Json& value, int fallback);
 Json readDocument(const fs::path& path, size_t limit);
 void saveDocument(const fs::path& path, const Json& document);
 std::string profileYaml(const Json& profile);

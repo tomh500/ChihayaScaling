@@ -55,6 +55,7 @@ struct Host {
     std::shared_ptr<struct VulkanDevice> vulkan;
 #endif
     bool usingLossless = false;
+    int implementationStandard = defaultImplementationStandard();
     fs::path lsfgLibrary; // set by the UI only after an opt-in and a successful probe
     std::jthread worker;
 };

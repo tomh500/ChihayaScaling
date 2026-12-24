@@ -1106,7 +1106,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (c.hdr) {
             remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
-        prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2);
+        int transferImplementation = 0;
+        if (c.implementationStandard == 2147483647) {
+            transferImplementation = 1;
+        }
+        prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2, transferImplementation);
     }
     POINT location{};
     if (sscanf_s(c.screen.c_str(), "%ld,%ld", &location.x, &location.y) == 2) {
