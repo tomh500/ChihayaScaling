@@ -552,6 +552,9 @@ void saveProfile(const fs::path &path, const Json &profile) {
 Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
+    implementationStandard = j.value("implementation_standard", 102);
+    require(implementationStandard == 100 || implementationStandard == 101 || implementationStandard == 102 ||
+            implementationStandard == 2147483647);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000}) {
         crop = j.at("crop");
     }

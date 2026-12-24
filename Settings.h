@@ -56,6 +56,7 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
+    int implementationStandard;
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }
