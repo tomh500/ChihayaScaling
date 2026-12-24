@@ -1914,7 +1914,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(e.what()));
         }
     });
-    standard.on_change([&] {
+    bool standardPending = false;
+    auto changeStandard = [&](int index) {
         Json nextProfile = snapshot(false);
         if (implementationStandard == 100) {
             nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
@@ -1922,11 +1923,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
         }
         int next = 2147483647;
-        if (standard.value() == 0) {
+        if (index == 0) {
             next = 100;
-        } else if (standard.value() == 1) {
+        } else if (index == 1) {
             next = 101;
-        } else if (standard.value() == 2) {
+        } else if (index == 2) {
             next = 102;
         }
         if ((next == 100 || next == 101) && (originalPriority || changingPriority.valid())) {
@@ -1939,7 +1940,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         implementationStandard = next;
-        standardIndex = standard.value();
+        standardIndex = index;
         apply(nextProfile);
         if (implementationStandard == 100) {
             ui::set_tooltip(standard, tr("engine.standardUnavailable"));
@@ -1953,7 +1954,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         styleButtons();
         layout();
+        standard.value(standardIndex);
         form.redraw();
+    };
+    standard.on_change([&] {
+        // 选择通知仍在原生弹层调用栈内；此时 hide/重排会取消弹层并回滚显示值。
+        // 只登记请求，由 UI 计时器在弹层关闭后统一刷新，Escape 使用最终原生选择。
+        standardPending = true;
     });
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) {
@@ -3506,6 +3513,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto timer = ui::start_timer(100, [&, sample = 0]() mutable {
         if (!win.valid() || picking) {
             return;
+        }
+        if (standardPending && !inputExpanded(standard)) {
+            int index = standard.value();
+            standardPending = false;
+            if (index >= 0 && index != standardIndex) {
+                changeStandard(index);
+            }
         }
         finishLsfg();
         if (changingPriority.valid() &&

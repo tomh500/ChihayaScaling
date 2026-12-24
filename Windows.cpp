@@ -616,6 +616,10 @@ static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
 
 // NinaUI has no font or collapsed selection-height setter for native inputs.
 bool inputFocused(ui::Widget &widget) { return ui::native::handle(widget) == GetFocus(); }
+// NinaUI 尚未公开下拉展开状态，集中在平台适配层查询，避免刷新时取消原生选择。
+bool inputExpanded(ui::ComboBox &widget) {
+    return SendMessageW(static_cast<HWND>(ui::native::handle(widget)), CB_GETDROPPEDSTATE, 0, 0) != 0;
+}
 // NinaUI 尚未公开弹出列表宽度；用控件实际字体计算，避免长选项继承折叠框的窄宽度。
 // TODO: NinaUI 提供列表宽度接口后，改由公共控件接口处理。
 static void fitComboDropdown(HWND h) {

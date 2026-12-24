@@ -36,6 +36,7 @@ struct Transition {
     float sample(float value, float milliseconds = 160);
 };
 bool inputFocused(ui::Widget&);
+bool inputExpanded(ui::ComboBox&);
 struct RegionEdit;
 void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
 void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
