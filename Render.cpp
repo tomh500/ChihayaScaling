@@ -3578,6 +3578,15 @@ int testRife426Quality(int sceneOnly) {
     DXGI_ADAPTER_DESC1 gpu{};
     check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
     if (sceneOnly > 0) {
+        const char *selector = "preview-default-uint";
+        wchar_t choice[2]{};
+        DWORD choiceLength = GetEnvironmentVariableW(L"CHIHAYA_RIFE426_SCENE_UINT", choice, 2);
+        if (choiceLength == 1 && choice[0] == L'0') {
+            selector = "explicit-legacy";
+        }
+        if (choiceLength == 1 && choice[0] == L'1') {
+            selector = "explicit-uint";
+        }
         emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
                    {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
                    {"scene_only", true}, {"scene_rounding_only", sceneOnly == 2},
@@ -3617,7 +3626,7 @@ int testRife426Quality(int sceneOnly) {
                 valid = valid && selected && stats.StructureByteStride == 4;
                 emit(Json{{"kind", "dispatch"}, {"plus", c.plusOptimizations}, {"w", w}, {"h", h}, {"factor", factor},
                            {"internal_w", net.width}, {"internal_h", net.height}, {"detector", name},
-                           {"selector", "CHIHAYA_RIFE426_SCENE_UINT=1"}, {"candidate_selected", selected},
+                           {"selector", selector}, {"candidate_selected", selected},
                            {"weight_hash", net.weightHash}, {"uav_stride_bytes", stats.StructureByteStride}});
                 const int levels[] = {0, 255, 1, 71, 72};
                 for (int level : levels) {

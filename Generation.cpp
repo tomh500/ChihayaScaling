@@ -1612,12 +1612,19 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
                 if (size && cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
                     !cfg.hdr && !cfg.nativeHdr && !cfg.adaptive &&
                     gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
-                    net.weightHash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D" &&
-                    experiment(L"CHIHAYA_RIFE426_SCENE_UINT")) {
-                    std::ifstream input(path / cfg.model / "manifest.json", std::ios::binary);
-                    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-                    if (sha256(text) == "1A94634A53BCF4402D16894CCBCCDF06A6AB6A24880E36904910779DD5601AC4") {
-                        sceneMode = 1;
+                    net.weightHash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D") {
+                    int sceneCandidate = 1;
+                    wchar_t option[2]{};
+                    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_RIFE426_SCENE_UINT", option, 2);
+                    if (length == 1 && option[0] == L'0') {
+                        sceneCandidate = 0;
+                    }
+                    if (sceneCandidate == 1) {
+                        std::ifstream input(path / cfg.model / "manifest.json", std::ios::binary);
+                        std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                        if (sha256(text) == "1A94634A53BCF4402D16894CCBCCDF06A6AB6A24880E36904910779DD5601AC4") {
+                            sceneMode = 1;
+                        }
                     }
                 }
             }
