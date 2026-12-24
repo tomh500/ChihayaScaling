@@ -924,7 +924,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panels.push_back({{x, y}, {w, h}});
             bottom = std::max(bottom, y + h);
             if (title) {
-                label(x + 16, y + 14, w - 80, tr(title), 18);
+                int titleWidth = w - 80;
+                float titleSize = 18;
+                if (section == 0 && std::string_view(title) == "generation") {
+                    titleWidth = 140;
+                    titleSize = 15;
+                }
+                label(x + 16, y + 14, titleWidth, tr(title), titleSize);
             }
         };
         auto field = [&](int x, int y, const char *key, ui::Widget &item, int width = 216) {
