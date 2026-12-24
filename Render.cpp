@@ -2461,6 +2461,63 @@ int testModels() {
     if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-pro")) {
         models.emplace_back("fsfg-pro", false);
     }
+    // 四倍输出会多次读取同一中点图。跳过一对后，旧编码特征和轨迹都不能泄漏到下一对。
+    for (int mode = 0; mode < 4; ++mode) {
+        bool plus = mode % 2 != 0;
+        bool fast = mode >= 2;
+        Config c(Json{{"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                      {"fast", fast}, {"linear", true}, {"contrail", "mouse"}, {"static_hud", false}});
+        c.plusOptimizations = plus;
+        auto net = loadNetwork(d.get(), w, h, c);
+        auto fresh = loadNetwork(d.get(), w, h, c);
+        auto s = pipeline(d.get(), c, w, h, w, h);
+        if (!net.linear || !net.trajectory || !net.phaseStart) {
+            return 88;
+        }
+        if (fast && net.carried.empty()) {
+            return 90;
+        }
+        for (int i = 0; i < 2; ++i) {
+            pattern(a, 88 + 16 * i);
+            pattern(b, 104 + 16 * i);
+            for (int phase = 1; phase < 4; ++phase) {
+                interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h,
+                            phase, 4);
+            }
+            net.previousPair = true;
+        }
+        // 与产品循环相同，未生成的一对仅使 previousPair 失效，不清空整块模型内存。
+        net.previousPair = false;
+        pattern(a, 40);
+        pattern(b, 56);
+        for (int phase = 1; phase < 4; ++phase) {
+            interpolate(ctx.get(), fresh, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            ctx->CopyResource(staging.get(), result.texture.get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            std::vector<BYTE> reference(w * h * 4);
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(reference.data() + y * w * 4, static_cast<BYTE *>(data.pData) + y * data.RowPitch, w * 4);
+            }
+            ctx->Unmap(staging.get(), 0);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            ctx->CopyResource(staging.get(), result.texture.get());
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            bool same = true;
+            for (int y = 0; y < h; ++y) {
+                auto row = static_cast<BYTE *>(data.pData) + y * data.RowPitch;
+                if (std::memcmp(row, reference.data() + y * w * 4, w * 4) != 0) {
+                    same = false;
+                }
+            }
+            ctx->Unmap(staging.get(), 0);
+            if (!same) {
+                return 89;
+            }
+        }
+    }
+    pattern(a, 88);
+    pattern(b, 104);
     for (auto name : {"rife-v4.22-lite", "rife-v4.26"}) {
         if (!fs::exists(fs::path(exe).parent_path() / "models" / name)) {
             continue;
@@ -2653,6 +2710,13 @@ int testModels() {
             auto values = static_cast<UINT *>(mapped.pData);
             bool locked = (values[80 * w + 90] & 512) != 0;
             bool clean = values[30 * w + 90] == 0;
+            if (i == 1) {
+                for (UINT j = 0; j < bd.ByteWidth / sizeof(UINT); ++j) {
+                    if (values[j] != 0) {
+                        clean = false;
+                    }
+                }
+            }
             ctx->Unmap(copy.get(), 0);
             if (!clean || locked != (i == 0)) {
                 return 57 + id;
