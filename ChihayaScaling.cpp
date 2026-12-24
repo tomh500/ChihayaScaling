@@ -1952,6 +1952,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             ui::set_tooltip(start, "");
         }
         styleButtons();
+        layout();
         form.redraw();
     });
     focusStart.on_click([&] {
