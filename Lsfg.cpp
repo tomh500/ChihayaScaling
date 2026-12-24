@@ -255,6 +255,8 @@ struct Channel {
     int model{}, factor{}, osd{}, latency{}, queue{}, flowScale{100};
     int scaling{}, subtype{}, sharpness{};
     int dllLifetime{};
+    int requestWait{};
+    HANDLE requestEvent{};
     float target{}, ratio{};
     bool supports4{}, fast{}, adaptive{}, clip{}, nosync{}, vrr{}, hdr{}, dxgi{}, followRefresh{};
     bool fill{};
@@ -302,6 +304,7 @@ int hostSession(Channel& c) {
     std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(release)> module(dll, release);
     if (!modern) {
         c.dllLifetime = 0;
+        c.requestWait = 0;
     }
     if (c.dllLifetime == 1 && modern) {
         // 隔离进程仍会先后关闭 STA 与进程 MTA。COM 清理可能调用 DLL 中的代码，
@@ -467,9 +470,18 @@ int hostSession(Channel& c) {
             }
         }
         // 父进程退出和窗口消息共用一次等待，保留轮询停止请求的超时上限。
-        DWORD wake = MsgWaitForMultipleObjects(1, &parentHandle, FALSE, 30, QS_ALLINPUT);
-        if (wake != WAIT_TIMEOUT && wake != WAIT_OBJECT_0 + 1) {
-            break;
+        if (c.requestWait == 1) {
+            // 请求值先写入共享区，再唤醒消息线程。事件只合并通知，最新值仍以共享区为准。
+            HANDLE handles[]{parentHandle, c.requestEvent};
+            DWORD wake = MsgWaitForMultipleObjects(2, handles, FALSE, 30, QS_ALLINPUT);
+            if (wake != WAIT_TIMEOUT && wake != WAIT_OBJECT_0 + 1 && wake != WAIT_OBJECT_0 + 2) {
+                break;
+            }
+        } else {
+            DWORD wake = MsgWaitForMultipleObjects(1, &parentHandle, FALSE, 30, QS_ALLINPUT);
+            if (wake != WAIT_TIMEOUT && wake != WAIT_OBJECT_0 + 1) {
+                break;
+            }
         }
     }
     // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
@@ -500,8 +512,8 @@ View mapChannel(HANDLE file) {
     return View(static_cast<Channel*>(MapViewOfFile(file, FILE_MAP_WRITE, 0, 0, sizeof(Channel))), UnmapViewOfFile);
 }
 
-// Only pass this channel to the child. In particular, do not inherit engine protocol pipes.
-winrt::handle launch(HANDLE channel) {
+// Only pass this channel and its optional control event to the child, never engine protocol pipes.
+winrt::handle launch(HANDLE channel, HANDLE requestEvent = nullptr) {
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof startup;
     SIZE_T bytes{};
@@ -514,9 +526,14 @@ winrt::handle launch(HANDLE channel) {
     auto exe = program(GetCurrentProcessId());
     auto cmd = std::format(L"\"{}\" --lsfg-host {}", exe.native(), reinterpret_cast<uintptr_t>(channel));
     PROCESS_INFORMATION process{};
+    HANDLE handles[]{channel, requestEvent};
+    SIZE_T count = 1;
+    if (requestEvent) {
+        count = 2;
+    }
     bool ok =
-        UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &channel,
-                                  sizeof channel, nullptr, nullptr) &&
+        UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+                                  count * sizeof(HANDLE), nullptr, nullptr) &&
         CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
                        nullptr, nullptr, &startup.StartupInfo, &process);
     DeleteProcThreadAttributeList(startup.lpAttributeList);
@@ -681,13 +698,21 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             }
         }
         if (cfg->implementationStandard == 2147483647) {
+            // 候选控制等待默认关闭。仅显式诊断本轮候选，不写入用户配置或改变旧标准。
+            wchar_t value[2]{};
+            int requestWait = 0;
+            if (GetEnvironmentVariableW(L"CHIHAYA_LS_REQUEST_WAIT", value, 2) == 1 && value[0] == L'1') {
+                requestWait = 1;
+            }
             if (cfg->model == "lsfg") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;
+                    c.requestWait = requestWait;
                 }
             } else if (cfg->model == "lsfg4") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;
+                    c.requestWait = requestWait;
                 }
             }
         }
@@ -708,7 +733,17 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         c.queue = cfg->queue - 1;
         c.latency = cfg->latency;
     }
-    auto child = launch(file.get());
+    winrt::handle requestEvent;
+    if (c.requestWait == 1) {
+        requestEvent.attach(CreateEventW(&attributes, FALSE, FALSE, nullptr));
+        if (requestEvent) {
+            c.requestEvent = requestEvent.get();
+        } else {
+            // 事件创建失败只回退本次控制等待，不改变模型和已选择的模块生命周期。
+            c.requestWait = 0;
+        }
+    }
+    auto child = launch(file.get(), requestEvent.get());
     if (!child) {
         return WorkerFailed;
     }
@@ -721,6 +756,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 return;
             }
             channel.stop = true;
+            if (channel.requestWait == 1) {
+                SetEvent(channel.requestEvent);
+            }
             if (WaitForSingleObject(process, 500) == WAIT_TIMEOUT) {
                 TerminateProcess(process, WorkerFailed);
                 WaitForSingleObject(process, 1000);
@@ -738,6 +776,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (!c.stop && (stop.stop_requested() || (host && host->pause))) {
             pausing = !stop.stop_requested();
             c.stop = true;
+            if (c.requestWait == 1) {
+                SetEvent(c.requestEvent);
+            }
             deadline = GetTickCount64() + 500;
             if (host) {
                 deadline += 2500;
@@ -756,6 +797,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (requested != hidden) {
             hidden = requested;
             c.hide = hidden;
+            if (c.requestWait == 1) {
+                SetEvent(c.requestEvent);
+            }
         }
         Report r{c.state, c.width, c.height, c.outWidth, c.outHeight};
         auto now = GetTickCount64();
@@ -806,6 +850,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         generation["model"] = model;
         generation["fast"] = c.fast;
         generation["host_dll_lifetime"] = c.dllLifetime;
+        generation["host_request_wait"] = c.requestWait;
         publish(*host, std::move(sample));
     }
     DWORD code{};
