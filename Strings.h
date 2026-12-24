@@ -39,6 +39,8 @@ inline constexpr Translation dictionary[] = {
     {"engine.standardUnavailable","This historical standard has not been restored in this build.",
      "此开发包尚未恢复该历史标准的完整执行链，请选择 0.1.2 或预览标准。"},
     {"standardNextStart","Applies when the next session starts","下次启动会话时生效"},
+    {"standardPriorityActive","Restore GPU priority before selecting this historical standard.",
+     "请先关闭 GPU 优先级设置并等待恢复，再选择该历史标准。"},
     {"plusAcceleration","New performance-optimized algorithm (Beta)","为性能优化的新算法（实验）"},
     {"algorithmHint", "Off uses the reference algorithm. On uses the experimental performance optimizations.",
      "关闭时使用原版算法，开启后使用自研性能优化算法。"},

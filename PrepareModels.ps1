@@ -1,5 +1,6 @@
 param([Parameter(Mandatory)][string]$Output)
 $ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $spec=Get-Content -LiteralPath "$PSScriptRoot/tests/Parity.json" -Raw | ConvertFrom-Json
 $Output=[IO.Path]::GetFullPath($Output)
 New-Item -ItemType Directory -Path $Output -Force | Out-Null
@@ -30,7 +31,7 @@ function Export-Models([string]$Revision,[string[]]$Files) {
     try {
         git -C $PSScriptRoot -c core.eol=lf archive --format=zip "--output=$zip" $Revision -- @Files
         if ($LASTEXITCODE) {throw "Cannot export model snapshot $Revision"}
-        Expand-Archive -LiteralPath $zip -DestinationPath $temp
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip,$temp)
         foreach ($file in $Files) {
             $relative=$file.Substring(7)
             $path=Join-Path $Output $relative
@@ -80,7 +81,7 @@ $folder=$archive.Substring(0,$archive.Length-4)
 try {
     git -C $PSScriptRoot -c core.eol=lf archive --format=zip "--output=$archive" $licenseRevision LICENSE
     if ($LASTEXITCODE) {throw 'Cannot export FSFG license'}
-    Expand-Archive -LiteralPath $archive -DestinationPath $folder
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive,$folder)
     Copy-Item -LiteralPath (Join-Path $folder 'LICENSE') -Destination $license -Force
 } finally {
     $build=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'build'))+[IO.Path]::DirectorySeparatorChar

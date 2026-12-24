@@ -99,6 +99,7 @@ if ($Stage -eq 'Plan') {
     Write-Host '  -Stage Short   core, model, FSR and UI smoke checks'
     Write-Host '  -Stage Full    one complete 200-case round on each DirectX backend, paired performance and Vulkan performance'
     Write-Host '  -Stage Matrix  per-model normal/Plus performance on supported backends'
+    Write-Host 'Matrix reports GPU targets and confidence intervals separately; it does not certify player experience or image quality.'
     Write-Host 'Full and Matrix require -ReferenceEngine <FluxScale 0.2.9 engine.exe>.'
     Write-Host 'Completed checks with identical binaries, models, scripts, GPU/driver, display and options are skipped.'
     Write-Host 'Use -Force only to request another round. Old reports are always kept.'
@@ -120,7 +121,7 @@ if ($Stage -eq 'Short') {
             $invoke=@{ReferenceEngine=$ReferenceEngine;Configuration=$Configuration;AllRenderers=$true
                 Capture=@('wgc','dxgi','wgc-cpu','wgc-d3d12','wgc-full','dxgi-full','wgc-hdr','wgc-independent')
                 Images=$true;Motion=$true;CursorWarp=$true;Scenes=$true;Ui=$true;Performance=$true
-                ComparePlusPerformance=$true;IncludeVulkan=$true;PerformancePairs=$Pairs
+                ComparePlusPerformance=$true;IncludeVulkan=$true;PerformancePairs=$Pairs;PerformanceStandard=1
                 RequireBase=$true;Report=(Join-Path $folder 'parity')}
             if ($PlayerEvidence) {$invoke.PlayerEvidence=$PlayerEvidence}
             & "$PSScriptRoot/Parity.ps1" @invoke
@@ -149,9 +150,21 @@ if ($Stage -eq 'Short') {
             Invoke-Verification "$($current.model)-$($current.renderer)" {
                 param($folder)
                 $invoke=@{ReferenceEngine=$ReferenceEngine;Candidate=$candidate;Report=(Join-Path $folder 'performance.json')
-                    ModelOnly=$true;Renderer=$current.renderer;Pairs=$Pairs}
+                    ModelOnly=$true;Renderer=$current.renderer;Pairs=$Pairs;PerformanceStandard=1}
                 if ($current.model -eq 'fsfg-base') {$invoke.FsfgHeight=240} else {$invoke.Model=$current.model}
                 & "$PSScriptRoot/Performance.ps1" @invoke
+                $rows=@(Get-Content -LiteralPath $invoke.Report -Raw | ConvertFrom-Json)
+                if (@($rows | Where-Object {$_.variant -in 'base','plus'}).Count -ne 2) {
+                    throw 'Missing ordinary/Plus performance rows'
+                }
+                if (@($rows | Where-Object {$_.performancePass -eq $false}).Count) {
+                    throw 'At least one model performance gate failed; inspect the paired report'
+                }
+                if ($current.renderer -ne 'vulkan' -and !$current.model.StartsWith('rife-')) {
+                    if (@($rows | Where-Object {$_.variant -in 'base','plus' -and $null -eq $_.performancePass}).Count) {
+                        throw 'Missing valid paired GPU target result'
+                    }
+                }
             }
         }
     }

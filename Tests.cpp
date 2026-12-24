@@ -50,6 +50,27 @@ int testCore() {
     if (implicitStandard.implementationStandard != defaultImplementationStandard()) {
         return 191;
     }
+    Json modern = settings({{"FrameEngine", 3}, {"FluxModel", 2}, {"FrameModel", 6}, {"MotionSize", 9},
+                            {"Filter", 7}, {"FxMode", 5}, {"Crosswind", true}, {"NativeHdr", true},
+                            {"UnknownFutureOption", 17}});
+    Json old100 = standardSettings(modern, 100);
+    if (old100["FrameEngine"] != 0 || old100["FrameModel"] != 1 || old100["MotionSize"] != 0 ||
+        old100["Filter"] != 1 || old100["Crosswind"] != false || old100["NativeHdr"] != false ||
+        modern["FluxModel"] != 2 || modern["FxMode"] != 5) {
+        return 212;
+    }
+    Json old101 = standardSettings(modern, 101);
+    if (old101["FluxModel"] != 0 || old101["FxMode"] != 0 || old101["FrameEngine"] != 3) {
+        return 213;
+    }
+    Json edited = old100;
+    edited["Strength"] = 61;
+    Json restoredProfile = restoreStandardSettings(modern, old100, edited);
+    if (restoredProfile["Strength"] != 61 || restoredProfile["FluxModel"] != 2 ||
+        restoredProfile["FxMode"] != 5 || restoredProfile["UnknownFutureOption"] != 17 ||
+        standardSettings(modern, 102) != modern || standardSettings(modern, 2147483647) != modern) {
+        return 214;
+    }
     if (!testSwitch()) {
         return 106;
     }

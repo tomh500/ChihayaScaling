@@ -1414,6 +1414,41 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         remove.enabled(edit && custom);
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
+        priority.enabled(!changingPriority.valid());
+        priorityLevel.enabled(!changingPriority.valid());
+        int standard100 = int(implementationStandard == 100);
+        int standard101 = int(implementationStandard == 101);
+        if (standard100) {
+            frameEngine.enabled(false);
+            fluxModel.enabled(false);
+            rifeModel.enabled(false);
+            lsEnabled.enabled(false);
+            for (auto box : {&fxVersion, &fxMode, &fxBackend, &anchor}) {
+                box->enabled(false);
+            }
+            for (auto box : {&fxWide, &fxPixel, &tune, &crosswind, &vernier, &nativeHdr, &ladder,
+                             &warmup, &slicePair, &evenSource, &halfFast, &autoSpread, &arrival}) {
+                box->enabled(false);
+            }
+            priority.enabled(false);
+            priorityLevel.enabled(false);
+            start.enabled(false);
+        } else if (standard101) {
+            if (fx) {
+                hdr.enabled(false);
+                nativeHdr.enabled(false);
+            }
+            priority.enabled(false);
+            priorityLevel.enabled(false);
+            start.enabled(false);
+        }
+        if (standard100 || standard101) {
+            ui::set_tooltip(standard, tr("engine.standardUnavailable"));
+            ui::set_tooltip(start, tr("engine.standardUnavailable"));
+        } else {
+            ui::set_tooltip(standard, tr("standardNextStart"));
+            ui::set_tooltip(start, "");
+        }
         pause.enabled(running && !deadline);
         auto shown = [&](ui::Widget *box) {
             return std::find(visible.begin(), visible.end(), box) != visible.end();
@@ -1555,8 +1590,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         next["Regions"] = editHud.areas;
         return settings(next);
     };
+    Json standardOriginal = Json::object();
+    Json standardShown = Json::object();
+    auto snapshotProfile = [&](bool normalize) {
+        Json s = snapshot(normalize);
+        if (implementationStandard == 100) {
+            s = restoreStandardSettings(standardOriginal, standardShown, s);
+        } else if (implementationStandard == 101) {
+            s = restoreStandardSettings(standardOriginal, standardShown, s);
+        }
+        return s;
+    };
     auto read = [&] {
-        cfg = snapshot(true);
+        cfg = snapshotProfile(true);
     };
     // Compare only the fields a preset actually changes. Device bindings,
     // hotkeys and other per-game preferences do not invalidate a preset.
@@ -1573,8 +1619,62 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             presetChoice.value(index);
         }
     };
+    auto standardChoices = [&] {
+        auto frameItems = frameChoices().items;
+        auto filterItems = filterChoices().items;
+        auto fluxItems = choices({"FSFG Base R3", "FSFG Lite R3", "FSFG Pro R3"}).items;
+        auto fxItems = choices({"fixed2", "fixed3", "fixed4", "fixed5", "fixed6", "adaptive"}).items;
+        auto motionItems = choices({"followFast", "motionAuto", "height360", "height480", "height600", "height800",
+                                    "motionNative", "height288", "height240", "height192"}).items;
+#ifndef NINA_HAS_COMBO_ITEM_ENABLED
+        if (implementationStandard == 100) {
+            frameItems.resize(1);
+            filterItems.resize(7);
+            motionItems.resize(7);
+        } else if (implementationStandard == 101) {
+            fluxItems.resize(2);
+            fxItems.resize(3);
+        }
+#endif
+        frameEngine.items(std::move(frameItems));
+        filter.items(std::move(filterItems));
+        fluxModel.items(std::move(fluxItems));
+        fxMode.items(std::move(fxItems));
+        motion.items(std::move(motionItems));
+#ifdef NINA_HAS_COMBO_ITEM_ENABLED
+        // 草案接口保持原始索引，禁用项可见，鼠标和键盘共用库内提交屏障。
+        for (auto box : {&frameEngine, &filter, &fluxModel, &fxMode, &motion}) {
+            int n = int(box->items().size());
+            for (int i = 0; i < n; ++i) {
+                ui::set_item_enabled(*box, i, true);
+            }
+        }
+        if (implementationStandard == 100) {
+            int n = int(frameEngine.items().size());
+            for (int i = 1; i < n; ++i) {
+                ui::set_item_enabled(frameEngine, i, false);
+            }
+            n = int(filter.items().size());
+            for (int i = 7; i < n; ++i) {
+                ui::set_item_enabled(filter, i, false);
+            }
+            n = int(motion.items().size());
+            for (int i = 7; i < n; ++i) {
+                ui::set_item_enabled(motion, i, false);
+            }
+        } else if (implementationStandard == 101) {
+            ui::set_item_enabled(fluxModel, 2, false);
+            int n = int(fxMode.items().size());
+            for (int i = 3; i < n; ++i) {
+                ui::set_item_enabled(fxMode, i, false);
+            }
+        }
+#endif
+    };
     auto apply = [&](Json s) {
-        cfg = settings(s);
+        standardOriginal = settings(s);
+        standardChoices();
+        cfg = standardSettings(s, implementationStandard);
         editHud.areas = Json::array();
         if (cfg["Regions"].is_array()) {
             editHud.areas = cfg["Regions"];
@@ -1709,6 +1809,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 
         update();
         syncPreset();
+        standardShown = snapshot(false);
         form.redraw();
         win.redraw();
     };
@@ -1800,6 +1901,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     });
     standard.on_change([&] {
+        Json nextProfile = snapshot(false);
+        if (implementationStandard == 100) {
+            nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
+        } else if (implementationStandard == 101) {
+            nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
+        }
         int next = 2147483647;
         if (standard.value() == 0) {
             next = 100;
@@ -1808,12 +1915,28 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (standard.value() == 2) {
             next = 102;
         }
+        if ((next == 100 || next == 101) && (originalPriority || changingPriority.valid())) {
+            standard.value(standardIndex);
+            showInfo(tr("standardPriorityActive"));
+            return;
+        }
         if (!savePreference("ImplementationStandard", next)) {
             standard.value(standardIndex);
             return;
         }
         implementationStandard = next;
         standardIndex = standard.value();
+        apply(nextProfile);
+        if (implementationStandard == 100) {
+            ui::set_tooltip(standard, tr("engine.standardUnavailable"));
+            ui::set_tooltip(start, tr("engine.standardUnavailable"));
+        } else if (implementationStandard == 101) {
+            ui::set_tooltip(standard, tr("engine.standardUnavailable"));
+            ui::set_tooltip(start, tr("engine.standardUnavailable"));
+        } else {
+            ui::set_tooltip(standard, tr("standardNextStart"));
+            ui::set_tooltip(start, "");
+        }
         styleButtons();
         form.redraw();
     });
@@ -1972,6 +2095,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                                        "motionNative", "height288", "height240", "height192"}));
         replaceLabels(quality, choices({"srCustom", "srQuality", "srBalanced", "srFast"}));
         replaceLabels(filter, filterChoices());
+        standardChoices();
         replaceLabels(api, choices({"wgc", "desktop"}));
         replaceLabels(full, choices({"preview", "fullscreen"}));
         replaceLabels(ratio, choices({"fit", "one", "half", "two", "integer"}));
@@ -2148,7 +2272,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return true;
         }
         try {
-            auto next = snapshot(false);
+            auto next = snapshotProfile(false);
             if (next != pendingDefault) {
                 pendingDefault = next;
                 changedAt = GetTickCount64();
@@ -2288,7 +2412,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             }
             if (!i && !dir.empty() && !smoke) {
                 if (exists) {
-                    savedDefault = pendingDefault = snapshot(false);
+                    savedDefault = pendingDefault = snapshotProfile(false);
                 } else {
                     savedDefault = pendingDefault = nullptr;
                 }
@@ -2655,6 +2779,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (filter.value() < 0) {
             cfg["Filter"] = selectedFilter;
         }
+        standardChoices();
         changed();
         layout();
     };
@@ -2698,6 +2823,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!silent || !checkingLsfg) {
             showInfo(tr(lsStatus));
         }
+        update();
         if (section == 6) {
             layout();
         }
@@ -2723,6 +2849,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (section == 6) {
             layout();
         }
+        update();
         if (code || !silentCheck) {
             std::string message = tr(lsStatus);
             if (code) {

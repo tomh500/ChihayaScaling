@@ -20,7 +20,11 @@ if ($FsrEnabled -eq 'true') {
 
 # Package only the three known models. A partial model install is a build error.
 $models = Join-Path $PSScriptRoot 'build/flyhigh/models'
-if (!(Test-Path -LiteralPath $models)) { $models = Join-Path $out 'models' }
+if ($AllModels -eq 'true') {
+    $models = Join-Path $out 'models'
+} elseif (!(Test-Path -LiteralPath $models)) {
+    $models = Join-Path $out 'models'
+}
 if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
     foreach ($file in 'models.json','WEIGHTS_LICENSE.md','README.md') {
         $files["models/$file"] = Join-Path $models $file

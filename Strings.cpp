@@ -18,6 +18,7 @@ static const Words japanese = {
     {"standardPreview", "プレビュー - 最新 ChihayaScaling 作業草案 (FluxScale Latest)"},
     {"engine.standardUnavailable", "この開発版では過去の標準をまだ完全に復元していません。0.1.2 またはプレビューを選んでください。"},
     {"standardNextStart", "次のセッション開始時に適用"},
+    {"standardPriorityActive", "GPU 優先度を元に戻してから過去の標準を選んでください。"},
     {"plusAcceleration", "高速化のための新アルゴリズム（試験機能）"},
     {"algorithmHint", "オフでは元のアルゴリズムを、オンでは独自の最適化を使用します。"},
     {"focusStart", "5 秒後に最前面のウィンドウを取得"},

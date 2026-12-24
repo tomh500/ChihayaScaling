@@ -549,6 +549,58 @@ void saveProfile(const fs::path &path, const Json &profile) {
     saveDocument(path, settings(profile));
 }
 
+Json standardSettings(const Json& profile, int standard) {
+    Json s = settings(profile);
+    // 这里只限制界面能力；完整历史执行链恢复前，引擎仍明确拒绝旧标准。
+    if (standard == 100) {
+        s["FrameEngine"] = 0;
+        if (s["FrameModel"] > 2) {
+            s["FrameModel"] = 1;
+        }
+        if (s["Filter"] > 6) {
+            s["Filter"] = 1;
+        }
+        if (s["MotionSize"] > 6) {
+            s["MotionSize"] = 0;
+        }
+        for (auto key : {"Fsr3Upscale", "Fsr3Generate", "FxWide", "FxPixel", "Autotune",
+                         "Crosswind", "Vernier", "NativeHdr", "Ladder", "Warmup", "SlicePair",
+                         "EvenSource", "HalfFast", "AutoSpread", "Arrival"}) {
+            s[key] = false;
+        }
+        for (auto key : {"FluxModel", "RifeModel", "FxMode", "FxVersion", "FxBackend", "AnchorMode"}) {
+            s[key] = 0;
+        }
+    } else if (standard == 101) {
+        if (s["FluxModel"] > 1) {
+            s["FluxModel"] = 0;
+        }
+        if (s["FxMode"] > 2) {
+            s["FxMode"] = 0;
+        }
+        if (s["FrameEngine"] == 1) {
+            s["Hdr"] = false;
+            s["NativeHdr"] = false;
+        }
+    } else if (standard == 102) {
+        // 0.1.2 已发布能力。
+    } else if (standard == 2147483647) {
+        // 最新草案只在独立实现入口选择新增算法。
+    }
+    return s;
+}
+
+Json restoreStandardSettings(const Json& original, const Json& shown, const Json& edited) {
+    Json s = original;
+    // 只合并用户在受限界面实际改过的字段，保留被屏蔽的新参数和未知字段。
+    for (auto& [key, value] : edited.items()) {
+        if (!shown.contains(key) || shown.at(key) != value) {
+            s[key] = value;
+        }
+    }
+    return s;
+}
+
 int defaultImplementationStandard() {
 #ifdef CHI_PREVIEW_BUILD
     return 2147483647;

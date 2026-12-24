@@ -74,6 +74,8 @@
     <GitMetadata>$(MSBuildProjectDirectory)\.git</GitMetadata>
     <GitMetadata Condition="Exists('$(GitMetadata)') and !Exists('$(GitMetadata)\HEAD') and !$([System.IO.Directory]::Exists('$(GitMetadata)'))">$([System.IO.File]::ReadAllText('$(GitMetadata)').Trim().Replace('gitdir: ', ''))</GitMetadata>
     <GitHead Condition="Exists('$(GitMetadata)\HEAD')">$([System.IO.File]::ReadAllText('$(GitMetadata)\HEAD').Trim())</GitHead>
+    <GitCommonMetadata>$(GitMetadata)</GitCommonMetadata>
+    <GitCommonMetadata Condition="Exists('$(GitMetadata)\commondir')">$([System.IO.Path]::GetFullPath('$(GitMetadata)\$([System.IO.File]::ReadAllText('$(GitMetadata)\commondir').Trim())'))</GitCommonMetadata>
     <ProductBranch Condition="'$(ProductBranch)'=='' and $(GitHead.StartsWith('ref: refs/heads/'))">$(GitHead.Substring(16))</ProductBranch>
     <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
@@ -86,6 +88,7 @@
     <AllModels Condition="'$(AllModels)'==''">false</AllModels>
     <BuildRevision Condition="'$(GITHUB_ACTIONS)'=='true'">$(GITHUB_SHA)</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
+    <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'==''">$(GitHead)</BuildRevision>
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Development' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">Dev $(ReleaseVersion)+$(BuildRevision.Substring(0,7))</DisplayVersion>
