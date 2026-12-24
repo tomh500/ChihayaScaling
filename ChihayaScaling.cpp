@@ -1083,11 +1083,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(left, 552, nativeHdr);
             panel(left, 624, 96, nullptr, both);
             toggleRow(left, 636, priority);
-            place(priorityLevel, 300, 636, 144);
+            place(priorityLevel, 460, 636, 216);
             int level = gpuPriority();
             constexpr const char *levels[]{"gpuIdle", "gpuBelow", "gpuNormal", "gpuAbove", "gpuHigh", "gpuRealtime"};
             if (level >= 0 && level < 6) {
-                label(460, 641, 372, "GPU: " + tr(levels[level]));
+                label(692, 641, 140, "GPU: " + tr(levels[level]));
             }
             if (priorityNotice.empty()) {
                 label(40, 680, 792, tr("gpuPriorityHelp"), 13);
@@ -1173,15 +1173,23 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(right, 334 + dy, autoCrop);
             field(right, 376 + dy, "countdown", countdown, 108);
             field(right, 418 + dy, "closeAction", closeAction, 204);
-            panel(left, 492 + dy, 338, "experimental", both);
-            label(40, 545 + dy, 720, plus.text());
-            place(plus, 784, 540 + dy, 48);
-            label(40, 582 + dy, 792, tr("algorithmHint"), 13);
-            label(40, 636 + dy, 710, tr("lsSetting"), 16);
-            place(lsEnabled, 784, 632 + dy, 48);
-            label(40, 672 + dy, 792, tr(lsStatus), 13);
-            label(40, 716 + dy, 792, tr("implementationStandard"));
-            place(standard, 40, 748 + dy, 792);
+            panel(left, 492 + dy, 152, "implementationStandard", both);
+            place(standard, 40, 544 + dy, 792);
+            const char *standardStatus = "standardNextStart";
+            if (implementationStandard == 100) {
+                standardStatus = "engine.standardUnavailable";
+            } else if (implementationStandard == 101) {
+                standardStatus = "engine.standardUnavailable";
+            }
+            label(40, 588 + dy, 792, tr(standardStatus), 13);
+            panel(left, 660 + dy, 114, nullptr, both);
+            label(40, 681 + dy, 720, plus.text(), 16);
+            place(plus, 784, 676 + dy, 48);
+            label(40, 718 + dy, 792, tr("algorithmHint"), 13);
+            panel(left, 790 + dy, 118, nullptr, both);
+            label(40, 811 + dy, 710, tr("lsSetting"), 16);
+            place(lsEnabled, 784, 806 + dy, 48);
+            label(40, 848 + dy, 792, tr(lsStatus), 13);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form, {ui::fixed(endOfPage, bottom + 16)}, {0, 0});
@@ -1906,7 +1914,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(e.what()));
         }
     });
-    standard.on_change([&] {
+    trackInputSelection(standard);
+    auto changeStandard = [&](int index) {
         Json nextProfile = snapshot(false);
         if (implementationStandard == 100) {
             nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
@@ -1914,11 +1923,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             nextProfile = restoreStandardSettings(standardOriginal, standardShown, nextProfile);
         }
         int next = 2147483647;
-        if (standard.value() == 0) {
+        if (index == 0) {
             next = 100;
-        } else if (standard.value() == 1) {
+        } else if (index == 1) {
             next = 101;
-        } else if (standard.value() == 2) {
+        } else if (index == 2) {
             next = 102;
         }
         if ((next == 100 || next == 101) && (originalPriority || changingPriority.valid())) {
@@ -1931,7 +1940,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             return;
         }
         implementationStandard = next;
-        standardIndex = standard.value();
+        standardIndex = index;
         apply(nextProfile);
         if (implementationStandard == 100) {
             ui::set_tooltip(standard, tr("engine.standardUnavailable"));
@@ -1944,8 +1953,20 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             ui::set_tooltip(start, "");
         }
         styleButtons();
+        layout();
+        standard.value(standardIndex);
         form.redraw();
-    });
+    };
+    auto flushStandard = [&] {
+        auto selected = takeInputSelection(standard);
+        if (!selected) {
+            return;
+        }
+        int index = *selected;
+        if (index >= 0 && index != standardIndex) {
+            changeStandard(index);
+        }
+    };
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) {
             focusStart.checked(appSettings["FocusStart"]);
@@ -2298,6 +2319,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::optional<ui::Button> minimize, exitButton;
     Tray tray;
     tray.quit = [&] {
+        flushStandard();
         saveDefault(true);
         host.worker.request_stop();
         app.quit();
@@ -2331,6 +2353,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (picking) {
             return;
         }
+        flushStandard();
         if (closeMode == 2) {
             tray.quit();
             return;
@@ -3149,6 +3172,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     };
     auto toggle = [&](bool boundGame = false, const Json *hotkeyTarget = nullptr) {
+        flushStandard();
         try {
             if (running) {
                 deadline = 0;
@@ -3498,6 +3522,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!win.valid() || picking) {
             return;
         }
+        flushStandard();
         finishLsfg();
         if (changingPriority.valid() &&
             changingPriority.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {

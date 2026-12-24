@@ -247,7 +247,7 @@ static const Words japanese = {
     {"lsNo", "いいえ"},
     {"lsYes", "試す"},
     {"lsSetting", "Lossless Scaling 連携"},
-    {"lsReady", "LS フィルターと LSFG モデルを選択できます。"},
+    {"lsReady", "ローカルの Lossless Scaling ライブラリを確認しました。モデルとデバイスの互換性は開始時に確認します。"},
     {"lsDisabled", "オフ。Steam の情報を確認しません。"},
     {"lsChecking", "Steam のインストール情報を確認中…"},
     {"lsSteamMissing", "Steam が見つかりません。"},
