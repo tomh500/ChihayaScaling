@@ -264,8 +264,22 @@ struct Channel {
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
     // 1/2: Activate；3/4: UnInit；5/6: FreeLibrary；7/8: COM 公寓关闭前后。
     std::atomic<int> shutdownStage{};
+    std::atomic<int> requestSignals{}, requestSignalFailures{}, requestWakes{};
+    std::atomic<int> startupForeground{-1}, readyForeground{-1}, readyReason{}, readyWaitMs{};
+    std::atomic<int64_t> readyPresentStart{-1}, readyPresentEnd{-1};
 };
-static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free &&
+              std::atomic<int64_t>::is_always_lock_free);
+
+void notifyRequest(Channel& c) {
+    if (c.requestWait == 1) {
+        if (SetEvent(c.requestEvent)) {
+            ++c.requestSignals;
+        } else {
+            ++c.requestSignalFailures;
+        }
+    }
+}
 
 void waitForDxgiOutput(Channel& c, HANDLE parent);
 
@@ -431,12 +445,18 @@ int hostSession(Channel& c) {
             if (!alive(hwnd, c.pid) || c.stop) {
                 return Ok;
             }
+            if (c.requestWait == 1) {
+                c.startupForeground = GetForegroundWindow() == hwnd;
+            }
             if (!activate(hwnd)) {
                 return InitFailed;
             }
             arrangeBackdrop = modern && c.dxgi;
             if (arrangeBackdrop) {
                 waitForDxgiOutput(c, parent.get());
+            }
+            if (c.requestWait == 1) {
+                c.readyForeground = GetForegroundWindow() == hwnd;
             }
             started = true;
             previous = {};
@@ -474,6 +494,9 @@ int hostSession(Channel& c) {
             // 请求值先写入共享区，再唤醒消息线程。事件只合并通知，最新值仍以共享区为准。
             HANDLE handles[]{parentHandle, c.requestEvent};
             DWORD wake = MsgWaitForMultipleObjects(2, handles, FALSE, 30, QS_ALLINPUT);
+            if (wake == WAIT_OBJECT_0 + 1) {
+                ++c.requestWakes;
+            }
             if (wake != WAIT_TIMEOUT && wake != WAIT_OBJECT_0 + 1 && wake != WAIT_OBJECT_0 + 2) {
                 break;
             }
@@ -640,17 +663,42 @@ int64_t presentCount(const std::vector<GpuAdapter>& adapters, HANDLE process) {
 // it before the rendering thread is ready can suspend the session permanently.
 // Let the worker present first. Some drivers expose no counters, so bound the wait.
 void waitForDxgiOutput(Channel& c, HANDLE parent) {
-    const auto deadline = GetTickCount64() + 800;
+    auto start = GetTickCount64();
+    const auto deadline = start + 800;
     auto adapters = gpuAdapters(c.hwnd);
     auto process = GetCurrentProcess();
     auto initial = presentCount(adapters, process);
+    if (c.requestWait == 1) {
+        // 仅记录启动时已有的计数查询：1=800ms边界，2=呈现进展，3=父退出/目标关闭，4=停止。
+        c.readyReason = 1;
+        c.readyPresentStart = initial;
+        c.readyPresentEnd = initial;
+    }
     while (!c.stop && GetTickCount64() < deadline) {
         if (WaitForSingleObject(parent, 20) != WAIT_TIMEOUT || !alive(c.hwnd, c.pid)) {
+            if (c.requestWait == 1) {
+                c.readyReason = 3;
+            }
             break;
         }
-        if (initial >= 0 && presentCount(adapters, process) >= initial + 4) {
-            break;
+        if (initial >= 0) {
+            auto current = presentCount(adapters, process);
+            if (c.requestWait == 1) {
+                c.readyPresentEnd = current;
+            }
+            if (current >= initial + 4) {
+                if (c.requestWait == 1) {
+                    c.readyReason = 2;
+                }
+                break;
+            }
         }
+    }
+    if (c.requestWait == 1) {
+        if (c.stop) {
+            c.readyReason = 4;
+        }
+        c.readyWaitMs = int(GetTickCount64() - start);
     }
 }
 
@@ -756,9 +804,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 return;
             }
             channel.stop = true;
-            if (channel.requestWait == 1) {
-                SetEvent(channel.requestEvent);
-            }
+            notifyRequest(channel);
             if (WaitForSingleObject(process, 500) == WAIT_TIMEOUT) {
                 TerminateProcess(process, WorkerFailed);
                 WaitForSingleObject(process, 1000);
@@ -776,9 +822,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (!c.stop && (stop.stop_requested() || (host && host->pause))) {
             pausing = !stop.stop_requested();
             c.stop = true;
-            if (c.requestWait == 1) {
-                SetEvent(c.requestEvent);
-            }
+            notifyRequest(c);
             deadline = GetTickCount64() + 500;
             if (host) {
                 deadline += 2500;
@@ -797,9 +841,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         if (requested != hidden) {
             hidden = requested;
             c.hide = hidden;
-            if (c.requestWait == 1) {
-                SetEvent(c.requestEvent);
-            }
+            notifyRequest(c);
         }
         Report r{c.state, c.width, c.height, c.outWidth, c.outHeight};
         auto now = GetTickCount64();
@@ -851,6 +893,18 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         generation["fast"] = c.fast;
         generation["host_dll_lifetime"] = c.dllLifetime;
         generation["host_request_wait"] = c.requestWait;
+        if (c.requestWait == 1) {
+            // 不增加逐帧系统调用。只发布初始化、实际请求和实际唤醒处采集的诊断值。
+            generation["host_request_signals"] = c.requestSignals.load();
+            generation["host_request_signal_failures"] = c.requestSignalFailures.load();
+            generation["host_request_wakes"] = c.requestWakes.load();
+            generation["startup_foreground"] = c.startupForeground.load();
+            generation["ready_foreground"] = c.readyForeground.load();
+            generation["dxgi_prepare_reason"] = c.readyReason.load();
+            generation["dxgi_prepare_wait_ms"] = c.readyWaitMs.load();
+            generation["dxgi_prepare_present_start"] = c.readyPresentStart.load();
+            generation["dxgi_prepare_present_end"] = c.readyPresentEnd.load();
+        }
         publish(*host, std::move(sample));
     }
     DWORD code{};
