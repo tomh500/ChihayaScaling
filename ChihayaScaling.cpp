@@ -1962,6 +1962,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         // 只登记请求，由 UI 计时器在弹层关闭后统一刷新，Escape 使用最终原生选择。
         standardPending = true;
     });
+    auto flushStandard = [&] {
+        if (!standardPending || inputExpanded(standard)) {
+            return;
+        }
+        int index = standard.value();
+        standardPending = false;
+        if (index >= 0 && index != standardIndex) {
+            changeStandard(index);
+        }
+    };
     focusStart.on_click([&] {
         if (!savePreference("FocusStart", focusStart.checked())) {
             focusStart.checked(appSettings["FocusStart"]);
@@ -2314,6 +2324,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     std::optional<ui::Button> minimize, exitButton;
     Tray tray;
     tray.quit = [&] {
+        flushStandard();
         saveDefault(true);
         host.worker.request_stop();
         app.quit();
@@ -2347,6 +2358,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (picking) {
             return;
         }
+        flushStandard();
         if (closeMode == 2) {
             tray.quit();
             return;
@@ -3165,6 +3177,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     };
     auto toggle = [&](bool boundGame = false, const Json *hotkeyTarget = nullptr) {
+        flushStandard();
         try {
             if (running) {
                 deadline = 0;
@@ -3514,13 +3527,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!win.valid() || picking) {
             return;
         }
-        if (standardPending && !inputExpanded(standard)) {
-            int index = standard.value();
-            standardPending = false;
-            if (index >= 0 && index != standardIndex) {
-                changeStandard(index);
-            }
-        }
+        flushStandard();
         finishLsfg();
         if (changingPriority.valid() &&
             changingPriority.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
