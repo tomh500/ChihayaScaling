@@ -2195,6 +2195,25 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.renderMode > 0) {
+                    report["generation"]["render_mode"] = net.renderMode;
+                    if (net.renderMode == 1) {
+                        report["generation"]["render_shader"] = "generateFg2Normal";
+                        report["generation"]["visibility_kernel"] = "packFg2Normal";
+                    }
+                    if (net.renderMode == 2) {
+                        report["generation"]["render_shader"] = "generateFg2Plus";
+                        report["generation"]["visibility_kernel"] = "packFg2Plus";
+                    }
+                    if (net.renderMode == 3) {
+                        report["generation"]["render_shader"] = "generateFg2TwoNormal";
+                        report["generation"]["visibility_kernel"] = "packFg2TwoNormal";
+                    }
+                    if (net.renderMode == 4) {
+                        report["generation"]["render_shader"] = "generateFg2TwoPlus";
+                        report["generation"]["visibility_kernel"] = "packFg2TwoPlus";
+                    }
+                }
                 if (net.rife) {
                     report["generation"]["arena_bytes"] = net.arenaBytes;
                 }
@@ -2382,7 +2401,355 @@ int samplePreview() {
     return 0;
 }
 
+static bool testOldGeneration(const wchar_t *path) {
+    HMODULE old = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!old) {
+        return false;
+    }
+    bool same = true;
+    for (auto entry : {"generate", "evaluate", "matchCells", "inputPlanes", "convolution", "convolutionUnit",
+                       "convolutionLitePair", "rifeGenerate", "rifeInput", "rifeConv", "rifePack", "rifeUnpack",
+                       "rifePair", "rifeCarry", "convolutionR3Tile", "convolutionR3Wide", "convolutionR3Quad"}) {
+        com_ptr<ID3DBlob> codes[2];
+        HMODULE modules[] = {old, GetModuleHandleW(nullptr)};
+        bool pixel = std::string_view(entry) == "generate" || std::string_view(entry) == "rifeGenerate";
+        for (int i = 0; i < 2; ++i) {
+            auto res = FindResourceW(modules[i], MAKEINTRESOURCEW(IDR_GENERATION), RT_RCDATA);
+            if (!res) {
+                same = false;
+                break;
+            }
+            const char *target = "cs_5_0";
+            const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
+            const D3D_SHADER_MACRO *defines = nullptr;
+            if (pixel) {
+                target = "ps_5_0";
+                defines = options;
+            }
+            com_ptr<ID3DBlob> errors;
+            auto hr = D3DCompile(LockResource(LoadResource(modules[i], res)), SizeofResource(modules[i], res), entry,
+                                 defines, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                                 codes[i].put(), errors.put());
+            if (FAILED(hr)) {
+                same = false;
+                break;
+            }
+        }
+        bool match = codes[0] && codes[1] && codes[0]->GetBufferSize() == codes[1]->GetBufferSize();
+        if (match) {
+            match = std::memcmp(codes[0]->GetBufferPointer(), codes[1]->GetBufferPointer(),
+                                codes[0]->GetBufferSize()) == 0;
+        }
+        std::cout << Json{{"kind", "legacy_shader"}, {"entry", entry}, {"identical", match}}.dump() << std::endl;
+        if (!match) {
+            same = false;
+        }
+    }
+    FreeLibrary(old);
+    return same;
+}
+
+static int testFg2Preview() {
+    wchar_t baseline[32768]{};
+    if (GetEnvironmentVariableW(L"CHIHAYA_FG2_BASELINE_EXE", baseline, 32768)) {
+        if (!testOldGeneration(baseline)) {
+            return 99;
+        }
+    }
+    com_ptr<IDXGIFactory1> factory;
+    check(CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void()));
+    com_ptr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 gpu{};
+    for (UINT i = 0;; ++i) {
+        auto hr = factory->EnumAdapters1(i, adapter.put());
+        if (hr == DXGI_ERROR_NOT_FOUND) {
+            return 91;
+        }
+        check(hr);
+        check(adapter->GetDesc1(&gpu));
+        if (gpu.VendorId == 0x10de && gpu.DeviceId == 0x2f04) {
+            break;
+        }
+        adapter = nullptr;
+    }
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                            d.put(), nullptr, ctx.put()));
+    for (int mode = 1; mode <= 4; ++mode) {
+        if (!testPackedVisibility(d.get(), ctx.get(), mode)) {
+            return 92;
+        }
+    }
+    std::cout << Json{{"kind", "device"}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+                       {"luid_low", gpu.AdapterLuid.LowPart}, {"luid_high", gpu.AdapterLuid.HighPart},
+                       {"pack_oracle", true}}.dump() << std::endl;
+    int w = 1280;
+    int h = 720;
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto out = image(d.get(), w, h, true);
+    D3D11_TEXTURE2D_DESC td{};
+    out.texture->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    td.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&td, nullptr, staging.put()));
+    auto pixels = [&](int scene, int shift) {
+        std::vector<UINT> data(w * h);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int q = (x - shift + 4 * w) % w;
+                int r = 24;
+                int g = 32;
+                int b = 48;
+                if (scene == 0) {
+                    if (q >= 288 && q < 672 && y >= 192 && y < 528) {
+                        r = 255;
+                        g = 152;
+                        b = 32;
+                    }
+                } else if (scene == 1) {
+                    int v = ((q / 24 + y / 24) % 2) * 144 + 40;
+                    r = v;
+                    g = v;
+                    b = v;
+                    if (q % 48 < 2 || y % 48 < 2) {
+                        r = 240;
+                        g = 180;
+                        b = 80;
+                    }
+                    double dx = (2.0 * x + 1 - w) / w;
+                    double dy = (2.0 * y + 1 - h) / h;
+                    double vignet = std::max(0.15, 1 - 0.75 * (dx * dx + dy * dy));
+                    r = int(std::round(r * vignet));
+                    g = int(std::round(g * vignet));
+                    b = int(std::round(b * vignet));
+                } else {
+                    if ((q + 3 * y) % 64 < 3) {
+                        r = 240;
+                        g = 220;
+                        b = 240;
+                    }
+                    if (q >= 384 && q < 704 && y >= 256 && y < 464) {
+                        r = 60;
+                        g = 210;
+                        b = 100;
+                    }
+                }
+                data[y * w + x] = 0xff000000u | (UINT(r) << 16) | (UINT(g) << 8) | UINT(b);
+            }
+        }
+        return data;
+    };
+    auto upload = [&](int scene, int shift) {
+        auto first = pixels(scene, shift);
+        auto second = pixels(scene, shift + 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+    };
+    auto read = [&] {
+        std::vector<BYTE> data(w * h * 4);
+        ctx->CopyResource(staging.get(), out.texture.get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(data.data() + y * w * 4, static_cast<BYTE *>(mapped.pData) + y * mapped.RowPitch, w * 4);
+        }
+        ctx->Unmap(staging.get(), 0);
+        return data;
+    };
+    // GPU 上预存八张连续源图，整对计时包含真实纹理复制，避免 CPU 图样生成使 GPU 反复降频。
+    std::vector<Image> motion;
+    for (int i = 0; i < 8; ++i) {
+        motion.push_back(image(d.get(), w, h));
+        auto data = pixels(1, i * 16);
+        ctx->UpdateSubresource(motion.back().texture.get(), 0, nullptr, data.data(), w * 4, 0);
+    }
+    int renderBase = 1;
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_PACK_TWO", nullptr, 0)) {
+        renderBase = 3;
+    }
+    for (bool plus : {false, true}) {
+        Config old(Json{{"fg", true}, {"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                        {"fast", true}, {"linear", true}, {"contrail", "off"}, {"static_hud", false},
+                        {"pin", false}, {"blend", "soft"}, {"internal", 240}, {"factor", 4},
+                        {"implementation_standard", 102}});
+        old.plusOptimizations = plus;
+        auto preview = old;
+        preview.implementationStandard = 2147483647;
+        auto baseline = loadNetwork(d.get(), w, h, old, &gpu);
+        auto candidate = loadNetwork(d.get(), w, h, preview, &gpu);
+        if (baseline.renderMode || candidate.renderMode != renderBase + int(plus)) {
+            return 93;
+        }
+        for (int standard : {100, 101, 102}) {
+            auto c = preview;
+            c.implementationStandard = standard;
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 94;
+            }
+        }
+        for (auto backend : {"dx11", "dx12", "vulkan"}) {
+            auto c = preview;
+            c.renderer = backend;
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 95;
+            }
+        }
+        auto unknown = gpu;
+        unknown.DeviceId = 0;
+        if (loadNetwork(nullptr, w, h, preview, &unknown).renderMode) {
+            return 96;
+        }
+        auto other = preview;
+        other.model = "flyhighfg2s";
+        if (loadNetwork(nullptr, w, h, other, &gpu).renderMode) {
+            return 97;
+        }
+        for (int option = 0; option < 9; ++option) {
+            auto c = preview;
+            if (option == 0) {
+                c.factor = 2;
+            } else if (option == 1) {
+                c.internal = 192;
+            } else if (option == 2) {
+                c.fast = false;
+            } else if (option == 3) {
+                c.linear = false;
+            } else if (option == 4) {
+                c.pin = true;
+            } else if (option == 5) {
+                c.staticHud = true;
+            } else if (option == 6) {
+                c.contrail = true;
+            } else if (option == 7) {
+                c.regions = Json::array({Json{0, 0, 100, 100}});
+            } else if (option == 8) {
+                c.passes = 2;
+            }
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 98;
+            }
+        }
+        auto s = pipeline(d.get(), old, w, h, w, h);
+        auto generate = [&](Network &net, int phase) {
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), out.target.get(), w, h, phase, 4);
+        };
+        for (int scene = 0; scene < 3; ++scene) {
+            resetHud(ctx.get(), baseline);
+            resetHud(ctx.get(), candidate);
+            upload(scene, 0);
+            for (int phase = 1; phase < 4; ++phase) {
+                generate(baseline, phase);
+                auto first = read();
+                generate(candidate, phase);
+                auto second = read();
+                auto truth = pixels(scene, phase * 4);
+                double es[2]{};
+                int maxError = 0;
+                int changed = 0;
+                for (int i = 0; i < w * h; ++i) {
+                    for (int c = 0; c < 3; ++c) {
+                        int x = first[i * 4 + c];
+                        int y = second[i * 4 + c];
+                        int z = (truth[i] >> (c * 8)) & 255;
+                        es[0] += double(x - z) * (x - z);
+                        es[1] += double(y - z) * (y - z);
+                        maxError = std::max(maxError, std::abs(x - y));
+                        changed += std::abs(x - y) > 8;
+                    }
+                }
+                double n = double(w) * h * 3;
+                double oldPsnr = 10 * std::log10(255.0 * 255 * n / std::max(es[0], 1e-12));
+                double newPsnr = 10 * std::log10(255.0 * 255 * n / std::max(es[1], 1e-12));
+                std::cout << Json{{"kind", "pixels"}, {"plus", plus}, {"scene", scene}, {"phase", phase},
+                                   {"old_psnr", oldPsnr}, {"new_psnr", newPsnr}, {"max_error", maxError},
+                                   {"channels_over_8", changed}, {"render_mode", candidate.renderMode}}.dump()
+                          << std::endl;
+            }
+        }
+        com_ptr<ID3D11Query> clock;
+        com_ptr<ID3D11Query> begin;
+        com_ptr<ID3D11Query> end;
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        check(d->CreateQuery(&qd, clock.put()));
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        check(d->CreateQuery(&qd, begin.put()));
+        check(d->CreateQuery(&qd, end.put()));
+        auto measure = [&](Network &net, bool pair) {
+            int batch = 64;
+            if (pair) {
+                batch = 8;
+            }
+            ctx->Begin(clock.get());
+            ctx->End(begin.get());
+            for (int i = 0; i < batch; ++i) {
+                if (pair) {
+                    ctx->CopyResource(a.texture.get(), motion[i].texture.get());
+                    ctx->CopyResource(b.texture.get(), motion[(i + 1) % 8].texture.get());
+                    for (int phase = 1; phase < 4; ++phase) {
+                        generate(net, phase);
+                    }
+                    net.previousPair = true;
+                } else {
+                    generate(net, 2);
+                }
+            }
+            ctx->End(end.get());
+            ctx->End(clock.get());
+            ctx->Flush();
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT time{};
+            double start = milliseconds();
+            HRESULT hr;
+            while ((hr = ctx->GetData(clock.get(), &time, sizeof(time), 0)) == S_FALSE) {
+                check(d->GetDeviceRemovedReason());
+                if (milliseconds() - start > 5000) {
+                    throw std::runtime_error("engine.timeout");
+                }
+                Sleep(1);
+            }
+            check(hr);
+            UINT64 x = 0;
+            UINT64 y = 0;
+            check(ctx->GetData(begin.get(), &x, sizeof(x), 0));
+            check(ctx->GetData(end.get(), &y, sizeof(y), 0));
+            if (time.Disjoint || !time.Frequency || y <= x) {
+                throw std::runtime_error("engine.gpuError");
+            }
+            return 1000.0 * (y - x) / time.Frequency / batch;
+        };
+        for (bool pair : {false, true}) {
+            for (int group = 0; group < 8; ++group) {
+                bool useNew = group % 4 == 1 || group % 4 == 2;
+                auto *net = &baseline;
+                if (useNew) {
+                    net = &candidate;
+                }
+                resetHud(ctx.get(), *net);
+                upload(1, 0);
+                generate(*net, 1);
+                for (int i = 0; i < 10; ++i) {
+                    double ms = measure(*net, pair);
+                    net->previousPair = pair;
+                    if (i >= 3) {
+                        std::cout << Json{{"kind", "timing"}, {"plus", plus}, {"pair", pair}, {"group", group},
+                                           {"candidate", useNew}, {"sample", i - 3}, {"gpu_ms", ms},
+                                           {"copy_included", pair}, {"render_base", renderBase}}.dump()
+                                  << std::endl;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int testModels() {
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_PACK", nullptr, 0)) {
+        return testFg2Preview();
+    }
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, d.put(),
