@@ -432,10 +432,18 @@ static bool graphicsReady() {
 }
 static std::map<HWND, Transition> transitions;
 static std::set<HWND> trackingInputs;
+struct InputSelection {
+    int before = -1;
+    int value = -1;
+    bool open = false;
+    bool pending = false;
+};
+static std::map<HWND, InputSelection> inputSelections;
 static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR kind, DWORD_PTR data) {
     bool dark = (data & 1) != 0;
     if (msg == WM_NCDESTROY) {
         trackingInputs.erase(h);
+        inputSelections.erase(h);
         transitions.erase(h);
         RemoveWindowSubclass(h, inputProc, kind);
         return DefSubclassProc(h, msg, w, l);
@@ -620,6 +628,24 @@ bool inputFocused(ui::Widget &widget) { return ui::native::handle(widget) == Get
 bool inputExpanded(ui::ComboBox &widget) {
     return SendMessageW(static_cast<HWND>(ui::native::handle(widget)), CB_GETDROPPEDSTATE, 0, 0) != 0;
 }
+void trackInputSelection(ui::ComboBox &widget) {
+    auto h = static_cast<HWND>(ui::native::handle(widget));
+    auto &s = inputSelections[h];
+    s.before = widget.value();
+    s.value = s.before;
+}
+std::optional<int> takeInputSelection(ui::ComboBox &widget) {
+    auto h = static_cast<HWND>(ui::native::handle(widget));
+    auto p = inputSelections.find(h);
+    if (p == inputSelections.end() || p->second.open || !p->second.pending || inputExpanded(widget)) {
+        return std::nullopt;
+    }
+    int value = p->second.value;
+    p->second.pending = false;
+    // 原生取消可能只关闭弹层而保留导航项；退出通知栈后恢复事务的最终值。
+    widget.value(value);
+    return value;
+}
 // NinaUI 尚未公开弹出列表宽度；用控件实际字体计算，避免长选项继承折叠框的窄宽度。
 // TODO: NinaUI 提供列表宽度接口后，改由公共控件接口处理。
 static void fitComboDropdown(HWND h) {
@@ -744,6 +770,33 @@ ui::Size mainSize() {
 // scrollable child, and repaint its fixed Canvas when native controls move.
 static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     bool dark = *reinterpret_cast<bool *>(data);
+    if (msg == WM_COMMAND && l) {
+        auto h = reinterpret_cast<HWND>(l);
+        auto p = inputSelections.find(h);
+        if (p != inputSelections.end()) {
+            auto &s = p->second;
+            int code = HIWORD(w);
+            if (code == CBN_DROPDOWN) {
+                s.before = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.value = s.before;
+                s.open = true;
+                s.pending = false;
+            } else if (code == CBN_SELENDOK && s.open) {
+                s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.pending = true;
+            } else if (code == CBN_SELENDCANCEL && s.open) {
+                s.value = s.before;
+                s.pending = true;
+            } else if (code == CBN_CLOSEUP && s.open) {
+                // 未收到确认时也按取消处理，不把列表导航或悬停项当成提交。
+                s.open = false;
+                s.pending = true;
+            } else if (code == CBN_SELCHANGE && !s.open) {
+                s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.pending = true;
+            }
+        }
+    }
     // 键盘展开和点击外部收起时鼠标可能没动，按原生通知刷新箭头和选项。
     if (msg == WM_COMMAND && l &&
         (HIWORD(w) == CBN_DROPDOWN || HIWORD(w) == CBN_CLOSEUP || HIWORD(w) == CBN_SELCHANGE)) {

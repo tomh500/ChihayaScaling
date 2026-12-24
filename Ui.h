@@ -37,6 +37,8 @@ struct Transition {
 };
 bool inputFocused(ui::Widget&);
 bool inputExpanded(ui::ComboBox&);
+void trackInputSelection(ui::ComboBox&);
+std::optional<int> takeInputSelection(ui::ComboBox&);
 struct RegionEdit;
 void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
 void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);

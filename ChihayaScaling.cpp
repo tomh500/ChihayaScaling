@@ -1914,7 +1914,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(e.what()));
         }
     });
-    bool standardPending = false;
+    trackInputSelection(standard);
     auto changeStandard = [&](int index) {
         Json nextProfile = snapshot(false);
         if (implementationStandard == 100) {
@@ -1957,17 +1957,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         standard.value(standardIndex);
         form.redraw();
     };
-    standard.on_change([&] {
-        // 选择通知仍在原生弹层调用栈内；此时 hide/重排会取消弹层并回滚显示值。
-        // 只登记请求，由 UI 计时器在弹层关闭后统一刷新，Escape 使用最终原生选择。
-        standardPending = true;
-    });
     auto flushStandard = [&] {
-        if (!standardPending || inputExpanded(standard)) {
+        auto selected = takeInputSelection(standard);
+        if (!selected) {
             return;
         }
-        int index = standard.value();
-        standardPending = false;
+        int index = *selected;
         if (index >= 0 && index != standardIndex) {
             changeStandard(index);
         }
