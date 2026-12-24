@@ -436,6 +436,7 @@ struct InputSelection {
     int before = -1;
     int value = -1;
     bool open = false;
+    bool transaction = false;
     bool pending = false;
 };
 static std::map<HWND, InputSelection> inputSelections;
@@ -447,6 +448,15 @@ static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
         transitions.erase(h);
         RemoveWindowSubclass(h, inputProc, kind);
         return DefSubclassProc(h, msg, w, l);
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR || msg == WM_MOUSEWHEEL) {
+        auto p = inputSelections.find(h);
+        if (p != inputSelections.end() && p->second.transaction && !p->second.open &&
+            !SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0)) {
+            // 新的收起态输入先承接上次判决，不能吞掉计时器到达前的连续按键。
+            SendMessageW(h, CB_SETCURSEL, p->second.value, 0);
+            p->second.transaction = false;
+        }
     }
     // 进入时登记一次离开通知。后续移动仍交给原生控件，动画由帧时钟续画。
     if (msg == WM_MOUSEMOVE && !trackingInputs.contains(h)) {
@@ -642,6 +652,7 @@ std::optional<int> takeInputSelection(ui::ComboBox &widget) {
     }
     int value = p->second.value;
     p->second.pending = false;
+    p->second.transaction = false;
     // 原生取消可能只关闭弹层而保留导航项；退出通知栈后恢复事务的最终值。
     widget.value(value);
     return value;
@@ -777,21 +788,26 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
             auto &s = p->second;
             int code = HIWORD(w);
             if (code == CBN_DROPDOWN) {
+                if (s.transaction) {
+                    // 上次事务尚未被计时器消费就再次展开，先保留其最终选择。
+                    SendMessageW(h, CB_SETCURSEL, s.value, 0);
+                }
                 s.before = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
                 s.value = s.before;
                 s.open = true;
+                s.transaction = true;
                 s.pending = false;
-            } else if (code == CBN_SELENDOK && s.open) {
+            } else if (code == CBN_SELENDOK && s.transaction) {
                 s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
                 s.pending = true;
-            } else if (code == CBN_SELENDCANCEL && s.open) {
+            } else if (code == CBN_SELENDCANCEL && s.transaction) {
                 s.value = s.before;
                 s.pending = true;
-            } else if (code == CBN_CLOSEUP && s.open) {
+            } else if (code == CBN_CLOSEUP && s.transaction) {
                 // 未收到确认时也按取消处理，不把列表导航或悬停项当成提交。
                 s.open = false;
                 s.pending = true;
-            } else if (code == CBN_SELCHANGE && !s.open) {
+            } else if (code == CBN_SELCHANGE && !s.transaction) {
                 s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
                 s.pending = true;
             }
