@@ -734,6 +734,52 @@ static int packR3Row4(std::vector<float> &weights, int base, int inputs, int out
     return start;
 }
 
+// 校验实际参与建图的字节，避免重读文件时恰好遇到模型更新。
+static Json readDraftJson(const fs::path &path, std::string &hash) {
+    auto size = fs::file_size(path);
+    valid(size < 1024 * 1024);
+    std::string data(size, '\0');
+    std::ifstream input(path, std::ios::binary);
+    valid(bool(input.read(data.data(), std::streamsize(size))));
+    hash = sha256(data);
+    return Json::parse(data);
+}
+
+static int draftFsfgMode(const Config &cfg, std::string_view raw, const std::string &graphHash,
+                         const std::string &manifestHash) {
+    int model = 0;
+    if (cfg.model == "fsfg-lite") {
+        if (sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            graphHash == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            manifestHash == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            model = 1;
+        }
+    } else if (cfg.model == "fsfg-base") {
+        if (sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            graphHash == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            manifestHash == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            model = 2;
+        }
+    } else if (cfg.model == "fsfg-pro") {
+        if (sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            graphHash == "D79AC2B424E6A6C33C2076C3E06EAAF9528B461C9B3266DA038584F4FCBC342F" &&
+            manifestHash == "F5412D6D37DFFA81B7D0FEA8C95B8902A756A8A40B5C74FA9D7E5EA25A59C17A") {
+            model = 3;
+        }
+    }
+    if (!model) {
+        return 0;
+    }
+    if (cfg.renderer == "dx11") {
+        return 10 + model;
+    } else if (cfg.renderer == "dx11-enhanced") {
+        return 20 + model;
+    } else if (cfg.renderer == "dx12") {
+        return 30 + model;
+    }
+    return 0;
+}
+
 static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config &cfg, fs::path path,
                             const DXGI_ADAPTER_DESC1 *gpu) {
     const bool flux = isFsfg(cfg.model);
@@ -741,12 +787,32 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     if (flux || cfg.model == "flyhighfg2" || cfg.model == "flyhighfg2s") {
         path /= cfg.model;
     }
-    auto graph = readJson(path / "graph.json");
+    std::string graphHash, manifestHash;
+    bool draft = false;
+    if (cfg.implementationStandard == 2147483647 && cfg.fg && !cfg.frayxel && !cfg.fsrGenerate) {
+        if (cfg.model == "fsfg-lite") {
+            draft = true;
+        } else if (cfg.model == "fsfg-base") {
+            draft = true;
+        } else if (cfg.model == "fsfg-pro") {
+            draft = true;
+        }
+    }
+    Json graph;
+    if (draft) {
+        graph = readDraftJson(path / "graph.json", graphHash);
+    } else {
+        graph = readJson(path / "graph.json");
+    }
     Json manifest;
     auto binary = path / "flyhighfg.bin";
     int n = 0;
     if (flux) {
-        manifest = readJson(path / "manifest.json");
+        if (draft) {
+            manifest = readDraftJson(path / "manifest.json", manifestHash);
+        } else {
+            manifest = readJson(path / "manifest.json");
+        }
         binary = path / "motion.bin";
         valid(manifest.at("meta").at("model") == cfg.model);
         if (baseR3) {
@@ -858,6 +924,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
+    if (draft) {
+        net.draftFsfg = draftFsfgMode(cfg, raw, graphHash, manifestHash);
+    }
     int fg2Render = 0;
     if (cfg.model == "flyhighfg2") {
         if (cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11-enhanced" && !cfg.autotune &&
@@ -1608,6 +1677,10 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         render.op |= 64;
     }
     if (cfg.anchor == "contours") {
+        render.op |= 128;
+    }
+    if (net.draftFsfg && cfg.staticHud && cfg.anchor == "off") {
+        // protect 的 128 位仅启用邻域锁。关闭 Anchor 后，静态保护仍需要锁住刚变化的 HUD 数字。
         render.op |= 128;
     }
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") {

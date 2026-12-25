@@ -68,6 +68,7 @@ struct Dispatch {
 };
 struct Network {
     std::string weightHash;
+    int draftFsfg = 0;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;

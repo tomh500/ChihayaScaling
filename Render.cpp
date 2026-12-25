@@ -44,61 +44,10 @@ void check(HRESULT hr, const char *error = "engine.gpuError") {
     }
 }
 
-static bool pacerFile(const fs::path &path, std::string_view expected) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) {
-        return false;
-    }
-    auto size = input.tellg();
-    if (size <= 0 || size > 64 * 1024 * 1024) {
-        return false;
-    }
-    std::string bytes(size_t(size), '\0');
-    input.seekg(0);
-    return input.read(bytes.data(), std::streamsize(size)) && sha256(bytes) == expected;
-}
-
-// 只在建图时核对随包文件，FSFG 的训练步数由建图代码核对。
 static int draftPacer(const Config &c, const Network &net) {
-    if (c.implementationStandard != 2147483647 || !c.fg || !c.pacer || c.captureOnly ||
-        c.frayxel || c.fsrGenerate || c.model != net.model) {
-        return 0;
-    }
-    wchar_t exe[32768];
-    DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
-    if (!n || n >= 32768) {
-        return 0;
-    }
-    auto path = fs::path(exe).parent_path() / "models" / net.model;
-    int model = 0;
-    if (net.model == "fsfg-lite") {
-        if (pacerFile(path / "motion.bin", "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488") &&
-            pacerFile(path / "graph.json", "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F") &&
-            pacerFile(path / "manifest.json", "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161")) {
-            model = 1;
-        }
-    } else if (net.model == "fsfg-base") {
-        if (pacerFile(path / "motion.bin", "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C") &&
-            pacerFile(path / "graph.json", "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835") &&
-            pacerFile(path / "manifest.json", "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E")) {
-            model = 2;
-        }
-    } else if (net.model == "fsfg-pro") {
-        if (pacerFile(path / "motion.bin", "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16") &&
-            pacerFile(path / "graph.json", "D79AC2B424E6A6C33C2076C3E06EAAF9528B461C9B3266DA038584F4FCBC342F") &&
-            pacerFile(path / "manifest.json", "F5412D6D37DFFA81B7D0FEA8C95B8902A756A8A40B5C74FA9D7E5EA25A59C17A")) {
-            model = 3;
-        }
-    }
-    if (!model) {
-        return 0;
-    }
-    if (c.renderer == "dx11") {
-        return 10 + model;
-    } else if (c.renderer == "dx11-enhanced") {
-        return 20 + model;
-    } else if (c.renderer == "dx12") {
-        return 30 + model;
+    if (c.implementationStandard == 2147483647 && c.fg && c.pacer && !c.captureOnly &&
+        !c.frayxel && !c.fsrGenerate && c.model == net.model) {
+        return net.draftFsfg;
     }
     return 0;
 }
