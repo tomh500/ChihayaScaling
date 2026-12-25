@@ -61,6 +61,7 @@ struct Config {
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int implementationStandard;
+    int captureContinuity = 0;
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }

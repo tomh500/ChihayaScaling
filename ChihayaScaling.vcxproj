@@ -331,6 +331,7 @@
     <ClInclude Include="Overlay.h" />
     <ClCompile Include="Transfer.cpp" />
     <ClInclude Include="Transfer.h" />
+    <ClInclude Include="CaptureContinuity.h" />
     <ClCompile Include="Monitor.cpp" />
     <ClInclude Include="Ui.h" />
     <ClInclude Include="Monitor.h" />

@@ -110,6 +110,7 @@
     <ClInclude Include="Overlay.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Transfer.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Transfer.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="CaptureContinuity.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Monitor.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Ui.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Monitor.h"><Filter>头文件</Filter></ClInclude>

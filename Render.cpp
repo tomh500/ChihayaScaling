@@ -11,6 +11,7 @@
 #include "Render12.h"
 #include "Overlay.h"
 #include "Transfer.h"
+#include "CaptureContinuity.h"
 #include "Monitor.h"
 #include <numeric>
 #include <bit>
@@ -260,6 +261,8 @@ struct Capture {
     com_ptr<IDXGIOutputDuplication> desktop;
     RECT bounds{};
     double pts = 0, copyMs = 0;
+    int continuity = 0;
+    int64_t lastTimestamp = 0;
     Image hdr;
     Image src;
     ~Capture() {
@@ -282,6 +285,7 @@ struct Capture {
 };
 
 void openWgc(Capture &cap, HWND hwnd, ID3D11Device *d, const Config &c) {
+    cap.continuity = c.captureContinuity;
     if (!capture::GraphicsCaptureSession::IsSupported()) {
         throw std::runtime_error("engine.unsupported");
     }
@@ -399,9 +403,15 @@ bool next(Capture &cap, HWND hwnd, ID3D11DeviceContext *ctx, int &skipped, HANDL
         if (size.Width != cap.rawW || size.Height != cap.rawH) {
             throw std::runtime_error("engine.resize");
         }
+        int64_t ticks = f.SystemRelativeTime().count();
+        if (!acceptCaptureTimestamp(cap.continuity, ticks, cap.lastTimestamp)) {
+            f.Close();
+            ++skipped;
+            return false;
+        }
         auto access = f.Surface().as<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
         check(access->GetInterface(__uuidof(ID3D11Texture2D), frame.put_void()), "engine.capture");
-        cap.pts = f.SystemRelativeTime().count() / 10000.;
+        cap.pts = ticks / 10000.;
         ID3D11Texture2D *dest;
         if (direct) {
             dest = direct->captureTarget();
