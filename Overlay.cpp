@@ -145,10 +145,16 @@ void updateStats(ID3D11Device *d, Overlay &o, const Config &c, const Json &s, co
     if (s.value("dedicated_mib", -1) >= 0) {
         memory = std::format("VRAM    {} MiB", s.value("dedicated_mib", 0));
     }
+    std::string timing;
+    if (s.contains("gpu_timing_valid") && (s.at("pair_ms").is_null() || s.at("mid_ms").is_null())) {
+        timing = std::format("1% {}  GPU N/A", low);
+    } else {
+        timing = std::format("1% {}  GPU {:.1f}+{:.1f} ms", low, s.value("pair_ms", 0.), s.value("mid_ms", 0.));
+    }
     std::string lines[] = {
         std::format("{} {}  /  {} {} FPS", tr("input"), s.value("fps", 0), tr("output"), s.value("output_fps", 0)),
         ageLine,
-        std::format("1% {}  GPU {:.1f}+{:.1f} ms", low, s.value("pair_ms", 0.), s.value("mid_ms", 0.)),
+        timing,
         std::format("{}   {} ms    ×{:.1f}", s.at("renderer").get<std::string>(), durationText("surface_ms"),
                     s.value("factor", 1.)),
         gpu,

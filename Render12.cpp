@@ -1249,18 +1249,30 @@ bool Render12::cut(Network &net, double budgetMs) {
     return result;
 }
 
-void Render12::generate(Network &net, int phase, int factor, double &pair, double &mid, double *extra, bool sample) {
+void Render12::readTimings(double &pair, double &mid, double *extra, FsfgTiming *timing) {
     auto &a = *data;
-    a.begin();
-    auto cmd = a.cmd.get();
     for (auto &slot : a.slots) {
-        if (!slot.pending || slot.done > a.done->GetCompletedValue()) {
+        if (!slot.pending) {
+            continue;
+        }
+        auto done = a.done->GetCompletedValue();
+        if (timing && done == UINT64_MAX) {
+            throw std::runtime_error("engine.lost");
+        }
+        if (slot.done > done) {
             continue;
         }
         slot.pending = false;
+        if (timing && !a.frequency) {
+            ++timing->invalid;
+            continue;
+        }
         void *ptr;
         check(slot.timing->Map(0, nullptr, &ptr));
         auto ticks = static_cast<UINT64 *>(ptr);
+        if (timing) {
+            timing->record(ticks[0], ticks[1], ticks[2], a.frequency, slot.extra);
+        }
         auto smooth = [&](double &old, UINT64 delta) {
             double value = 1000. * delta / a.frequency;
             if (old) {
@@ -1277,6 +1289,14 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
         }
         slot.timing->Unmap(0, nullptr);
     }
+}
+
+void Render12::generate(Network &net, int phase, int factor, double &pair, double &mid, double *extra, bool sample,
+                        FsfgTiming *timing) {
+    auto &a = *data;
+    a.begin();
+    auto cmd = a.cmd.get();
+    readTimings(pair, mid, extra, timing);
     // 两张命令列表共用一段时间戳，等第二张画完中间帧才读回。
     const bool sliced = phase == 1 && net.pairSlices > 1;
     const int timingIndex = (a.index + int(sliced)) % 6;
@@ -1351,7 +1371,7 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
             a.barrier(a.arena);
         }
     }
-    if (net.phaseStart == int(net.plan.size())) {
+    if (net.phaseStart == int(net.plan.size()) && (!timing || phase == 1)) {
         mark(1);
     }
     if (net.linear) {

@@ -61,6 +61,7 @@ struct FrameTime {
 };
 struct Meter {
     FrameTime slots[6];
+    FsfgTiming timing;
     double pair = 0, mid = 0, extra = 0;
     double phaseCost(double phases) const {
         double cost = extra;
@@ -70,7 +71,8 @@ struct Meter {
         return mid + cost * std::max(0., phases - 1);
     }
 };
-static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext *ctx) {
+static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext *ctx,
+                            FsfgTiming *timing, bool drain = false) {
     FrameTime *free = nullptr;
     constexpr UINT flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
     for (auto &q : m.slots) {
@@ -81,11 +83,27 @@ static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext 
             if (ready == S_FALSE) {
                 continue;
             }
+            auto read = [&](ID3D11Query *query, UINT64 &tick) {
+                ready = ctx->GetData(query, &tick, sizeof tick, flags);
+                return ready == S_OK;
+            };
+            bool good = ready == S_OK && !clock.Disjoint && clock.Frequency &&
+                        read(q.begin.get(), a) && read(q.split.get(), b) && read(q.end.get(), c);
+            if (timing) {
+                if (ready == S_FALSE) {
+                    continue;
+                }
+                if (FAILED(ready)) {
+                    check(device->GetDeviceRemovedReason());
+                }
+                if (good) {
+                    timing->record(a, b, c, clock.Frequency, q.extra);
+                } else {
+                    ++timing->invalid;
+                }
+            }
             q.pending = false;
-            if (ready == S_OK && !clock.Disjoint && clock.Frequency &&
-                ctx->GetData(q.begin.get(), &a, sizeof a, flags) == S_OK &&
-                ctx->GetData(q.split.get(), &b, sizeof b, flags) == S_OK &&
-                ctx->GetData(q.end.get(), &c, sizeof c, flags) == S_OK && a < c) {
+            if (good && a < c) {
                 auto smooth = [&](double &old, UINT64 delta) {
                     double v = 1000.0 * delta / clock.Frequency;
                     if (old > 0) {
@@ -105,7 +123,7 @@ static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext 
             free = &q;
         }
     }
-    if (!free) {
+    if (drain || !free) {
         return nullptr;
     }
     if (!free->clock) {
@@ -1458,6 +1476,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     if (c.fg && !c.frayxel && !c.fsrGenerate) {
         loadGraph();
         if (!tuneFile.empty()) {
+            if (net.draftFsfg) {
+                tuneFile.replace_extension("fsfg-best.yml");
+            }
             try {
                 auto saved = readDocument(tuneFile, 4096);
                 if (saved.contains("unit") && saved["unit"].is_boolean() &&
@@ -1499,14 +1520,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             auto measure = [&] {
                 measuredGpu = false;
                 Meter probe;
+                FsfgTiming *timing = nullptr;
+                if (net.draftFsfg) {
+                    timing = &probe.timing;
+                }
                 double elapsed = 0;
                 for (int i = 0; i < 6 && !stop.stop_requested(); ++i) {
                     double begin = milliseconds();
                     if (native) {
-                        output12->generate(net, 1, c.factor, probe.pair, probe.mid);
+                        output12->generate(net, 1, c.factor, probe.pair, probe.mid, nullptr, true, timing);
                         output12->finish();
+                        if (timing) {
+                            output12->readTimings(probe.pair, probe.mid, nullptr, timing);
+                        }
                     } else {
-                        auto q = sampleGpu(probe, d.get(), ctx.get());
+                        auto q = sampleGpu(probe, d.get(), ctx.get(), timing);
                         ID3D11Query *split = nullptr;
                         if (q) {
                             split = q->split.get();
@@ -1531,10 +1559,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                             Sleep(1);
                         }
                         check(hr);
+                        if (timing) {
+                            sampleGpu(probe, d.get(), ctx.get(), timing, true);
+                        }
+                    }
+                    if (timing && i == 1) {
+                        *timing = {};
                     }
                     if (i >= 2) {
                         elapsed += milliseconds() - begin;
                     }
+                }
+                if (timing) {
+                    measuredGpu = timing->best > 0;
+                    warmupMs = timing->pair;
+                    return timing->best;
                 }
                 if (std::isfinite(probe.pair) && std::isfinite(probe.mid) && probe.pair > 0 && probe.mid > 0) {
                     measuredGpu = true;
@@ -2119,8 +2158,12 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
                 FrameTime *query = nullptr;
                 ID3D11Query *split = nullptr;
+                FsfgTiming *timing = nullptr;
+                if (net.draftFsfg) {
+                    timing = &meter.timing;
+                }
                 if (!native && sample && (i == 1 || (i == 2 && net.linear))) {
-                    query = sampleGpu(meter, d.get(), ctx.get());
+                    query = sampleGpu(meter, d.get(), ctx.get(), timing);
                     if (query) {
                         query->extra = i == 2;
                         if (query->extra) {
@@ -2131,7 +2174,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     }
                 }
                 if (native && !c.fsrGenerate) {
-                    output12->generate(net, i, factor, meter.pair, meter.mid, &meter.extra, sample);
+                    output12->generate(net, i, factor, meter.pair, meter.mid, &meter.extra, sample, timing);
                 } else if (!native) {
                     interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(),
                                 middle.target.get(), a.w, a.h, i, factor, split);
@@ -2522,6 +2565,20 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"linear", net.linear}};
                 if (net.draftFsfg && c.implementationStandard == 2147483647 && c.model == net.model) {
                     report["generation"]["dropped"] = c.droppedOptions;
+                    report["gpu_timing_valid"] = meter.timing.valid;
+                    report["gpu_timing_invalid"] = meter.timing.invalid;
+                    if (!meter.extra) {
+                        report["gpu_extra_ms"] = nullptr;
+                    }
+                    if (!meter.pair || !meter.mid) {
+                        for (auto key : {"gpu_pair_ms", "gpu_mid_ms", "pair_ms", "mid_ms"}) {
+                            report[key] = nullptr;
+                        }
+                        if (report["pacer"].is_object()) {
+                            report["pacer"]["pair_ms"] = nullptr;
+                            report["pacer"]["mid_ms"] = nullptr;
+                        }
+                    }
                 }
                 if (net.model == "fsfg-lite") {
                     int nodes = 0;
