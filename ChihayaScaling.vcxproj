@@ -312,6 +312,7 @@
     <None Include="GenerationPlus.hlsl" />
     <None Include="GenerationLiteCo8.hlsl" />
     <None Include="GenerationLiteSpatial.hlsl" />
+    <None Include="GenerationBaseCandidate.hlsl" />
     <None Include="nina.cpp" />
     <None Include="tests\Lanczos.cpp" />
     <None Include="tests\Transfer.cpp" />

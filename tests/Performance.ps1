@@ -19,6 +19,7 @@ param(
     [switch]$ModelOnly,
     [switch]$LiteCo8Ordinary,
     [switch]$LiteSpatialOrdinary,
+    [switch]$BaseX8Ordinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -67,6 +68,16 @@ if ($LiteSpatialOrdinary) {
     }
     $ComparePlus=$false
 }
+if ($BaseX8Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -ne '1') {
+        throw 'BaseX8Ordinary requires Quick, ModelOnly, FsfgHeight 240, dx11 and BASE_DX11_X8_NORMAL=1'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
 $rife=$Model.StartsWith('rife-')
@@ -106,7 +117,17 @@ foreach ($path in ($runs.Values | Select-Object -Unique)) {
         foreach ($file in 'graph.json','manifest.json','motion.bin') {
             $src=Join-Path (Split-Path $ReferenceEngine) "models/fsfg-base/$file"
             $dst=Join-Path (Split-Path $path) "models/fsfg-base/$file"
-            if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) {throw "FSFG mismatch $file"}
+            if ($file.EndsWith('.bin')) {
+                if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) {
+                    throw "FSFG mismatch $file"
+                }
+            } else {
+                $a=(Get-Content -LiteralPath $src -Raw).Replace("`r`n","`n")
+                $b=(Get-Content -LiteralPath $dst -Raw).Replace("`r`n","`n")
+                if ($a -cne $b) {
+                    throw "FSFG mismatch $file"
+                }
+            }
         }
         continue
     }
@@ -291,6 +312,10 @@ function Measure-Preview($exe,$name,$variant) {
                         if ($LiteCo8Ordinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_co8_nodes -le 0 -or
                                 $null -eq $s.generation.lite_co8_nodes -or $s.plus_optimizations
+                        }
+                        if ($BaseX8Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_x8_nodes -ne 26 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
                         }
                         if ($LiteSpatialOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or

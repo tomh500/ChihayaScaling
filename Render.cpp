@@ -2371,6 +2371,15 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     report["generation"]["lite_co8_nodes"] = nodes;
                     report["generation"]["lite_spatial_nodes"] = spatial;
                 }
+                if (net.model == "fsfg-base") {
+                    int nodes = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == baseX8Kernel) {
+                            ++nodes;
+                        }
+                    }
+                    report["generation"]["base_x8_nodes"] = nodes;
+                }
                 if (net.renderMode > 0) {
                     report["generation"]["render_mode"] = net.renderMode;
                     if (net.renderMode == 1) {
@@ -3549,7 +3558,7 @@ static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const 
                  {"scope", "final flow and three mask groups only; not all hidden activations"}};
 }
 
-int testLiteCo8Quality(int spatial) {
+int testConvolutionCandidate(int mode) {
     int w = 1280;
     int h = 720;
     wchar_t directory[32768]{};
@@ -3580,25 +3589,36 @@ int testLiteCo8Quality(int spatial) {
     if (gpu.VendorId != 0x10de || gpu.DeviceId != 0x2f04) {
         throw std::runtime_error("Lite candidate requires the verified RTX 5070");
     }
-    Config c(Json{{"fg", true}, {"model", "fsfg-lite"}, {"renderer", "dx11"},
+    const char *model = "fsfg-lite";
+    if (mode == 2) {
+        model = "fsfg-base";
+    }
+    Config c(Json{{"fg", true}, {"model", model}, {"renderer", "dx11"},
                   {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
                   {"static_hud", true}, {"anchor", "contours"}, {"contrail", "off"},
-                  {"autotune", false}, {"adaptive", false}, {"hdr", false}, {"native_hdr", false}});
+                  {"pin", true}, {"autotune", false}, {"adaptive", false},
+                  {"hdr", false}, {"native_hdr", false}});
     c.implementationStandard = 2147483647;
     c.plusOptimizations = false;
     int selected = liteCo8Kernel;
     int expectedNodes = 6;
     const wchar_t *option = L"CHIHAYA_LITE_DX11_CO8";
     const char *name = "co8";
-    if (spatial == 1) {
+    if (mode == 1) {
         selected = liteSpatialKernel;
         expectedNodes = 17;
         option = L"CHIHAYA_LITE_DX11_SPATIAL";
         name = "spatial";
+    } else if (mode == 2) {
+        selected = baseX8Kernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_X8_NORMAL";
+        name = "base-x8";
     }
     // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
     if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
-        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0")) {
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0")) {
         throw std::runtime_error("Cannot isolate Lite candidate");
     }
     if (!SetEnvironmentVariableW(option, L"0")) {
@@ -3621,12 +3641,12 @@ int testLiteCo8Quality(int spatial) {
             ++nodes;
         }
     }
-    emit(Json{{"kind", "scope"}, {"model", "fsfg-lite"}, {"renderer", "dx11"},
+    emit(Json{{"kind", "scope"}, {"model", c.model}, {"renderer", "dx11"},
                {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
                {"internal_w", candidate.width}, {"internal_h", candidate.height},
                {"weight_hash", candidate.weightHash}, {"plus", false},
                {"candidate", name}, {"stable_candidate_nodes", oldNodes}, {"candidate_nodes", nodes},
-               {"max_abs_limit", 0.00001}, {"models_executed", Json::array({"fsfg-lite"})},
+               {"max_abs_limit", 0.00001}, {"models_executed", Json::array({c.model})},
                {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
     if (oldNodes != 0 || nodes != expectedNodes || stable.plan.size() != candidate.plan.size() ||
         stable.weightHash != candidate.weightHash) {

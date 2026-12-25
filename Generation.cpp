@@ -291,6 +291,18 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == baseX8Kernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 7) / 8;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseX8Kernel;
+            } else if (mode == plusKernel) {
+                step.y = (p.h + 3) / 4;
+            }
+            return;
+        }
         if (step.candidate == liteSpatialKernel) {
             if (mode == plusKernel) {
                 step.shader = mode;
@@ -393,7 +405,8 @@ void selectKernel(Network &net, int mode) {
             ++net.r3TileNodes;
         } else if (step.shader == r3UnitKernel) {
             ++net.r3UnitNodes;
-        } else if (step.shader != liteCo8Kernel && step.shader != liteSpatialKernel) {
+        } else if (step.shader != liteCo8Kernel && step.shader != liteSpatialKernel &&
+                   step.shader != baseX8Kernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -881,6 +894,7 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     bool litePair = false, winograd = false, r3Row4 = false;
     int liteCo8 = 0;
     int liteSpatial = 0;
+    int baseX8 = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
                    sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
@@ -909,6 +923,19 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             liteSpatial = 1;
         }
     } else if (cfg.model == "fsfg-base") {
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 只给未达标的普通 DX11 选择新核；DX12 保持保护，Plus 本轮不改。
+            baseX8 = 1;
+        }
         if (dxCandidate(cfg) && h >= 128 && h <= 800) {
             const bool row4 = cfg.plusOptimizations && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ROW4");
             const bool tile2 = experiment(L"CHIHAYA_R3_WINOGRAD");
@@ -1013,7 +1040,10 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-            if (liteSpatial == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+            if (baseX8 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 4 == 0 && args.slope >= 0) {
+                net.plan.back().candidate = baseX8Kernel;
+            } else if (liteSpatial == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
                 net.plan.back().candidate = liteSpatialKernel;
             } else if (liteCo8 == 1 && args.stride == 2 && out.c % 8 == 0 && args.param == 0) {
