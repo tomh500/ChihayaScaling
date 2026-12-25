@@ -23,6 +23,7 @@ static_assert(sizeof(FxRtInput12) == 96);
 #include <iostream>
 #include "FrayxelStandardRing.h"
 #include "FrayxelStandardFine.h"
+#include "FrayxelPerformanceAnchor.h"
 
 namespace chihaya {
 namespace {
@@ -87,6 +88,7 @@ struct FrayxelDx : Frayxel {
     bool trial{};
     int standardRing = 0;
     int standardFine = 0;
+    int performanceAnchor = 0;
     int standardSlot = 0;
     UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
@@ -233,9 +235,14 @@ struct FrayxelDx : Frayxel {
         }
         if (!c.fx11) {
             standardFine = frayxelStandardFineMode(c, d, root(), w, h);
-            if (standardFine == 1) {
+            performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            if (standardFine == 1 || performanceAnchor == 1) {
                 try {
-                    load(L"frayxel_standard_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                    if (performanceAnchor == 1) {
+                        load(L"frayxel_performance_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                    } else {
+                        load(L"frayxel_standard_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                    }
                 } catch (...) {
                     if (library) {
                         FreeLibrary(library);
@@ -243,9 +250,10 @@ struct FrayxelDx : Frayxel {
                     }
                     api12 = {};
                     standardFine = 0;
+                    performanceAnchor = 0;
                 }
             }
-            if (standardFine == 0) {
+            if (standardFine == 0 && performanceAnchor == 0) {
                 load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
             }
             Frayxel::check(api12.getCaps(queue, &caps));
@@ -1053,12 +1061,15 @@ void Render12::prepareMode(const Config &cfg) {
     a.pendingFx.reset();
     int ring = 0;
     int fine = 0;
+    int performance = 0;
     if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
         ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
         fine = frayxelStandardFineMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
+        performance = frayxelPerformanceAnchorMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
     }
     if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) ||
-                 a.fx->standardRing != ring || a.fx->standardFine != fine)) {
+                 a.fx->standardRing != ring || a.fx->standardFine != fine ||
+                 a.fx->performanceAnchor != performance)) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1480,6 +1491,9 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.performanceAnchor == 1) {
+        return "performance-sparse-anchor-converted-sync";
+    }
     if (fx.standardFine == 1) {
         return "standard-fine-anchor-converted-sync";
     }
@@ -1576,7 +1590,7 @@ void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     a.used[a.current] = a.serial;
 }
 
-int testFrayxelStandardRing(bool anchor) {
+int testFrayxelStandardRing(bool anchor, bool performance) {
     int w = 1280;
     int h = 720;
     int count = 9;
@@ -1599,6 +1613,8 @@ int testFrayxelStandardRing(bool anchor) {
     if (!SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD", nullptr) ||
         !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_V2", nullptr) ||
         !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_ANCHOR", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_PERFORMANCE", nullptr) ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_PERFORMANCE_ANCHOR", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_RING3", L"0")) {
         throw std::runtime_error("Cannot isolate Frayxel three-slot quality");
     }
@@ -1617,7 +1633,7 @@ int testFrayxelStandardRing(bool anchor) {
     check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                             D3D11_SDK_VERSION, dev.put(), nullptr, ctx.put()));
     Config c(Json{{"fg", true}, {"renderer", "dx12"}, {"fg_engine", "frayxel"}, {"filter", 1},
-                  {"factor", 2}, {"fx_ai", false}, {"fx_dx11", false}, {"fx_performance", false},
+                  {"factor", 2}, {"fx_ai", false}, {"fx_dx11", false}, {"fx_performance", performance},
                   {"fx_wide", false}, {"fx_pixel", false}, {"native_hdr", false}, {"hdr", false},
                   {"adaptive", false}, {"autotune", false}});
     c.implementationStandard = 2147483647;
@@ -1627,7 +1643,11 @@ int testFrayxelStandardRing(bool anchor) {
     int expectedSlots[9]{0, 1, 2, 0, 1, 0, 1, 2, 0};
     std::vector<std::vector<BYTE>> pixels[2];
     bool valid = true;
-    emit(Json{{"kind", "scope"}, {"model", "Frayxel Standard"}, {"renderer", "dx12"},
+    std::string model = "Frayxel Standard";
+    if (performance) {
+        model = "Frayxel Performance";
+    }
+    emit(Json{{"kind", "scope"}, {"model", model}, {"renderer", "dx12"},
                {"api", "dx12"}, {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h},
                {"factor", 2}, {"plus_executed", false}, {"inputs_per_mode", count},
                {"candidate", anchor},
@@ -1641,6 +1661,9 @@ int testFrayxelStandardRing(bool anchor) {
         const wchar_t *key = L"CHIHAYA_FRAY_STANDARD_RING3";
         if (anchor) {
             key = L"CHIHAYA_FRAY_STANDARD_ANCHOR";
+        }
+        if (performance) {
+            key = L"CHIHAYA_FRAY_PERFORMANCE_ANCHOR";
         }
         if (!SetEnvironmentVariableW(key, option)) {
             throw std::runtime_error("Cannot select Frayxel quality mode");
@@ -1657,11 +1680,18 @@ int testFrayxelStandardRing(bool anchor) {
             expectedRing = 0;
             expectedFine = mode;
         }
+        int expectedPerformance = 0;
+        if (performance) {
+            expectedFine = 0;
+            expectedPerformance = mode;
+        }
         if (a.fx->standardRing != expectedRing || a.fx->standardFine != expectedFine ||
+            a.fx->performanceAnchor != expectedPerformance ||
             a.fx->trial || a.fx->directInput || a.fx->queued) {
             throw std::runtime_error("Frayxel quality did not isolate the requested three-slot path");
         }
         emit(Json{{"kind", "dispatch"}, {"mode", mode}, {"fine_anchor", a.fx->standardFine},
+                   {"performance_anchor", a.fx->performanceAnchor},
                    {"ring3", a.fx->standardRing}, {"input_path", renderer.frayxelInput()}});
         std::vector<Resource> copies(count);
         std::vector<UINT> input(w * h);
@@ -1763,12 +1793,15 @@ int testFrayxelStandardRing(bool anchor) {
                 }
             }
             renderer.switchMode();
-            bool plusStable = a.fx->standardRing == 0 && a.fx->standardFine == 0;
+            bool plusStable = a.fx->standardRing == 0 && a.fx->standardFine == 0 && a.fx->performanceAnchor == 0;
             renderer.prepareMode(c);
             renderer.switchMode();
             bool restarted = a.fx->standardRing == 1 && a.fx->standardSlot == 0 && a.fx->id == 0;
             if (anchor) {
                 restarted = a.fx->standardRing == 0 && a.fx->standardFine == 1 && a.fx->id == 0;
+            }
+            if (performance) {
+                restarted = a.fx->standardRing == 0 && a.fx->performanceAnchor == 1 && a.fx->id == 0;
             }
             ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
             renderer.input(nullptr);
@@ -1813,7 +1846,7 @@ int testFrayxelStandardRing(bool anchor) {
     }
     valid = valid && frames == 7;
     emit(Json{{"kind", "summary"}, {"pass", valid}, {"compared_frames", frames},
-               {"models_executed", Json::array({"Frayxel Standard"})}, {"plus_frames_executed", 0},
+               {"models_executed", Json::array({model})}, {"plus_frames_executed", 0},
                {"performance_measured", false}, {"player_experience_tested", false}});
     if (!valid) {
         return 107;

@@ -3767,6 +3767,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--quality-fray-standard-anchor") {
             return testFrayxelStandardRing(true);
         }
+        if (mode == L"--quality-fray-performance-anchor") {
+            return testFrayxelStandardRing(true, true);
+        }
         if (mode == L"--quality-rife426-scene") {
             return testRife426Quality(1);
         }
@@ -3782,7 +3785,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
-        if (mode == L"--quality-fray-standard-anchor" || mode == L"--quality-fray-standard-ring3" ||
+        if (mode == L"--quality-fray-performance-anchor" ||
+            mode == L"--quality-fray-standard-anchor" || mode == L"--quality-fray-standard-ring3" ||
             mode == L"--quality-rife426" || mode == L"--quality-rife426-scene" ||
             mode == L"--quality-rife426-scene-rounding") {
             fprintf(stderr, "%s\n", e.what());

@@ -74,7 +74,7 @@ void runLsfg(std::stop_token, Host&, HWND, DWORD, const Config&);
 int testRenderer();
 int samplePreview();
 int testModels();
-int testFrayxelStandardRing(bool anchor = false);
+int testFrayxelStandardRing(bool anchor = false, bool performance = false);
 int testRife426Quality(int sceneOnly = 0);
 int testFsr3(bool lowPower);
 int testCore();
