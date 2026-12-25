@@ -37,10 +37,10 @@ void convolutionBaseDirectLds2D(uint3 group : SV_GroupID, uint tid : SV_GroupInd
         }
         [unroll]
         for (int j = 0; j < 8; ++j) {
-            int p = tile + j * 8;
-            if (p < 60) {
-                int px = int(group.x) * 8 + p % 10 - 1;
-                int py = int(group.y) * 4 + p / 10 - 1;
+            uint p = uint(tile) + uint(j) * 8u;
+            if (p < 60u) {
+                int px = int(group.x) * 8 + int(p % 10u) - 1;
+                int py = int(group.y) * 4 + int(p / 10u) - 1;
                 float v = 0;
                 if (ciLoad < active && px >= 0 && px < iw && py >= 0 && py < ih) {
                     v = mem[input0 + (i * ih + py) * iw + px];
@@ -50,8 +50,8 @@ void convolutionBaseDirectLds2D(uint3 group : SV_GroupID, uint tid : SV_GroupInd
         }
         int start = op + (int(group.z) * blocks + batch) * 144;
         [unroll]
-        for (int j = 0; j < 3; ++j) {
-            int k = int(tid) + j * 64;
+        for (int load = 0; load < 3; ++load) {
+            int k = int(tid) + load * 64;
             if (k < 144) {
                 float4 w = weights[start + k];
                 direct2dU[k * 4] = w.x;
