@@ -307,6 +307,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     foreground.value(0).enabled(false);
     ui::Button refresh(form, tr("refresh")), add(form, tr("add")), save(form, tr("save"));
     ui::Button create(form, tr("newProfile")), license(form, tr("license"));
+    ui::Button consistency(form, tr("consistencyReport")), performance(form, tr("performanceReport"));
     ui::Button reset(form, tr("reset")), importFile(form, tr("import"));
     ui::Button pause(form, tr("pause")), start(form, tr("start"));
     ui::ComboBox theme(form, choices({"system", "light", "dark"}));
@@ -678,7 +679,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto styleButtons = [&] {
         for (auto b : {&copy,   &rename,     &remove,    &share,     &backup,     &restore, &useTarget, &bindExe,
                        &unbind, &refresh,    &pause,     &add,       &importFile, &reset,   &create,    &license,
-                       &freeze, &exportFile, &cropClear, &reference, &undo,       &redo,    &clear,     &revert}) {
+                       &freeze, &exportFile, &cropClear, &reference, &undo,       &redo,    &clear,     &revert,
+                       &consistency, &performance}) {
             style(*b);
         }
         for (auto b : {&start, &save, &cropStart}) {
@@ -801,6 +803,54 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     license.on_click([&] {
         showLicenses();
     });
+    auto showReport = [&](int chart) {
+        if (picking) {
+            return;
+        }
+        dismiss.reset();
+        fullLicense.reset();
+        licenses.reset();
+        shade.emplace(ui::WindowOptions{"", size, false});
+        int w = std::clamp((size.height - 210) * 22 / 10, 440, 880);
+        int h = w * 10 / 22;
+        ui::Size bounds{w + 48, h + 132};
+        std::string title = tr("performanceReport");
+        if (chart == 1) {
+            title = tr("consistencyReport");
+        }
+        licenses.emplace(ui::WindowOptions{title, bounds, false, win.backend()});
+        shade->on_paint([&](ui::Canvas &c) {
+            c.fill_rect({{0, 0}, size}, ui::colors::black);
+        });
+        shade->opacity(.32).enabled(false);
+        centerDialog(win, *shade, *licenses);
+        bool loaded = showComparison(*licenses, 24, 62, w, h, chart);
+        licenses->on_paint([&, bounds, loaded, title](ui::Canvas &c) {
+            c.fill_rect({{0, 0}, bounds}, surface);
+            c.font({face, 20, true}).draw_text({{24, 16}, {bounds.width - 48, 34}}, title, ink);
+            if (!loaded) {
+                c.font({face, 14}).draw_text({{24, 62}, {bounds.width - 48, 40}}, tr("reportError"), muted);
+            }
+        });
+        dismiss.emplace(*licenses, tr("closeLicenses"));
+        dismiss->position(bounds.width - 156, bounds.height - 50).size(132, 32).on_click(closeLicenses);
+        style(*dismiss);
+        licenses->on_close(closeLicenses).on_key_down([&](unsigned key) {
+            if (key == VK_ESCAPE || key == VK_RETURN) {
+                closeLicenses();
+            }
+        });
+        picking = true;
+        win.enabled(false);
+        shade->show();
+        licenses->show();
+    };
+    consistency.on_click([&] {
+        showReport(1);
+    });
+    performance.on_click([&] {
+        showReport(0);
+    });
     std::function<void()> onBadge = [&] {
         showLicenses(true);
     };
@@ -831,7 +881,19 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     int lsLayout = 0, engineLayout = -1;
     int iconY = -1;
     bool badge = false;
+    auto compactSettings = [&] {
+        int layout = 0;
+        if (implementationStandard == 103) {
+            layout = 1;
+        } else if (implementationStandard == 2147483647) {
+            layout = 1;
+        }
+        return layout;
+    };
     auto aboutX = [&] {
+        if (compactSettings()) {
+            return 108;
+        }
         if (!badge) {
             return 146;
         }
@@ -841,12 +903,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return 176;
     };
     auto appIconX = [&] {
+        if (compactSettings()) {
+            return 24;
+        }
         if (badge && aboutLayout) {
             return 74;
         }
         return 40;
     };
     auto iconSize = [&] {
+        if (compactSettings()) {
+            return 64;
+        }
         if (!badge) {
             return 88;
         }
@@ -856,6 +924,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return 120;
     };
     auto iconTop = [&] {
+        if (compactSettings()) {
+            return 76;
+        }
         if (!badge) {
             return 122;
         }
@@ -1150,6 +1221,41 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             place(bindExe, 308, 466, 256);
             place(unbind, 576, 466, 256);
             toggleRow(left, 516, autoStart);
+        } else if (compactSettings()) {
+            auto settingField = [&](int x, int y, const char *key, ui::Widget &item, int width = 216) {
+                label(x, y + 5, column - 16 - width, tr(key));
+                place(item, x + column - width, y, width);
+            };
+            auto settingToggle = [&](int x, int y, ui::CheckBox &box) {
+                label(x, y + 5, column - 90, box.text());
+                place(box, x + column - 48, y, 48);
+            };
+            label(108, 78, 280, PRODUCT_NAME, 20);
+            label(108, 112, 280, DISPLAY_VERSION, 14);
+            place(consistency, 410, 96, 138);
+            place(performance, 560, 96, 138);
+            place(license, 710, 96, 138);
+            label(left, 162, 360, tr("appearance"), 17);
+            label(right, 162, 360, tr("startBehavior"), 17);
+            settingField(left, 202, "language", language);
+            settingField(left, 242, "theme", theme);
+            if (chinese || activeLocale == Locale::ja) {
+                settingToggle(left, 282, terminology);
+            }
+            settingToggle(right, 202, focusStart);
+            settingToggle(right, 242, autoCrop);
+            settingField(right, 282, "countdown", countdown, 108);
+            settingField(right, 322, "closeAction", closeAction, 204);
+            label(left, 395, 164, tr("implementationStandardShort"), 16);
+            place(standard, 196, 390, 652);
+            label(196, 430, 652, tr("standardNextStart"), 13);
+            label(left, 482, 720, plus.text(), 16);
+            place(plus, 800, 476, 48);
+            label(left, 516, 824, tr("algorithmHint"), 13);
+            label(left, 574, 720, tr("lsSetting"), 16);
+            place(lsEnabled, 800, 568, 48);
+            label(left, 608, 824, tr(lsStatus), 13);
+            bottom = 656;
         } else {
             int dy = 0;
             if (badge && !aboutLayout) {
@@ -1203,7 +1309,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.active = show == 4 && !running && !useLsfg() && !useLsScale();
         resetDelete();
         form.scroll_to(0);
-        badge = showBadge(form, show == 6 && !probePid, aboutLayout, 0, dark, onBadge);
+        badge = showBadge(form, show == 6 && !probePid && !compactSettings(), aboutLayout, 0, dark, onBadge);
         iconY = iconTop();
         showAppIcon(form, show == 6, appIconX(), iconY, iconSize(), dark);
         layout();
@@ -1945,6 +2051,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
         implementationStandard = next;
         standardIndex = index;
+        if (section == 6) {
+            badge = showBadge(form, !probePid && !compactSettings(), aboutLayout, form.scroll_offset(), dark, onBadge);
+        }
         apply(nextProfile);
         if (implementationStandard == 100) {
             ui::set_tooltip(standard, tr("engine.standardUnavailable"));
@@ -2106,6 +2215,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
         replaceLabels(standard, choices({"standard010", "standard011", "standard012", "standard013", "standardPreview"}));
+        consistency.text(tr("consistencyReport"));
+        performance.text(tr("performanceReport"));
         ui::set_tooltip(standard, tr("standardNextStart"));
         styleButtons();
         replaceLabels(closeAction, choices({"askClose", "toTray", "exitApp"}));
@@ -3327,7 +3438,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             }
             text(40, lower + 174, 372, tr(captureHint), 13);
         } else if (section == 6) {
-            if (badge && aboutLayout) {
+            if (compactSettings()) {
+                for (int y : {148, 370, 464, 556}) {
+                    c.draw_line({24, y}, {848, y}, border);
+                }
+            } else if (badge && aboutLayout) {
                 if (chinese) {
                     c.font({face, 17, true, ui::TextAlign::Center});
                     auto title = utf8Glyphs(tr("about"));

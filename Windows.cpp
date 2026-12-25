@@ -1095,7 +1095,8 @@ static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
 static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y, int width, int height, bool dark,
                        std::function<void()> *action = nullptr) {
     using Microsoft::WRL::ComPtr;
-    const bool app = resource == IDR_AVATAR, chart = resource == IDR_COMPARISON;
+    const bool app = resource == IDR_AVATAR;
+    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY;
     int id = 0x5c12;
     if (chart) {
         id = 0x5c13;
@@ -1220,8 +1221,12 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
 void showAppIcon(ui::Window &win, bool visible, int x, int y, int size, bool dark) {
     aboutImage(win, visible, IDR_AVATAR, x, y, size, size, dark);
 }
-bool showComparison(ui::Window &win, int x, int y, int width, int height) {
-    return aboutImage(win, true, IDR_COMPARISON, x, y, width, height, false);
+bool showComparison(ui::Window &win, int x, int y, int width, int height, int chart) {
+    int resource = IDR_COMPARISON;
+    if (chart == 1) {
+        resource = IDR_CONSISTENCY;
+    }
+    return aboutImage(win, true, resource, x, y, width, height, false);
 }
 bool showBadge(ui::Window &win, bool visible, int layout, int offset, bool dark, std::function<void()> &action) {
     if (layout) {
