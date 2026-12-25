@@ -1931,7 +1931,8 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
                 if (width == 1280 && height == 720 && cfg.factor == 2 && net.width == 1280 && net.height == 704) {
                     size = true;
                 }
-                if (size && cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+                if (size && (cfg.implementationStandard == 103 || cfg.implementationStandard == 2147483647) &&
+                    cfg.renderer == "dx11" &&
                     !cfg.hdr && !cfg.nativeHdr && !cfg.adaptive &&
                     gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
                     net.weightHash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D") {

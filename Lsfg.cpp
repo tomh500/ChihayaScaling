@@ -716,7 +716,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 c.model = 3;
             }
         }
-        if (cfg->implementationStandard == 2147483647) {
+        if (cfg->implementationStandard == 103 || cfg->implementationStandard == 2147483647) {
             if (cfg->model == "lsfg") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;

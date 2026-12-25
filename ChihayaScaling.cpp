@@ -230,7 +230,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     };
     auto style = [&](ui::Button &b, bool primary = false) {
         int buttonStandard = implementationStandard;
-        if (buttonStandard == 2147483647 && !annotateJapanese) {
+        if ((buttonStandard == 103 || buttonStandard == 2147483647) && !annotateJapanese) {
             ui::modern::Theme theme;
             theme.surface = surface;
             if (b.position().y == 72) {
@@ -329,14 +329,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     terminology.hide();
     ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, tr("focusStart"));
     ui::CheckBox plus(form, tr("plusAcceleration"));
-    ui::ComboBox standard(form, choices({"standard010", "standard011", "standard012", "standardPreview"}));
-    int standardIndex = 3;
+    ui::ComboBox standard(form, choices({"standard010", "standard011", "standard012", "standard013", "standardPreview"}));
+    int standardIndex = 4;
     if (implementationStandard == 100) {
         standardIndex = 0;
     } else if (implementationStandard == 101) {
         standardIndex = 1;
     } else if (implementationStandard == 102) {
         standardIndex = 2;
+    } else if (implementationStandard == 103) {
+        standardIndex = 3;
     }
     standard.value(standardIndex);
     ui::set_tooltip(standard, tr("standardNextStart"));
@@ -1929,6 +1931,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             next = 101;
         } else if (index == 2) {
             next = 102;
+        } else if (index == 3) {
+            next = 103;
         }
         if ((next == 100 || next == 101) && (originalPriority || changingPriority.valid())) {
             standard.value(standardIndex);
@@ -2101,7 +2105,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(foreground, choices({"focusTarget"}));
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
-        replaceLabels(standard, choices({"standard010", "standard011", "standard012", "standardPreview"}));
+        replaceLabels(standard, choices({"standard010", "standard011", "standard012", "standard013", "standardPreview"}));
         ui::set_tooltip(standard, tr("standardNextStart"));
         styleButtons();
         replaceLabels(closeAction, choices({"askClose", "toTray", "exitApp"}));
@@ -3709,11 +3713,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     try {
         if (mode == L"--standards") {
             std::cout << Json{{"default", defaultImplementationStandard()},
-                              {"latest_release", 102},
+                              {"latest_release", 103},
                               {"standards", Json::array({
                                   {{"id", 100}, {"release", "0.1.0"}, {"fluxscale", "0.2.4"}, {"available", false}},
                                   {{"id", 101}, {"release", "0.1.1"}, {"fluxscale", "0.2.8"}, {"available", false}},
                                   {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
+                                  {{"id", 103}, {"release", "0.1.3"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 2147483647}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
                               })}}.dump() << std::endl;
             return 0;

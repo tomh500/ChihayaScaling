@@ -28,7 +28,7 @@ int settingsProbe() {
 }
 int testCore() {
     // 正式与草案标准保持稳定编号；未知或未来字段不能静默切换已保存的选择。
-    for (int standard : {100, 101, 102, 2147483647}) {
+    for (int standard : {100, 101, 102, 103, 2147483647}) {
         Json prefs = {{"ImplementationStandard", standard}, {"PlusOptimizations", false}};
         prefs["PlusOptimizations"] = true;
         auto restored = Json::parse(prefs.dump());
@@ -40,7 +40,7 @@ int testCore() {
             return 189;
         }
     }
-    for (Json value : {Json(nullptr), Json(true), Json("102"), Json(103), Json(-1), Json(102.5)}) {
+    for (Json value : {Json(nullptr), Json(true), Json("103"), Json(104), Json(-1), Json(103.5)}) {
         if (readImplementationStandard(value, 102) != 102 ||
             readImplementationStandard(value, 2147483647) != 2147483647) {
             return 190;
@@ -68,7 +68,8 @@ int testCore() {
     Json restoredProfile = restoreStandardSettings(modern, old100, edited);
     if (restoredProfile["Strength"] != 61 || restoredProfile["FluxModel"] != 2 ||
         restoredProfile["FxMode"] != 5 || restoredProfile["UnknownFutureOption"] != 17 ||
-        standardSettings(modern, 102) != modern || standardSettings(modern, 2147483647) != modern) {
+        standardSettings(modern, 102) != modern || standardSettings(modern, 103) != modern ||
+        standardSettings(modern, 2147483647) != modern) {
         return 214;
     }
     if (!testSwitch()) {
