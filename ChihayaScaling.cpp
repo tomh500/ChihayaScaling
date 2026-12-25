@@ -2804,7 +2804,15 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr("badProfile"));
         }
     };
+    // 草案轮询只缓存启动绑定。真正启动前仍读取完整配置，避免应用过期参数。
+    struct Binding {
+        fs::file_time_type modified;
+        uintmax_t size;
+        Json match;
+    };
+    std::map<fs::path, Binding> bindings;
     auto listProfiles = [&](const fs::path &current) {
+        bindings.clear();
         editingDefault = false;
         files = {dir / "default.yml"};
         std::error_code ec;
@@ -3849,7 +3857,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 return;
             }
             std::set<DWORD> active;
+            std::map<DWORD, fs::path> programs;
             Json list;
+            bool draft = implementationStandard == 2147483647;
+            if (!draft) {
+                bindings.clear();
+            }
             int selected = profiles->value();
             for (int index = 0; index < int(files.size()); ++index) {
                 // Try the selected binding first, then the remaining names in order.
@@ -3857,13 +3870,35 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 if (index == 0) {
                     i = selected;
                 }
-                if (i <= 0 || (index && index == selected)) {
+                if (i <= 0 || i >= int(files.size()) || (index && index == selected)) {
                     continue;
                 }
                 Json profile;
                 try {
-                    profile = gameProfile(files[i]);
+                    if (draft) {
+                        const auto &path = files[i];
+                        std::error_code ec;
+                        auto modified = fs::last_write_time(path, ec);
+                        if (ec) {
+                            bindings.erase(path);
+                            profile = gameProfile(path);
+                        } else {
+                            auto size = fs::file_size(path);
+                            auto it = bindings.find(path);
+                            if (it != bindings.end() && it->second.modified == modified && it->second.size == size) {
+                                profile = it->second.match;
+                            } else {
+                                profile = gameProfile(path);
+                                bindings[path] = {modified, size, {{"AutoStart", profile.at("AutoStart")},
+                                                                   {"ProcessName", profile.at("ProcessName")},
+                                                                   {"Executable", profile.at("Executable")}}};
+                            }
+                        }
+                    } else {
+                        profile = gameProfile(files[i]);
+                    }
                 } catch (...) {
+                    bindings.erase(files[i]);
                     continue;
                 }
                 if (profile["AutoStart"] != true || profile["ProcessName"] == "") {
@@ -3874,7 +3909,27 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 }
                 for (auto &item : list) {
                     DWORD pid = item.at("pid");
-                    if (!matchesProgram(profile, program(pid))) {
+                    if (draft) {
+                        auto [it, inserted] = programs.try_emplace(pid);
+                        if (inserted) {
+                            it->second = program(pid);
+                        }
+                        if (!matchesProgram(profile, it->second)) {
+                            continue;
+                        }
+                        if (!observed.contains(pid)) {
+                            try {
+                                profile = gameProfile(files[i]);
+                            } catch (...) {
+                                bindings.erase(files[i]);
+                                break;
+                            }
+                            if (profile["AutoStart"] != true || !matchesProgram(profile, it->second)) {
+                                bindings.erase(files[i]);
+                                break;
+                            }
+                        }
+                    } else if (!matchesProgram(profile, program(pid))) {
                         continue;
                     }
                     active.insert(pid);
