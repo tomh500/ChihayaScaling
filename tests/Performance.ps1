@@ -11,15 +11,37 @@ param(
     [ValidateRange(2,4)][int]$Multiplier=2,
     [string]$BasedCandidate="",
     [ValidateRange(1,12)][int]$Pairs=5,
+    [ValidateSet(0,1)][int]$PerformanceStandard=0,
     [guid]$RoundId=[guid]::NewGuid(),
     [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI',
-        'fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
+        'fsfg-base','fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
+    [switch]$LiteCo8Ordinary,
+    [switch]$LiteSpatialOrdinary,
+    [switch]$BaseX8Ordinary,
+    [switch]$LiteEnhancedOrdinary,
+    [switch]$LiteDx12Ordinary,
+    [switch]$BaseDirectLdsOrdinary,
+    [switch]$BaseDirectLds2dOrdinary,
+    [switch]$BaseDirectLdsRowsOrdinary,
+    [switch]$ProDirectLds2dOrdinary,
+    [switch]$FrayStandardRingOrdinary,
+    [switch]$FrayStandardAnchorOrdinary,
+    [switch]$FrayPerformanceAnchorOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
+$Report = [IO.Path]::GetFullPath($Report)
+if (Test-Path -LiteralPath $Report) {
+    throw "Preserve the existing report; select a new path: $Report"
+}
+$reportDirectory = Split-Path -Parent $Report
+New-Item -ItemType Directory -Force -Path $reportDirectory | Out-Null
 . "$PSScriptRoot/Acceptance.ps1"
+if ($PerformanceStandard -eq 1 -and $PlusOptimizations) {
+    throw 'PerformanceStandard 1 requires the ordinary run; use -ComparePlus'
+}
 if ($FsfgHeight -and $PSBoundParameters.ContainsKey('Model')) {
     throw 'Select either -Model or -FsfgHeight'
 }
@@ -43,6 +65,132 @@ if ($ModelOnly) {
         throw 'ModelOnly measures one renderer against the reference, base and Plus together'
     }
     $ComparePlus=$true
+}
+if ($LiteCo8Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $env:CHIHAYA_LITE_DX11_CO8 -ne '1') {
+        throw 'LiteCo8Ordinary requires Quick, ModelOnly, fsfg-lite, dx11 and CHIHAYA_LITE_DX11_CO8=1'
+    }
+    # 该候选只改普通模式。Plus 已有合格结果，不进入本轮队列。
+    $ComparePlus=$false
+}
+if ($LiteSpatialOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $env:CHIHAYA_LITE_DX11_SPATIAL -ne '1' -or $env:CHIHAYA_LITE_DX11_CO8 -eq '1') {
+        throw 'LiteSpatialOrdinary requires Quick, ModelOnly, fsfg-lite, dx11, SPATIAL=1 and CO8 disabled'
+    }
+    $ComparePlus=$false
+}
+if ($BaseX8Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -ne '1') {
+        throw 'BaseX8Ordinary requires Quick, ModelOnly, FsfgHeight 240, dx11 and BASE_DX11_X8_NORMAL=1'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($LiteEnhancedOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11-enhanced' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $env:CHIHAYA_LITE_ENHANCED_SPATIAL -ne '1') {
+        throw 'LiteEnhancedOrdinary requires only fsfg-lite ordinary DX11 Enhanced, Quick, and ENHANCED_SPATIAL=1'
+    }
+    $ComparePlus=$false
+}
+if ($LiteDx12Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $LiteSpatialOrdinary -or $BaseX8Ordinary -or $LiteEnhancedOrdinary -or
+        $env:CHIHAYA_LITE_DX12_SPATIAL -ne '1') {
+        throw 'LiteDx12Ordinary requires only fsfg-lite ordinary DX12, Quick, and DX12_SPATIAL=1'
+    }
+    $ComparePlus=$false
+}
+if ($BaseDirectLdsOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL -ne '1' -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -eq '1') {
+        throw 'BaseDirectLdsOrdinary requires only ordinary Base DX11, FsfgHeight 240, DIRECT_LDS_NORMAL=1 and X8 disabled'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($BaseDirectLds2dOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or $BaseDirectLdsOrdinary -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL -ne '1' -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL -eq '1' -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -eq '1') {
+        throw 'BaseDirectLds2dOrdinary requires only ordinary Base DX11, FsfgHeight 240, DIRECT_LDS_2D_NORMAL=1 with 1D/X8 disabled'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($BaseDirectLdsRowsOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or $BaseDirectLdsOrdinary -or $BaseDirectLds2dOrdinary -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL -ne '1' -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL -eq '1' -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL -eq '1' -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -eq '1') {
+        throw 'BaseDirectLdsRowsOrdinary requires only ordinary Base DX11, FsfgHeight 240, ROWS_NORMAL=1 with older candidates disabled'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($ProDirectLds2dOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'fsfg-pro' -or $FsfgHeight -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or
+        $BaseX8Ordinary -or $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or
+        $BaseDirectLdsOrdinary -or $BaseDirectLds2dOrdinary -or $BaseDirectLdsRowsOrdinary -or
+        $FrayStandardRingOrdinary -or $FrayStandardAnchorOrdinary -or $FrayPerformanceAnchorOrdinary -or
+        $env:CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL -ne '1' -or
+        $env:CHIHAYA_PRO_720P_TILE -eq '1' -or $env:CHIHAYA_PRO_720P_PLUS -eq '1' -or
+        $env:CHIHAYA_PRO_720P_FLOW -eq '1') {
+        throw 'ProDirectLds2dOrdinary requires only ordinary Pro DX12 Quick and the new LDS_2D flag with old experiments disabled'
+    }
+    $ComparePlus=$false
+}
+if ($FrayStandardRingOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '1' -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardRingOrdinary requires Quick, ModelOnly, FrayxelStandard, dx12, RING3=1 and no old Standard experiments'
+    }
+    $ComparePlus=$false
+}
+if ($FrayStandardAnchorOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $FrayStandardRingOrdinary -or
+        $env:CHIHAYA_FRAY_STANDARD_ANCHOR -ne '1' -or
+        ($env:CHIHAYA_FRAY_STANDARD_RING3 -and $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '0') -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardAnchorOrdinary requires only Standard ordinary DX12 Quick, ANCHOR=1, RING3=0 and no old experiments'
+    }
+    $ComparePlus=$false
+}
+if ($FrayPerformanceAnchorOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelPerformance' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $FrayStandardRingOrdinary -or $FrayStandardAnchorOrdinary -or
+        $env:CHIHAYA_FRAY_PERFORMANCE_ANCHOR -ne '1' -or
+        (Test-Path Env:CHIHAYA_FRAY_PERFORMANCE)) {
+        throw 'FrayPerformanceAnchorOrdinary requires only Performance ordinary DX12 Quick, PERFORMANCE_ANCHOR=1 and no old Performance experiment'
+    }
+    $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
@@ -83,7 +231,17 @@ foreach ($path in ($runs.Values | Select-Object -Unique)) {
         foreach ($file in 'graph.json','manifest.json','motion.bin') {
             $src=Join-Path (Split-Path $ReferenceEngine) "models/fsfg-base/$file"
             $dst=Join-Path (Split-Path $path) "models/fsfg-base/$file"
-            if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) {throw "FSFG mismatch $file"}
+            if ($file.EndsWith('.bin')) {
+                if ((Get-FileHash $src).Hash -ne (Get-FileHash $dst).Hash) {
+                    throw "FSFG mismatch $file"
+                }
+            } else {
+                $a=(Get-Content -LiteralPath $src -Raw).Replace("`r`n","`n")
+                $b=(Get-Content -LiteralPath $dst -Raw).Replace("`r`n","`n")
+                if ($a -cne $b) {
+                    throw "FSFG mismatch $file"
+                }
+            }
         }
         continue
     }
@@ -122,6 +280,33 @@ function Send-Request($data) {
     if (!$reply.ok) {throw ($reply.error | ConvertTo-Json -Compress)}
     $reply.result
 }
+function Get-MatrixPerformance($GpuRatio,[string]$Backend,$BasePercent,[bool]$Plus,[bool]$Diagnostic) {
+    $required=$null
+    if (!$Plus -or $null -ne $BasePercent) {
+        $required=Get-ShortGpuTarget $Backend $BasePercent $Plus
+    }
+    $percent=$null
+    $lower=$null
+    $upper=$null
+    $pass=$null
+    if ($null -ne $GpuRatio.geometricMean) {
+        $percent=100.0*$GpuRatio.geometricMean
+        $lower=100.0*$GpuRatio.lower
+        $upper=100.0*$GpuRatio.upper
+    }
+    if ($Diagnostic) {
+        $required=$null
+    }
+    # 门槛用未舍入的普通成绩分档；置信区间另报，不把点估计达标当作等效结论。
+    if ($null -ne $required -and $null -ne $percent) {
+        $pass=$percent -ge $required
+    }
+    return [ordered]@{
+        geometricMeanPercent=$percent;lowerPercent=$lower;upperPercent=$upper
+        confidence=0.90;requiredPercent=$required;performancePass=$pass
+        diagnosticOnly=$Diagnostic;decision='geometric mean point estimate'
+    }
+}
 function Measure-Preview($exe,$name,$variant) {
     $engine=[Diagnostics.Process]::new()
     $engine.StartInfo.FileName=(Resolve-Path $exe).Path
@@ -140,7 +325,7 @@ function Measure-Preview($exe,$name,$variant) {
         if (!$target) {throw 'Missing test window'}
         $options=@{command="start";hwnd=$target.hwnd;pid=$PID;filter=1;ratio=1;full=$false;cursor=$false
             fg=$true;model=$Model;fast=$true;internal=1;factor=2;osd=0;blend="soft";contrail="on";smart=$false}
-        if ($ModelOnly) {
+        if ($ModelOnly -or $PerformanceStandard -eq 1) {
             $options.backend=$referenceBackend
         }
         if ($frayxel) {
@@ -237,6 +422,65 @@ function Measure-Preview($exe,$name,$variant) {
                                 $wrongDispatch=$wrongDispatch -or $s.requested_renderer -ne $Renderer -or
                                     $s.compute_api -ne $apis[0] -or $s.present_api -ne $apis[1]
                             }
+                        }
+                        if ($LiteCo8Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_co8_nodes -le 0 -or
+                                $null -eq $s.generation.lite_co8_nodes -or $s.plus_optimizations
+                        }
+                        if ($BaseX8Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_x8_nodes -ne 26 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($BaseDirectLdsOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_direct_lds_nodes -ne 26 -or
+                                $s.generation.base_x8_nodes -ne 0 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($BaseDirectLds2dOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_direct_lds_2d_nodes -ne 26 -or
+                                $s.generation.base_direct_lds_nodes -ne 0 -or $s.generation.base_x8_nodes -ne 0 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($BaseDirectLdsRowsOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_direct_lds_rows_nodes -ne 26 -or
+                                $s.generation.base_direct_lds_2d_nodes -ne 0 -or
+                                $s.generation.base_direct_lds_nodes -ne 0 -or $s.generation.base_x8_nodes -ne 0 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($LiteEnhancedOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_enhanced_nodes -ne 17 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-lite'
+                        }
+                        if ($LiteDx12Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_dx12_nodes -ne 17 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-lite'
+                        }
+                        if ($LiteSpatialOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or
+                                $s.generation.lite_co8_nodes -ne 0 -or $s.plus_optimizations
+                        }
+                        if ($ProDirectLds2dOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.pro_direct_lds_2d_nodes -ne 30 -or
+                                $s.generation.r3_tile_nodes -ne 0 -or $s.generation.r3_head5 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-pro'
+                        }
+                        if ($FrayStandardRingOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-v2-three-slot-converted' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
+                        }
+                        if ($FrayStandardAnchorOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-fine-anchor-converted-sync' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
+                        }
+                        if ($FrayPerformanceAnchorOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'performance-sparse-anchor-converted-sync' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
                         }
                         if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
                             $variant -in 'base','plus') {
@@ -344,6 +588,7 @@ $pictures=foreach ($i in 0,1) {
     $bmp=New-Scene $i
     try {[Drawing.Bitmap]::new($bmp,1280,720)} finally {$bmp.Dispose()}
 }
+$rows=@()
 try {
     $form.BackgroundImage=$pictures[0]
     $form.Show()
@@ -374,9 +619,95 @@ try {
         }
         $row | Add-Member -NotePropertyName percent -NotePropertyValue (100*$baseline.medianGpuMs/$row.medianGpuMs)
     }
+    if ($PerformanceStandard -eq 1) {
+        foreach ($name in $backends) {
+            $referenceBackend='dx12'
+            if ($name -eq 'vulkan') {
+                $referenceBackend='vulkan'
+            }
+            $group=@($rows | Where-Object {$_.name -eq $name -and $_.variant -in $runs.Keys})
+            foreach ($row in $group) {
+                $row | Add-Member -NotePropertyName pairedRuns -NotePropertyValue @()
+                $row | Add-Member -NotePropertyName pairFailures -NotePropertyValue @()
+            }
+            for ($i=1;$i -le $Pairs;$i++) {
+                $reference=$null
+                $trials=[ordered]@{}
+                $order=@('reference')+@($runs.Keys)
+                if ($i%2 -eq 0) {
+                    [array]::Reverse($order)
+                }
+                try {
+                    foreach ($variant in $order) {
+                        if ($variant -eq 'reference') {
+                            $reference=Measure-Preview $ReferenceEngine 'FluxScale' 'reference'
+                            if ($reference.sha256 -ne $spec.referenceSha256 -or $reference.gpuLuid -ne $baseline.gpuLuid) {
+                                throw 'Reference adapter or executable changed between pairs'
+                            }
+                        } else {
+                            $path=$runs[$variant]
+                            $trial=Measure-Preview $path $name $variant
+                            $trials[$variant]=$trial
+                            if ($trial.sha256 -ne $hashes[$path] -or $trial.gpuLuid -ne $baseline.gpuLuid) {
+                                throw 'Candidate adapter or executable changed between pairs'
+                            }
+                            if ($name -eq 'vulkan' -and ($trial.presentApi -ne 'Vulkan' -or $trial.computeApi -ne 'Vulkan')) {
+                                throw 'Expected native Vulkan'
+                            }
+                        }
+                    }
+                    foreach ($row in $group) {
+                        $trial=$trials[$row.variant]
+                        $fpsRatio=$null
+                        if ($reference.outputFps -gt 0) {
+                            $fpsRatio=$trial.outputFps/$reference.outputFps
+                        }
+                        $row.pairedRuns+= [pscustomobject]@{
+                            index=$i;referenceFirst=[bool]($i%2);order=$order
+                            reference=$reference;candidate=$trial
+                            gpuRatio=$reference.medianGpuMs/$trial.medianGpuMs;fpsRatio=$fpsRatio
+                        }
+                    }
+                    $rows | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Report
+                } catch {
+                    foreach ($row in $group) {
+                        $row.pairFailures+= [pscustomobject]@{
+                            index=$i;order=$order;reference=$reference;completedCandidates=$trials
+                            error=$_.ToString();stack=$_.ScriptStackTrace
+                        }
+                    }
+                    throw
+                }
+            }
+            foreach ($row in $group) {
+                $gpuRatio=Measure-PairedRatio @($row.pairedRuns | ForEach-Object {$_.gpuRatio})
+                $fpsRatio=Measure-PairedRatio @($row.pairedRuns | ForEach-Object {$_.fpsRatio})
+                $row | Add-Member -NotePropertyName equivalence -NotePropertyValue @{
+                    medianGpuMs=$gpuRatio;outputFps=$fpsRatio
+                }
+                $row | Add-Member -NotePropertyName pairedPercent -NotePropertyValue $null
+                if ($null -ne $gpuRatio.geometricMean) {
+                    $row.pairedPercent=100.0*$gpuRatio.geometricMean
+                }
+            }
+            $ordinary=$group | Where-Object variant -eq 'base'
+            foreach ($row in $group) {
+                $result=Get-MatrixPerformance $row.equivalence.medianGpuMs $name $ordinary.pairedPercent ($row.variant -eq 'plus') $rife
+                $row | Add-Member -NotePropertyName performanceConfidence -NotePropertyValue $result
+                $row | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $result.requiredPercent
+                $row | Add-Member -NotePropertyName performancePass -NotePropertyValue $result.performancePass
+                $row | Add-Member -NotePropertyName performanceStandard -NotePropertyValue $PerformanceStandard
+            }
+        }
+        $baseline | Add-Member -NotePropertyName requiredPercent -NotePropertyValue $null
+        $baseline | Add-Member -NotePropertyName performancePass -NotePropertyValue $null
+    }
     # 保留原有单轮 percent 给 Plus 规则。普通版另起独立进程交替先后次序，避免复用同一个参照。
     $base=$rows | Where-Object variant -eq 'base'
     foreach ($row in $rows) {
+        if ($PerformanceStandard -ne 0) {
+            continue
+        }
         $required=$null
         $ok=$null
         if (!$ModelOnly -and !$Quick -and !$FsfgHeight -and $row.variant -in 'based','base' -and $row.name -ne 'vulkan') {
@@ -425,8 +756,24 @@ try {
         $row | Add-Member -NotePropertyName performancePass -NotePropertyValue $ok
     }
     Assert-FluxReference $spec
-    $rows | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath $Report
-    $rows | Select-Object variant,name,frames,generated,outputFps,medianGpuMs,percent,requiredPercent,performancePass | Format-Table
+    $rows | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Report
+    if ($PerformanceStandard -eq 1) {
+        $rows | Select-Object variant,name,pairedPercent,
+            @{name='lower90';expression={$_.performanceConfidence.lowerPercent}},
+            @{name='upper90';expression={$_.performanceConfidence.upperPercent}},
+            requiredPercent,performancePass | Format-Table
+    } else {
+        $rows | Select-Object variant,name,frames,generated,outputFps,medianGpuMs,percent,requiredPercent,performancePass | Format-Table
+    }
+} catch {
+    if ($PerformanceStandard -eq 1) {
+        $rows+= [pscustomobject]@{
+            variant='failure';round=$RoundId.ToString();performanceStandard=$PerformanceStandard
+            error=$_.ToString();stack=$_.ScriptStackTrace;performancePass=$null
+        }
+        $rows | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $Report
+    }
+    throw
 } finally {
     $form.Dispose()
     if ($oldDpi) {$null=[BenchmarkDpi]::SetThreadDpiAwarenessContext($oldDpi)}

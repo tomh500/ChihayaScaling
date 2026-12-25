@@ -549,9 +549,94 @@ void saveProfile(const fs::path &path, const Json &profile) {
     saveDocument(path, settings(profile));
 }
 
+Json standardSettings(const Json& profile, int standard) {
+    Json s = settings(profile);
+    // 这里只限制界面能力；完整历史执行链恢复前，引擎仍明确拒绝旧标准。
+    if (standard == 100) {
+        s["FrameEngine"] = 0;
+        if (s["FrameModel"] > 2) {
+            s["FrameModel"] = 1;
+        }
+        if (s["Filter"] > 6) {
+            s["Filter"] = 1;
+        }
+        if (s["MotionSize"] > 6) {
+            s["MotionSize"] = 0;
+        }
+        for (auto key : {"Fsr3Upscale", "Fsr3Generate", "FxWide", "FxPixel", "Autotune",
+                         "Crosswind", "Vernier", "NativeHdr", "Ladder", "Warmup", "SlicePair",
+                         "EvenSource", "HalfFast", "AutoSpread", "Arrival"}) {
+            s[key] = false;
+        }
+        for (auto key : {"FluxModel", "RifeModel", "FxMode", "FxVersion", "FxBackend", "AnchorMode"}) {
+            s[key] = 0;
+        }
+    } else if (standard == 101) {
+        if (s["FluxModel"] > 1) {
+            s["FluxModel"] = 0;
+        }
+        if (s["FxMode"] > 2) {
+            s["FxMode"] = 0;
+        }
+        if (s["FrameEngine"] == 1) {
+            s["Hdr"] = false;
+            s["NativeHdr"] = false;
+        }
+    } else if (standard == 102) {
+        // 0.1.2 已发布能力。
+    } else if (standard == 103) {
+        // 0.1.3 冻结当前正式能力；实验候选仍只在草案入口显式启用。
+    } else if (standard == 2147483647) {
+        // 最新草案只在独立实现入口选择新增算法。
+    }
+    return s;
+}
+
+Json restoreStandardSettings(const Json& original, const Json& shown, const Json& edited) {
+    Json s = original;
+    // 只合并用户在受限界面实际改过的字段，保留被屏蔽的新参数和未知字段。
+    for (auto& [key, value] : edited.items()) {
+        if (!shown.contains(key) || shown.at(key) != value) {
+            s[key] = value;
+        }
+    }
+    return s;
+}
+
+int defaultImplementationStandard() {
+#ifdef CHI_PREVIEW_BUILD
+    return 2147483647;
+#else
+    return 103;
+#endif
+}
+
+int readImplementationStandard(const Json& value, int fallback) {
+    if (value.is_number_integer()) {
+        if (value == 100) {
+            return 100;
+        } else if (value == 101) {
+            return 101;
+        } else if (value == 102) {
+            return 102;
+        } else if (value == 103) {
+            return 103;
+        } else if (value == 2147483647) {
+            return 2147483647;
+        }
+        // 下一正式标准发布前不启用：else if (value == 104) { return 104; }
+    }
+    return fallback;
+}
+
 Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
+    implementationStandard = defaultImplementationStandard();
+    if (j.contains("implementation_standard")) {
+        implementationStandard = readImplementationStandard(j.at("implementation_standard"), -1);
+        require(implementationStandard >= 0);
+    }
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000}) {
         crop = j.at("crop");
     }

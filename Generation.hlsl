@@ -1079,6 +1079,397 @@ float inside(float2 uv) {
     float2 edge=min(uv,1-uv)*float2(width,height);
     return saturate(min(edge.x,edge.y)+0.5);
 }
+
+// b1678e9 的 pack_maps：先在网格上求 A 的份额和原地类份额，每对帧只算一次。
+// 普通与 Plus 各有入口和存储区，旧可见度图继续保留。
+[numthreads(8,8,1)]
+void packFg2Normal(uint3 id : SV_DispatchThreadID) {
+    int x = id.x;
+    int y = id.y;
+    if (x >= width || y >= height) {
+        return;
+    }
+    int n = width * height;
+    int i = y * width + x;
+    float3 v = float3(mem[input0 + i], mem[input0 + n + i], mem[input0 + 2 * n + i]);
+    float m = max(v.x, max(v.y, v.z));
+    float3 e = exp(v - m);
+    float s = e.x + e.y + e.z;
+    float v3 = mem[input0 + 3 * n + i];
+    float m4 = max(m, v3);
+    float e3 = exp(v3 - m4);
+    float held = e3 / (s * exp(m - m4) + e3);
+    if (held < 1.0 / 256.0) {
+        held = 0;
+    }
+    mem[dst + i] = (e.x + 0.5 * e.z) / s;
+    mem[dst + n + i] = held;
+}
+
+[numthreads(8,8,1)]
+void packFg2Plus(uint3 id : SV_DispatchThreadID) {
+    int x = id.x;
+    int y = id.y;
+    if (x >= width || y >= height) {
+        return;
+    }
+    int n = width * height;
+    int i = y * width + x;
+    float3 v = float3(mem[input0 + i], mem[input0 + n + i], mem[input0 + 2 * n + i]);
+    float m = max(v.x, max(v.y, v.z));
+    float3 e = exp(v - m);
+    float s = e.x + e.y + e.z;
+    float v3 = mem[input0 + 3 * n + i];
+    float m4 = max(m, v3);
+    float e3 = exp(v3 - m4);
+    float held = e3 / (s * exp(m - m4) + e3);
+    if (held < 1.0 / 256.0) {
+        held = 0;
+    }
+    mem[dst + i] = (e.x + 0.5 * e.z) / s;
+    mem[dst + n + i] = held;
+}
+
+float4 generateFg2Normal(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float2 size = float2(sx, sy);
+    float2 p = uv * size * 0.25 - 0.5;
+    float2 edge = min(4, (float2(iw, ih) - 1) * 0.5);
+    float2 q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    float k = linearPhase * (t - 0.5);
+    // 快速图只反查一步；精确图没有准入此入口，仍走旧入口的两步。
+    if (k != 0) {
+        float2 d = float2(mapAt(input0, q, 2) - mapAt(input0, q, 0),
+                          mapAt(input0, q, 3) - mapAt(input0, q, 1));
+        p -= 0.25 * k * d;
+        q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    }
+    float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / size;
+    float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / size;
+    float share = mapAt(input1, q, 0);
+    float inPlace = mapAt(input1, q, 1);
+    float wa = share * (1 - 2 * k);
+    float wb = (1 - share) * (1 + 2 * k);
+    float n = max(wa + wb, 1e-6);
+    wa /= n;
+    wb /= n;
+    float ka = inside(a);
+    float kb = inside(b);
+    if (wa * ka + wb * kb > 1e-4) {
+        wa *= ka;
+        wb *= kb;
+    }
+    wa /= max(wa + wb, 1e-6);
+    float3 ca = sampleFrame(first, a);
+    float3 cb = sampleFrame(second, b);
+    float error = dot(abs(ca - cb), 1.0 / 3);
+    if (op & 4) {
+        float pick = saturate((error - 0.04) / 0.08);
+        float sourceA = step(0.5, wa);
+        if (op & 16) {
+            float u = -2 * k;
+            sourceA = lerp(mapAt(dst, q, 0), step(0, u), saturate((abs(u) - 0.2) / 0.3));
+        }
+        wa = lerp(wa, sourceA, pick);
+    }
+    int2 here = int2(pos.xy);
+    float held = protect(here);
+    if (held >= 1) {
+        return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+    }
+    if (offset || (op & 1)) {
+        bool sa = touchesHud(a);
+        bool sb = touchesHud(b);
+        if (sa && sb) {
+            return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+        }
+        if (sa || sb) {
+            wa = float(!sa);
+        }
+    }
+    float3 rgb = lerp(cb, ca, wa);
+    if (inPlace > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), inPlace);
+    }
+    if (op & 2) {
+        float pin = pinWeight(here, error);
+        if (pin > 0) {
+            rgb = lerp(rgb, 0.5 * (first[here].rgb + second[here].rgb), pin);
+        }
+    }
+    if (held > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), held);
+    }
+    return float4(saturate(rgb), 1);
+}
+
+float4 generateFg2Plus(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float2 size = float2(sx, sy);
+    float2 p = uv * size * 0.25 - 0.5;
+    float2 edge = min(4, (float2(iw, ih) - 1) * 0.5);
+    float2 q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    float k = linearPhase * (t - 0.5);
+    if (k != 0) {
+        float2 d = float2(mapAt(input0, q, 2) - mapAt(input0, q, 0),
+                          mapAt(input0, q, 3) - mapAt(input0, q, 1));
+        p -= 0.25 * k * d;
+        q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    }
+    float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / size;
+    float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / size;
+    float share = mapAt(input1, q, 0);
+    float inPlace = mapAt(input1, q, 1);
+    float wa = share * (1 - 2 * k);
+    float wb = (1 - share) * (1 + 2 * k);
+    float n = max(wa + wb, 1e-6);
+    wa /= n;
+    wb /= n;
+    float ka = inside(a);
+    float kb = inside(b);
+    if (wa * ka + wb * kb > 1e-4) {
+        wa *= ka;
+        wb *= kb;
+    }
+    wa /= max(wa + wb, 1e-6);
+    float3 ca = sampleFrame(first, a);
+    float3 cb = sampleFrame(second, b);
+    float error = dot(abs(ca - cb), 1.0 / 3);
+    if (op & 4) {
+        float pick = saturate((error - 0.04) / 0.08);
+        float sourceA = step(0.5, wa);
+        if (op & 16) {
+            float u = -2 * k;
+            sourceA = lerp(mapAt(dst, q, 0), step(0, u), saturate((abs(u) - 0.2) / 0.3));
+        }
+        wa = lerp(wa, sourceA, pick);
+    }
+    int2 here = int2(pos.xy);
+    float held = protect(here);
+    if (held >= 1) {
+        return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+    }
+    if (offset || (op & 1)) {
+        bool sa = touchesHud(a);
+        bool sb = touchesHud(b);
+        if (sa && sb) {
+            return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+        }
+        if (sa || sb) {
+            wa = float(!sa);
+        }
+    }
+    float3 rgb = lerp(cb, ca, wa);
+    if (inPlace > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), inPlace);
+    }
+    if (op & 2) {
+        float pin = pinWeight(here, error);
+        if (pin > 0) {
+            rgb = lerp(rgb, 0.5 * (first[here].rgb + second[here].rgb), pin);
+        }
+    }
+    if (held > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), held);
+    }
+    return float4(saturate(rgb), 1);
+}
+
+[numthreads(8,8,1)]
+void packFg2TwoNormal(uint3 id : SV_DispatchThreadID) {
+    int x = id.x;
+    int y = id.y;
+    if (x >= width || y >= height) {
+        return;
+    }
+    int n = width * height;
+    int i = y * width + x;
+    float3 v = float3(mem[input0 + i], mem[input0 + n + i], mem[input0 + 2 * n + i]);
+    float m = max(v.x, max(v.y, v.z));
+    float3 e = exp(v - m);
+    float s = e.x + e.y + e.z;
+    float v3 = mem[input0 + 3 * n + i];
+    float m4 = max(m, v3);
+    float e3 = exp(v3 - m4);
+    float held = e3 / (s * exp(m - m4) + e3);
+    if (held < 1.0 / 256.0) {
+        held = 0;
+    }
+    mem[dst + i] = (e.x + 0.5 * e.z) / s;
+    mem[dst + n + i] = held;
+}
+
+[numthreads(8,8,1)]
+void packFg2TwoPlus(uint3 id : SV_DispatchThreadID) {
+    int x = id.x;
+    int y = id.y;
+    if (x >= width || y >= height) {
+        return;
+    }
+    int n = width * height;
+    int i = y * width + x;
+    float3 v = float3(mem[input0 + i], mem[input0 + n + i], mem[input0 + 2 * n + i]);
+    float m = max(v.x, max(v.y, v.z));
+    float3 e = exp(v - m);
+    float s = e.x + e.y + e.z;
+    float v3 = mem[input0 + 3 * n + i];
+    float m4 = max(m, v3);
+    float e3 = exp(v3 - m4);
+    float held = e3 / (s * exp(m - m4) + e3);
+    if (held < 1.0 / 256.0) {
+        held = 0;
+    }
+    mem[dst + i] = (e.x + 0.5 * e.z) / s;
+    mem[dst + n + i] = held;
+}
+
+// 只保留份额预计算，反查次数与 0.1.2 一样。softmax 与插值仍不交换，不能称为像素保真。
+float4 generateFg2TwoNormal(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float2 size = float2(sx, sy);
+    float2 p = uv * size * 0.25 - 0.5;
+    float2 edge = min(4, (float2(iw, ih) - 1) * 0.5);
+    float2 q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    float k = linearPhase * (t - 0.5);
+    if (k != 0) {
+        float2 origin = p;
+        [unroll] for (int j = 0; j < 2; ++j) {
+            float2 d = float2(mapAt(input0, q, 2) - mapAt(input0, q, 0),
+                              mapAt(input0, q, 3) - mapAt(input0, q, 1));
+            p = origin - 0.25 * k * d;
+            q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+        }
+    }
+    float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / size;
+    float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / size;
+    float share = mapAt(input1, q, 0);
+    float inPlace = mapAt(input1, q, 1);
+    float wa = share * (1 - 2 * k);
+    float wb = (1 - share) * (1 + 2 * k);
+    float n = max(wa + wb, 1e-6);
+    wa /= n;
+    wb /= n;
+    float ka = inside(a);
+    float kb = inside(b);
+    if (wa * ka + wb * kb > 1e-4) {
+        wa *= ka;
+        wb *= kb;
+    }
+    wa /= max(wa + wb, 1e-6);
+    float3 ca = sampleFrame(first, a);
+    float3 cb = sampleFrame(second, b);
+    float error = dot(abs(ca - cb), 1.0 / 3);
+    if (op & 4) {
+        float pick = saturate((error - 0.04) / 0.08);
+        float sourceA = step(0.5, wa);
+        if (op & 16) {
+            float u = -2 * k;
+            sourceA = lerp(mapAt(dst, q, 0), step(0, u), saturate((abs(u) - 0.2) / 0.3));
+        }
+        wa = lerp(wa, sourceA, pick);
+    }
+    int2 here = int2(pos.xy);
+    float held = protect(here);
+    if (held >= 1) {
+        return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+    }
+    if (offset || (op & 1)) {
+        bool sa = touchesHud(a);
+        bool sb = touchesHud(b);
+        if (sa && sb) {
+            return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+        }
+        if (sa || sb) {
+            wa = float(!sa);
+        }
+    }
+    float3 rgb = lerp(cb, ca, wa);
+    if (inPlace > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), inPlace);
+    }
+    if (op & 2) {
+        float pin = pinWeight(here, error);
+        if (pin > 0) {
+            rgb = lerp(rgb, 0.5 * (first[here].rgb + second[here].rgb), pin);
+        }
+    }
+    if (held > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), held);
+    }
+    return float4(saturate(rgb), 1);
+}
+
+float4 generateFg2TwoPlus(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float2 size = float2(sx, sy);
+    float2 p = uv * size * 0.25 - 0.5;
+    float2 edge = min(4, (float2(iw, ih) - 1) * 0.5);
+    float2 q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    float k = linearPhase * (t - 0.5);
+    if (k != 0) {
+        float2 origin = p;
+        [unroll] for (int j = 0; j < 2; ++j) {
+            float2 d = float2(mapAt(input0, q, 2) - mapAt(input0, q, 0),
+                              mapAt(input0, q, 3) - mapAt(input0, q, 1));
+            p = origin - 0.25 * k * d;
+            q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+        }
+    }
+    float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / size;
+    float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / size;
+    float share = mapAt(input1, q, 0);
+    float inPlace = mapAt(input1, q, 1);
+    float wa = share * (1 - 2 * k);
+    float wb = (1 - share) * (1 + 2 * k);
+    float n = max(wa + wb, 1e-6);
+    wa /= n;
+    wb /= n;
+    float ka = inside(a);
+    float kb = inside(b);
+    if (wa * ka + wb * kb > 1e-4) {
+        wa *= ka;
+        wb *= kb;
+    }
+    wa /= max(wa + wb, 1e-6);
+    float3 ca = sampleFrame(first, a);
+    float3 cb = sampleFrame(second, b);
+    float error = dot(abs(ca - cb), 1.0 / 3);
+    if (op & 4) {
+        float pick = saturate((error - 0.04) / 0.08);
+        float sourceA = step(0.5, wa);
+        if (op & 16) {
+            float u = -2 * k;
+            sourceA = lerp(mapAt(dst, q, 0), step(0, u), saturate((abs(u) - 0.2) / 0.3));
+        }
+        wa = lerp(wa, sourceA, pick);
+    }
+    int2 here = int2(pos.xy);
+    float held = protect(here);
+    if (held >= 1) {
+        return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+    }
+    if (offset || (op & 1)) {
+        bool sa = touchesHud(a);
+        bool sb = touchesHud(b);
+        if (sa && sb) {
+            return float4(lerp(first[here].rgb, second[here].rgb, t), 1);
+        }
+        if (sa || sb) {
+            wa = float(!sa);
+        }
+    }
+    float3 rgb = lerp(cb, ca, wa);
+    if (inPlace > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), inPlace);
+    }
+    if (op & 2) {
+        float pin = pinWeight(here, error);
+        if (pin > 0) {
+            rgb = lerp(rgb, 0.5 * (first[here].rgb + second[here].rgb), pin);
+        }
+    }
+    if (held > 0) {
+        rgb = lerp(rgb, lerp(first[here].rgb, second[here].rgb, t), held);
+    }
+    return float4(saturate(rgb), 1);
+}
+
 float4 generate(float4 pos : SV_POSITION,float2 uv : TEXCOORD) : SV_Target {
     float2 internal=float2(sx,sy);
     float mapScale=0.25;

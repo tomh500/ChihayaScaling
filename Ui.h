@@ -36,11 +36,14 @@ struct Transition {
     float sample(float value, float milliseconds = 160);
 };
 bool inputFocused(ui::Widget&);
+bool inputExpanded(ui::ComboBox&);
+void trackInputSelection(ui::ComboBox&);
+std::optional<int> takeInputSelection(ui::ComboBox&);
 struct RegionEdit;
 void embedForm(ui::Window&, ui::Window&, bool& dark, RegionEdit&);
 void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
 bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark,std::function<void()>&);
-bool showComparison(ui::Window&,int x,int y,int width,int height);
+bool showComparison(ui::Window&,int x,int y,int width,int height,int chart = 0);
 void openFluxLink(ui::Window&);
 bool firstInstance();
 struct Tray {

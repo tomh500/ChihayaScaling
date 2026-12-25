@@ -27,6 +27,51 @@ int settingsProbe() {
     return 0;
 }
 int testCore() {
+    // 正式与草案标准保持稳定编号；未知或未来字段不能静默切换已保存的选择。
+    for (int standard : {100, 101, 102, 103, 2147483647}) {
+        Json prefs = {{"ImplementationStandard", standard}, {"PlusOptimizations", false}};
+        prefs["PlusOptimizations"] = true;
+        auto restored = Json::parse(prefs.dump());
+        if (readImplementationStandard(restored.at("ImplementationStandard"), -1) != standard) {
+            return 188;
+        }
+        Config cfg({{"implementation_standard", standard}});
+        if (cfg.implementationStandard != standard) {
+            return 189;
+        }
+    }
+    for (Json value : {Json(nullptr), Json(true), Json("103"), Json(104), Json(-1), Json(103.5)}) {
+        if (readImplementationStandard(value, 102) != 102 ||
+            readImplementationStandard(value, 2147483647) != 2147483647) {
+            return 190;
+        }
+    }
+    Config implicitStandard(Json::object());
+    if (implicitStandard.implementationStandard != defaultImplementationStandard()) {
+        return 191;
+    }
+    Json modern = settings({{"FrameEngine", 3}, {"FluxModel", 2}, {"FrameModel", 6}, {"MotionSize", 9},
+                            {"Filter", 7}, {"FxMode", 5}, {"Crosswind", true}, {"NativeHdr", true},
+                            {"UnknownFutureOption", 17}});
+    Json old100 = standardSettings(modern, 100);
+    if (old100["FrameEngine"] != 0 || old100["FrameModel"] != 1 || old100["MotionSize"] != 0 ||
+        old100["Filter"] != 1 || old100["Crosswind"] != false || old100["NativeHdr"] != false ||
+        modern["FluxModel"] != 2 || modern["FxMode"] != 5) {
+        return 212;
+    }
+    Json old101 = standardSettings(modern, 101);
+    if (old101["FluxModel"] != 0 || old101["FxMode"] != 0 || old101["FrameEngine"] != 3) {
+        return 213;
+    }
+    Json edited = old100;
+    edited["Strength"] = 61;
+    Json restoredProfile = restoreStandardSettings(modern, old100, edited);
+    if (restoredProfile["Strength"] != 61 || restoredProfile["FluxModel"] != 2 ||
+        restoredProfile["FxMode"] != 5 || restoredProfile["UnknownFutureOption"] != 17 ||
+        standardSettings(modern, 102) != modern || standardSettings(modern, 103) != modern ||
+        standardSettings(modern, 2147483647) != modern) {
+        return 214;
+    }
     if (!testSwitch()) {
         return 106;
     }

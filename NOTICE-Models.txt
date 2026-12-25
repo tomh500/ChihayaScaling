@@ -1,0 +1,16 @@
+FlyHighFG, FlyHighFG2 and FlyHighFG2s weights by getflyhigh.
+Source: https://github.com/getflyhigh/flyhigh-engine
+See WEIGHTS_LICENSE.md beside the model files.
+
+FSFG Base, Lite and Pro weights by kldhsh123 and contributors.
+Source: https://github.com/kldhsh123/FluxScale-Models
+License: Creative Commons Attribution-NonCommercial 4.0 International.
+See FSFG-LICENSE.txt for the complete terms.
+
+RIFE v4.22-lite and v4.26 by Megvii Research / Zhewei Huang (Practical-RIFE).
+Source: https://github.com/hzwer/Practical-RIFE
+See LICENSE-RIFE.txt inside each model directory.
+
+The exact model, graph and manifest snapshots are selected by tests/Parity.json.
+Lossless Scaling binaries are supplied by the user's own Steam installation
+and are never included in this package.

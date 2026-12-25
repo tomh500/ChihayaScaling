@@ -28,15 +28,15 @@ Frayxel 0.7.5 支持固定 2× 至 6× 和自适应目标帧率。纯光流可�
 
 <p align="center"><a href="https://github.com/tomh500/ChihayaScaling/releases/latest">下载稳定版</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/download/nightly/ChihayaScaling-nightly-x64.zip">下载 Nightly</a> · <a href="https://github.com/tomh500/ChihayaScaling/releases/tag/nightly">历史构建</a> · <a href="CONTRIBUTING.md">从源码构建</a> · <a href="https://github.com/tomh500/ChihayaScaling/issues">反馈问题</a></p>
 
-<p align="center"><a href="https://discord.gg/Z5hmQRwTdu">Discord 支持群</a> · <a href="https://qm.qq.com/cgi-bin/qm/qr?k=7rvmrvR100Is9aAp0ZsjmfiG7e0Cv6ZB&amp;jump_from=webapi&amp;authKey=mEN/epjvPHcT+Sb61/XO0Mi5egs2xJBhZm9Wm5MmgEWrpNa0ZOY3fzUf+pvqfijD">QQ 群 330316577</a>（临时借用，归属 <a href="https://github.com/kldhsh123">kldhsh123</a>）</p>
+<p align="center"><a href="https://discord.gg/Z5hmQRwTdu">Discord 支持群</a> · <a href="https://qun.qq.com/universal-share/share?ac=1&amp;authKey=yZVbvTB%2BfQXwaTQyE0Dtaflr%2BuDYPtPYhcwtLoep1BmNCYchdJJrWnGAOx9mdyiq&amp;busi_data=eyJncm91cENvZGUiOiI1ODU0NTgyNzAiLCJ0b2tlbiI6InFvZ0JYWUxBYzE2aXJCU2lLa1ZBK2Q4dUowZWtDWUJoM05oYWxEYk5IUTNNRHFJOGdVUi9iT2NHSVBMSjlMZ3AiLCJ1aW4iOiIxNzUxODIzNTc0In0=&amp;data=2pwzEJrTe5mBbEKHd7JtWLdEM_W3ivYZOi2hK4IsYXtiwb-d6v96t-KEYPo0sO1tO8eYZn7hgcfOm5d4olr5Kw&amp;svctype=4&amp;tempid=h5_group_info">QQ 群 585458270</a></p>
 
 ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与缩放。你可以分别调整插帧和缩放参数，在独立窗口预览效果，或全屏显示，并为不同游戏保存配置。
 
 <h2 align="center">性能对比</h2>
 <h3 align="center">DX11 · DX11 Enhanced · DX12 · Vulkan</h3>
 
-<p align="center"><a href="ComparisonEmbedded.png"><img src="ComparisonEmbedded.png" width="680" alt="四种渲染后端的插帧 GPU 耗时中位数与历史测试结果"></a></p>
-<p align="center">图中为历史测试数据。GPU 耗时越短越好，实际帧率还取决于输入分辨率、显卡负载和目标刷新率。</p>
+<p align="center"><a href="ComparisonEmbedded.png"><img src="ComparisonEmbedded.png" width="680" alt="全模型、四种渲染后端的普通与 Plus 插帧性能对比"></a></p>
+<p align="center">同模型以 FluxScale 为 100%，百分比越高越快；RIFE 单列本地 GPU 耗时，毫秒越低越好。图中保留历史实测，不包含默认关闭的实验候选。</p>
 
 ## 快速开始
 

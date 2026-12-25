@@ -13,6 +13,7 @@
 #include "Transfer.h"
 #include "Monitor.h"
 #include <numeric>
+#include <bit>
 #include <d3d11.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -24,6 +25,7 @@
 #include <format>
 #include <iostream>
 #include <dwmapi.h>
+#include <fstream>
 
 namespace chihaya {
 namespace {
@@ -549,6 +551,36 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     return reply;
 }
 
+static int fg2ModeRebuild(const Config &c, const Network &net) {
+    int rebuild = 0;
+    if ((c.implementationStandard == 103 || c.implementationStandard == 2147483647) &&
+        c.fg && !c.frayxel && !c.fsrGenerate) {
+        if (c.model == "flyhighfg2") {
+            if (c.renderer == "dx11-enhanced") {
+                if (net.renderMode > 0) {
+                    rebuild = 1;
+                }
+                for (auto key : {L"CHIHAYA_FG2_PACK_NORMAL", L"CHIHAYA_FG2_PACK_PLUS",
+                                 L"CHIHAYA_FG2_PACK_TWO_NORMAL", L"CHIHAYA_FG2_PACK_TWO_PLUS"}) {
+                    wchar_t value[2]{};
+                    if (GetEnvironmentVariableW(key, value, 2) == 1 && value[0] == L'1') {
+                        rebuild = 1;
+                    }
+                }
+            }
+        }
+    }
+    return rebuild;
+}
+
+static Network loadFg2ModeGraph(ID3D11Device *d, int w, int h, const Config &motion, bool plus,
+                               const DXGI_ADAPTER_DESC1 *gpu) {
+    // motion.internal 是当前真实网格，不能退回会话最初请求的尺寸。
+    auto options = motion;
+    options.plusOptimizations = plus;
+    return loadNetwork(d, w, h, options, gpu);
+}
+
 // 只在帧边界改分派表，不重启捕获。编译期间 UI 可以继续点击，提交前再核对最后一次请求。
 static bool updateMode(Host &host, std::stop_token stop, Config &c, Network &net, auto prepare, auto commit) {
     if (host.requestedPlus == c.plusOptimizations) {
@@ -626,6 +658,128 @@ bool testSwitch() {
         },
         commit);
     return commits == 0 && !c.plusOptimizations;
+}
+
+static int testFg2ModeSwitch() {
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_NORMAL", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_PLUS", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_NORMAL", L"1");
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", L"1");
+    Config c(Json{{"fg", true}, {"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                  {"fast", true}, {"linear", true}, {"contrail", "off"}, {"static_hud", false},
+                  {"pin", false}, {"blend", "soft"}, {"internal", 240}, {"factor", 4},
+                  {"implementation_standard", 2147483647}});
+    c.plusOptimizations = false;
+    auto motion = c;
+    c.internal = 192;
+    DXGI_ADAPTER_DESC1 gpu{};
+    gpu.VendorId = 0x10de;
+    gpu.DeviceId = 0x2f04;
+    auto net = loadFg2ModeGraph(nullptr, 1280, 720, motion, false, &gpu);
+    if (net.renderMode != 3 || !fg2ModeRebuild(c, net)) {
+        return 110;
+    }
+    for (int standard : {100, 101, 102}) {
+        auto legacy = c;
+        legacy.implementationStandard = standard;
+        if (fg2ModeRebuild(legacy, net)) {
+            return 111;
+        }
+    }
+    Host host;
+    host.pause = true;
+    std::stop_source stop;
+    std::unique_ptr<Network> pending;
+    int commits = 0;
+    bool fail = false;
+    bool supersede = false;
+    bool cancel = false;
+    auto prepare = [&](const Config &next) {
+        if (fail) {
+            throw std::runtime_error("engine.streamInit");
+        }
+        pending = std::make_unique<Network>(
+            loadFg2ModeGraph(nullptr, 1280, 720, motion, next.plusOptimizations, &gpu));
+        if (supersede) {
+            ++host.plusRevision;
+            host.requestedPlus = false;
+        }
+        if (cancel) {
+            stop.request_stop();
+        }
+    };
+    auto commit = [&](const Config &next) {
+        net = std::move(*pending);
+        pending.reset();
+        motion.plusOptimizations = next.plusOptimizations;
+        ++commits;
+    };
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    net.previousPair = true;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 4 ||
+        net.height != 240 || net.previousPair || !host.pause || !c.plusOptimizations) {
+        return 112;
+    }
+    host.requestedPlus = false;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        net.height != 240 || !host.pause || c.plusOptimizations) {
+        return 113;
+    }
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    supersede = true;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 2 || c.plusOptimizations || host.requestedPlus || !host.pause) {
+        return 114;
+    }
+    pending.reset();
+    supersede = false;
+    fail = true;
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 2 || host.switchError != "engine.streamInit" || host.requestedPlus || !host.pause) {
+        return 115;
+    }
+    fail = false;
+    host.switchError.clear();
+    host.state.erase("switch_error");
+    // 仅普通候选开关存在时，Plus 必须重建为兼容图，随后还能切回普通候选。
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", nullptr);
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode ||
+        net.height != 240 || !c.plusOptimizations || !fg2ModeRebuild(c, net)) {
+        return 116;
+    }
+    host.requestedPlus = false;
+    ++host.plusRevision;
+    if (!updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        net.height != 240 || c.plusOptimizations || !host.pause) {
+        return 117;
+    }
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", L"1");
+    host.requestedPlus = true;
+    ++host.plusRevision;
+    cancel = true;
+    if (updateMode(host, stop.get_token(), c, net, prepare, commit) || net.renderMode != 3 ||
+        commits != 4 || c.plusOptimizations || !host.pause) {
+        return 118;
+    }
+    pending.reset();
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_NORMAL", nullptr);
+    SetEnvironmentVariableW(L"CHIHAYA_FG2_PACK_TWO_PLUS", nullptr);
+    Network legacy;
+    if (fg2ModeRebuild(c, legacy) || !fg2ModeRebuild(c, net)) {
+        return 119;
+    }
+    std::cout << Json{{"kind", "fg2_switch"}, {"cpu_graph_only", true}, {"simulated_device", gpu.DeviceId},
+                       {"pause_kept", true}, {"motion_height", net.height}, {"commits", commits},
+                       {"stale_discarded", true}, {"failure_kept_old", true}, {"stop_won", true},
+                       {"candidate_legacy_roundtrip", true}}.dump() << std::endl;
+    return 0;
 }
 
 // SDK 给出的是有效位图，不保证所有相位都有结果。首个相位优先，后续相位过期就跳过。
@@ -1106,7 +1260,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (c.hdr) {
             remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
-        prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2);
+        int transferImplementation = 0;
+        if (c.implementationStandard == 103 || c.implementationStandard == 2147483647) {
+            transferImplementation = 1;
+        }
+        prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2, transferImplementation);
     }
     POINT location{};
     if (sscanf_s(c.screen.c_str(), "%ld,%ld", &location.x, &location.y) == 2) {
@@ -1515,6 +1673,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     // R3 的紧凑图会改变通道和权重，RIFE 的打包输入地址和显存大小也随模式变化。
     // 使用当前调度过的 motion.internal，避免切换时意外恢复初始分辨率。
     const bool rebuildGraph = c.fg && !c.frayxel && !c.fsrGenerate && (isFsfg(c.model) || isRife(c.model));
+    int rebuildFg2 = fg2ModeRebuild(c, net);
     std::unique_ptr<Network> pendingGraph;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
@@ -1535,6 +1694,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (native) {
                 output12->prepareModel(*pendingGraph);
             }
+        } else if (rebuildFg2) {
+            // 份额地址与像素入口成对切换，不能只替换卷积内核。
+            pendingGraph = std::make_unique<Network>(
+                loadFg2ModeGraph(d.get(), a.w, a.h, motion, next.plusOptimizations, &gpu));
         } else if (!native && c.fg) {
             prepareKernel(d.get(), net, convolutionMode(next));
         }
@@ -2195,6 +2358,82 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.model == "fsfg-lite") {
+                    int nodes = 0;
+                    int spatial = 0;
+                    int enhanced = 0;
+                    int dx12 = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == liteCo8Kernel) {
+                            ++nodes;
+                        }
+                        if (step.shader == liteSpatialKernel) {
+                            ++spatial;
+                        }
+                        if (step.shader == liteEnhancedKernel) {
+                            ++enhanced;
+                        }
+                        if (step.shader == liteDx12Kernel) {
+                            ++dx12;
+                        }
+                    }
+                    report["generation"]["lite_co8_nodes"] = nodes;
+                    report["generation"]["lite_spatial_nodes"] = spatial;
+                    report["generation"]["lite_enhanced_nodes"] = enhanced;
+                    report["generation"]["lite_dx12_nodes"] = dx12;
+                }
+                if (net.model == "fsfg-base") {
+                    int nodes = 0;
+                    int direct = 0;
+                    int direct2d = 0;
+                    int rows = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == baseX8Kernel) {
+                            ++nodes;
+                        }
+                        if (step.shader == baseDirectLdsKernel) {
+                            ++direct;
+                        }
+                        if (step.shader == baseDirectLds2dKernel) {
+                            ++direct2d;
+                        }
+                        if (step.shader == baseDirectLdsRowsKernel) {
+                            ++rows;
+                        }
+                    }
+                    report["generation"]["base_x8_nodes"] = nodes;
+                    report["generation"]["base_direct_lds_nodes"] = direct;
+                    report["generation"]["base_direct_lds_2d_nodes"] = direct2d;
+                    report["generation"]["base_direct_lds_rows_nodes"] = rows;
+                }
+                if (net.model == "fsfg-pro") {
+                    int nodes = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == proDirectLds2dKernel) {
+                            ++nodes;
+                        }
+                    }
+                    report["generation"]["pro_direct_lds_2d_nodes"] = nodes;
+                }
+                if (net.renderMode > 0) {
+                    report["generation"]["render_mode"] = net.renderMode;
+                    if (net.renderMode == 1) {
+                        report["generation"]["render_shader"] = "generateFg2Normal";
+                        report["generation"]["visibility_kernel"] = "packFg2Normal";
+                    }
+                    if (net.renderMode == 2) {
+                        report["generation"]["render_shader"] = "generateFg2Plus";
+                        report["generation"]["visibility_kernel"] = "packFg2Plus";
+                    }
+                    if (net.renderMode == 3) {
+                        report["generation"]["render_shader"] = "generateFg2TwoNormal";
+                        report["generation"]["visibility_kernel"] = "packFg2TwoNormal";
+                    }
+                    if (net.renderMode == 4) {
+                        report["generation"]["render_shader"] = "generateFg2TwoPlus";
+                        report["generation"]["visibility_kernel"] = "packFg2TwoPlus";
+                    }
+                }
                 if (net.rife) {
                     report["generation"]["arena_bytes"] = net.arenaBytes;
                 }
@@ -2382,7 +2621,358 @@ int samplePreview() {
     return 0;
 }
 
+static bool testOldGeneration(const wchar_t *path) {
+    HMODULE old = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!old) {
+        return false;
+    }
+    bool same = true;
+    for (auto entry : {"generate", "evaluate", "matchCells", "inputPlanes", "convolution", "convolutionUnit",
+                       "convolutionLitePair", "rifeGenerate", "rifeInput", "rifeConv", "rifePack", "rifeUnpack",
+                       "rifePair", "rifeCarry", "convolutionR3Tile", "convolutionR3Wide", "convolutionR3Quad"}) {
+        com_ptr<ID3DBlob> codes[2];
+        HMODULE modules[] = {old, GetModuleHandleW(nullptr)};
+        bool pixel = std::string_view(entry) == "generate" || std::string_view(entry) == "rifeGenerate";
+        for (int i = 0; i < 2; ++i) {
+            auto res = FindResourceW(modules[i], MAKEINTRESOURCEW(IDR_GENERATION), RT_RCDATA);
+            if (!res) {
+                same = false;
+                break;
+            }
+            const char *target = "cs_5_0";
+            const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
+            const D3D_SHADER_MACRO *defines = nullptr;
+            if (pixel) {
+                target = "ps_5_0";
+                defines = options;
+            }
+            com_ptr<ID3DBlob> errors;
+            auto hr = D3DCompile(LockResource(LoadResource(modules[i], res)), SizeofResource(modules[i], res), entry,
+                                 defines, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                                 codes[i].put(), errors.put());
+            if (FAILED(hr)) {
+                same = false;
+                break;
+            }
+        }
+        bool match = codes[0] && codes[1] && codes[0]->GetBufferSize() == codes[1]->GetBufferSize();
+        if (match) {
+            match = std::memcmp(codes[0]->GetBufferPointer(), codes[1]->GetBufferPointer(),
+                                codes[0]->GetBufferSize()) == 0;
+        }
+        std::cout << Json{{"kind", "legacy_shader"}, {"entry", entry}, {"identical", match}}.dump() << std::endl;
+        if (!match) {
+            same = false;
+        }
+    }
+    FreeLibrary(old);
+    return same;
+}
+
+static int testFg2Preview() {
+    wchar_t baseline[32768]{};
+    if (GetEnvironmentVariableW(L"CHIHAYA_FG2_BASELINE_EXE", baseline, 32768)) {
+        if (!testOldGeneration(baseline)) {
+            return 99;
+        }
+    }
+    com_ptr<IDXGIFactory1> factory;
+    check(CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void()));
+    com_ptr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 gpu{};
+    for (UINT i = 0;; ++i) {
+        auto hr = factory->EnumAdapters1(i, adapter.put());
+        if (hr == DXGI_ERROR_NOT_FOUND) {
+            return 91;
+        }
+        check(hr);
+        check(adapter->GetDesc1(&gpu));
+        if (gpu.VendorId == 0x10de && gpu.DeviceId == 0x2f04) {
+            break;
+        }
+        adapter = nullptr;
+    }
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                            d.put(), nullptr, ctx.put()));
+    for (int mode = 1; mode <= 4; ++mode) {
+        if (!testPackedVisibility(d.get(), ctx.get(), mode)) {
+            return 92;
+        }
+    }
+    std::cout << Json{{"kind", "device"}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+                       {"luid_low", gpu.AdapterLuid.LowPart}, {"luid_high", gpu.AdapterLuid.HighPart},
+                       {"pack_oracle", true}}.dump() << std::endl;
+    int w = 1280;
+    int h = 720;
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto out = image(d.get(), w, h, true);
+    D3D11_TEXTURE2D_DESC td{};
+    out.texture->GetDesc(&td);
+    td.Usage = D3D11_USAGE_STAGING;
+    td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    td.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&td, nullptr, staging.put()));
+    auto pixels = [&](int scene, int shift) {
+        std::vector<UINT> data(w * h);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int q = (x - shift + 4 * w) % w;
+                int r = 24;
+                int g = 32;
+                int b = 48;
+                if (scene == 0) {
+                    if (q >= 288 && q < 672 && y >= 192 && y < 528) {
+                        r = 255;
+                        g = 152;
+                        b = 32;
+                    }
+                } else if (scene == 1) {
+                    int v = ((q / 24 + y / 24) % 2) * 144 + 40;
+                    r = v;
+                    g = v;
+                    b = v;
+                    if (q % 48 < 2 || y % 48 < 2) {
+                        r = 240;
+                        g = 180;
+                        b = 80;
+                    }
+                    double dx = (2.0 * x + 1 - w) / w;
+                    double dy = (2.0 * y + 1 - h) / h;
+                    double vignet = std::max(0.15, 1 - 0.75 * (dx * dx + dy * dy));
+                    r = int(std::round(r * vignet));
+                    g = int(std::round(g * vignet));
+                    b = int(std::round(b * vignet));
+                } else {
+                    if ((q + 3 * y) % 64 < 3) {
+                        r = 240;
+                        g = 220;
+                        b = 240;
+                    }
+                    if (q >= 384 && q < 704 && y >= 256 && y < 464) {
+                        r = 60;
+                        g = 210;
+                        b = 100;
+                    }
+                }
+                data[y * w + x] = 0xff000000u | (UINT(r) << 16) | (UINT(g) << 8) | UINT(b);
+            }
+        }
+        return data;
+    };
+    auto upload = [&](int scene, int shift) {
+        auto first = pixels(scene, shift);
+        auto second = pixels(scene, shift + 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+    };
+    auto read = [&] {
+        std::vector<BYTE> data(w * h * 4);
+        ctx->CopyResource(staging.get(), out.texture.get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+        for (int y = 0; y < h; ++y) {
+            std::memcpy(data.data() + y * w * 4, static_cast<BYTE *>(mapped.pData) + y * mapped.RowPitch, w * 4);
+        }
+        ctx->Unmap(staging.get(), 0);
+        return data;
+    };
+    // GPU 上预存八张连续源图，整对计时包含真实纹理复制，避免 CPU 图样生成使 GPU 反复降频。
+    std::vector<Image> motion;
+    for (int i = 0; i < 8; ++i) {
+        motion.push_back(image(d.get(), w, h));
+        auto data = pixels(1, i * 16);
+        ctx->UpdateSubresource(motion.back().texture.get(), 0, nullptr, data.data(), w * 4, 0);
+    }
+    int renderBase = 1;
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_PACK_TWO", nullptr, 0)) {
+        renderBase = 3;
+    }
+    for (bool plus : {false, true}) {
+        Config old(Json{{"fg", true}, {"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                        {"fast", true}, {"linear", true}, {"contrail", "off"}, {"static_hud", false},
+                        {"pin", false}, {"blend", "soft"}, {"internal", 240}, {"factor", 4},
+                        {"implementation_standard", 102}});
+        old.plusOptimizations = plus;
+        auto preview = old;
+        preview.implementationStandard = 2147483647;
+        auto baseline = loadNetwork(d.get(), w, h, old, &gpu);
+        auto candidate = loadNetwork(d.get(), w, h, preview, &gpu);
+        if (baseline.renderMode || candidate.renderMode != renderBase + int(plus)) {
+            return 93;
+        }
+        for (int standard : {100, 101, 102}) {
+            auto c = preview;
+            c.implementationStandard = standard;
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 94;
+            }
+        }
+        for (auto backend : {"dx11", "dx12", "vulkan"}) {
+            auto c = preview;
+            c.renderer = backend;
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 95;
+            }
+        }
+        auto unknown = gpu;
+        unknown.DeviceId = 0;
+        if (loadNetwork(nullptr, w, h, preview, &unknown).renderMode) {
+            return 96;
+        }
+        auto other = preview;
+        other.model = "flyhighfg2s";
+        if (loadNetwork(nullptr, w, h, other, &gpu).renderMode) {
+            return 97;
+        }
+        for (int option = 0; option < 9; ++option) {
+            auto c = preview;
+            if (option == 0) {
+                c.factor = 2;
+            } else if (option == 1) {
+                c.internal = 192;
+            } else if (option == 2) {
+                c.fast = false;
+            } else if (option == 3) {
+                c.linear = false;
+            } else if (option == 4) {
+                c.pin = true;
+            } else if (option == 5) {
+                c.staticHud = true;
+            } else if (option == 6) {
+                c.contrail = true;
+            } else if (option == 7) {
+                c.regions = Json::array({Json{0, 0, 100, 100}});
+            } else if (option == 8) {
+                c.passes = 2;
+            }
+            if (loadNetwork(nullptr, w, h, c, &gpu).renderMode) {
+                return 98;
+            }
+        }
+        auto s = pipeline(d.get(), old, w, h, w, h);
+        auto generate = [&](Network &net, int phase) {
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), out.target.get(), w, h, phase, 4);
+        };
+        for (int scene = 0; scene < 3; ++scene) {
+            resetHud(ctx.get(), baseline);
+            resetHud(ctx.get(), candidate);
+            upload(scene, 0);
+            for (int phase = 1; phase < 4; ++phase) {
+                generate(baseline, phase);
+                auto first = read();
+                generate(candidate, phase);
+                auto second = read();
+                auto truth = pixels(scene, phase * 4);
+                double es[2]{};
+                int maxError = 0;
+                int changed = 0;
+                for (int i = 0; i < w * h; ++i) {
+                    for (int c = 0; c < 3; ++c) {
+                        int x = first[i * 4 + c];
+                        int y = second[i * 4 + c];
+                        int z = (truth[i] >> (c * 8)) & 255;
+                        es[0] += double(x - z) * (x - z);
+                        es[1] += double(y - z) * (y - z);
+                        maxError = std::max(maxError, std::abs(x - y));
+                        changed += std::abs(x - y) > 8;
+                    }
+                }
+                double n = double(w) * h * 3;
+                double oldPsnr = 10 * std::log10(255.0 * 255 * n / std::max(es[0], 1e-12));
+                double newPsnr = 10 * std::log10(255.0 * 255 * n / std::max(es[1], 1e-12));
+                std::cout << Json{{"kind", "pixels"}, {"plus", plus}, {"scene", scene}, {"phase", phase},
+                                   {"old_psnr", oldPsnr}, {"new_psnr", newPsnr}, {"max_error", maxError},
+                                   {"channels_over_8", changed}, {"render_mode", candidate.renderMode}}.dump()
+                          << std::endl;
+            }
+        }
+        com_ptr<ID3D11Query> clock;
+        com_ptr<ID3D11Query> begin;
+        com_ptr<ID3D11Query> end;
+        D3D11_QUERY_DESC qd{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        check(d->CreateQuery(&qd, clock.put()));
+        qd.Query = D3D11_QUERY_TIMESTAMP;
+        check(d->CreateQuery(&qd, begin.put()));
+        check(d->CreateQuery(&qd, end.put()));
+        auto measure = [&](Network &net, bool pair) {
+            int batch = 64;
+            if (pair) {
+                batch = 8;
+            }
+            ctx->Begin(clock.get());
+            ctx->End(begin.get());
+            for (int i = 0; i < batch; ++i) {
+                if (pair) {
+                    ctx->CopyResource(a.texture.get(), motion[i].texture.get());
+                    ctx->CopyResource(b.texture.get(), motion[(i + 1) % 8].texture.get());
+                    for (int phase = 1; phase < 4; ++phase) {
+                        generate(net, phase);
+                    }
+                    net.previousPair = true;
+                } else {
+                    generate(net, 2);
+                }
+            }
+            ctx->End(end.get());
+            ctx->End(clock.get());
+            ctx->Flush();
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT time{};
+            double start = milliseconds();
+            HRESULT hr;
+            while ((hr = ctx->GetData(clock.get(), &time, sizeof(time), 0)) == S_FALSE) {
+                check(d->GetDeviceRemovedReason());
+                if (milliseconds() - start > 5000) {
+                    throw std::runtime_error("engine.timeout");
+                }
+                Sleep(1);
+            }
+            check(hr);
+            UINT64 x = 0;
+            UINT64 y = 0;
+            check(ctx->GetData(begin.get(), &x, sizeof(x), 0));
+            check(ctx->GetData(end.get(), &y, sizeof(y), 0));
+            if (time.Disjoint || !time.Frequency || y <= x) {
+                throw std::runtime_error("engine.gpuError");
+            }
+            return 1000.0 * (y - x) / time.Frequency / batch;
+        };
+        for (bool pair : {false, true}) {
+            for (int group = 0; group < 8; ++group) {
+                bool useNew = group % 4 == 1 || group % 4 == 2;
+                auto *net = &baseline;
+                if (useNew) {
+                    net = &candidate;
+                }
+                resetHud(ctx.get(), *net);
+                upload(1, 0);
+                generate(*net, 1);
+                for (int i = 0; i < 10; ++i) {
+                    double ms = measure(*net, pair);
+                    net->previousPair = pair;
+                    if (i >= 3) {
+                        std::cout << Json{{"kind", "timing"}, {"plus", plus}, {"pair", pair}, {"group", group},
+                                           {"candidate", useNew}, {"sample", i - 3}, {"gpu_ms", ms},
+                                           {"copy_included", pair}, {"render_base", renderBase}}.dump()
+                                  << std::endl;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int testModels() {
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_SWITCH", nullptr, 0)) {
+        return testFg2ModeSwitch();
+    }
+    if (GetEnvironmentVariableW(L"CHIHAYA_TEST_FG2_PACK", nullptr, 0)) {
+        return testFg2Preview();
+    }
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, d.put(),
@@ -2461,6 +3051,63 @@ int testModels() {
     if (fs::exists(fs::path(exe).parent_path() / "models/fsfg-pro")) {
         models.emplace_back("fsfg-pro", false);
     }
+    // 四倍输出会多次读取同一中点图。跳过一对后，旧编码特征和轨迹都不能泄漏到下一对。
+    for (int mode = 0; mode < 4; ++mode) {
+        bool plus = mode % 2 != 0;
+        bool fast = mode >= 2;
+        Config c(Json{{"model", "flyhighfg2"}, {"renderer", "dx11-enhanced"}, {"passes", 1},
+                      {"fast", fast}, {"linear", true}, {"contrail", "mouse"}, {"static_hud", false}});
+        c.plusOptimizations = plus;
+        auto net = loadNetwork(d.get(), w, h, c);
+        auto fresh = loadNetwork(d.get(), w, h, c);
+        auto s = pipeline(d.get(), c, w, h, w, h);
+        if (!net.linear || !net.trajectory || !net.phaseStart) {
+            return 88;
+        }
+        if (fast && net.carried.empty()) {
+            return 90;
+        }
+        for (int i = 0; i < 2; ++i) {
+            pattern(a, 88 + 16 * i);
+            pattern(b, 104 + 16 * i);
+            for (int phase = 1; phase < 4; ++phase) {
+                interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h,
+                            phase, 4);
+            }
+            net.previousPair = true;
+        }
+        // 与产品循环相同，未生成的一对仅使 previousPair 失效，不清空整块模型内存。
+        net.previousPair = false;
+        pattern(a, 40);
+        pattern(b, 56);
+        for (int phase = 1; phase < 4; ++phase) {
+            interpolate(ctx.get(), fresh, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            ctx->CopyResource(staging.get(), result.texture.get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            std::vector<BYTE> reference(w * h * 4);
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(reference.data() + y * w * 4, static_cast<BYTE *>(data.pData) + y * data.RowPitch, w * 4);
+            }
+            ctx->Unmap(staging.get(), 0);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            ctx->CopyResource(staging.get(), result.texture.get());
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+            bool same = true;
+            for (int y = 0; y < h; ++y) {
+                auto row = static_cast<BYTE *>(data.pData) + y * data.RowPitch;
+                if (std::memcmp(row, reference.data() + y * w * 4, w * 4) != 0) {
+                    same = false;
+                }
+            }
+            ctx->Unmap(staging.get(), 0);
+            if (!same) {
+                return 89;
+            }
+        }
+    }
+    pattern(a, 88);
+    pattern(b, 104);
     for (auto name : {"rife-v4.22-lite", "rife-v4.26"}) {
         if (!fs::exists(fs::path(exe).parent_path() / "models" / name)) {
             continue;
@@ -2653,6 +3300,13 @@ int testModels() {
             auto values = static_cast<UINT *>(mapped.pData);
             bool locked = (values[80 * w + 90] & 512) != 0;
             bool clean = values[30 * w + 90] == 0;
+            if (i == 1) {
+                for (UINT j = 0; j < bd.ByteWidth / sizeof(UINT); ++j) {
+                    if (values[j] != 0) {
+                        clean = false;
+                    }
+                }
+            }
             ctx->Unmap(copy.get(), 0);
             if (!clean || locked != (i == 0)) {
                 return 57 + id;
@@ -2730,6 +3384,680 @@ int testRenderer() {
         if (!match || reference[8][6 * 4] != 192 || reference[8][16 * 4] == 192) {
             return 99;
         }
+    }
+    return 0;
+}
+
+// 独立合成场景，不调用通用模型测试，也不读取其他模型权重。
+static std::string rife426QualityHash(const fs::path &path) {
+    std::string data(size_t(fs::file_size(path)), '\0');
+    std::ifstream file(path, std::ios::binary);
+    if (!file.read(data.data(), std::streamsize(data.size()))) {
+        throw std::runtime_error("Cannot read RIFE quality input");
+    }
+    return sha256(data);
+}
+
+static std::vector<UINT> rife426QualityPixels(int w, int h, int scene, double shift) {
+    std::vector<UINT> pixels(w * h);
+    if (scene == 0) {
+        shift = 0;
+    }
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            double r = 24;
+            double g = 32;
+            double b = 48;
+            if (scene == 2) {
+                int cell = int(std::floor((x - shift) / 12)) + y / 12;
+                if (cell % 2 == 0) {
+                    r = 170;
+                    g = 190;
+                    b = 210;
+                }
+                double dx = (x + 0.5 - w * 0.5) / (w * 0.5);
+                double dy = (y + 0.5 - h * 0.5) / (h * 0.5);
+                double v = std::clamp(1.0 - 0.35 * (dx * dx + dy * dy), 0.2, 1.0);
+                r *= v;
+                g *= v;
+                b *= v;
+            } else {
+                // 四个水平子像素给分数位移真值做覆盖率积分，端点仍精确对齐整数像素。
+                int covered = 0;
+                for (int k = 0; k < 4; ++k) {
+                    double u = x + (k + 0.5) / 4;
+                    if (u >= 64 + shift && u < 112 + shift && y >= 64 && y < 128) {
+                        ++covered;
+                    }
+                }
+                double a = covered / 4.0;
+                r += a * (240 - r);
+                g += a * (180 - g);
+                b += a * (32 - b);
+            }
+            pixels[y * w + x] = 0xff000000u | (UINT(std::lround(r)) << 16) |
+                                 (UINT(std::lround(g)) << 8) | UINT(std::lround(b));
+        }
+    }
+    return pixels;
+}
+
+static std::vector<float> rife426QualityRead(ID3D11DeviceContext *ctx, ID3D11Texture2D *source,
+                                            ID3D11Texture2D *staging, int w, int h) {
+    std::vector<float> pixels(size_t(w) * h * 4);
+    ctx->CopyResource(staging, source);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    check(ctx->Map(staging, 0, D3D11_MAP_READ, 0, &data));
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(pixels.data() + size_t(y) * w * 4,
+                    static_cast<const BYTE *>(data.pData) + y * data.RowPitch, size_t(w) * 16);
+    }
+    ctx->Unmap(staging, 0);
+    return pixels;
+}
+
+static void rife426QualityImage(const fs::path &path, const std::vector<float> &pixels, int w, int h) {
+    std::ofstream file(path, std::ios::binary);
+    file << "P6\n" << w << ' ' << h << "\n255\n";
+    for (int i = 0; i < w * h; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            float value = pixels[size_t(i) * 4 + k];
+            if (!std::isfinite(value)) {
+                value = 0;
+            }
+            BYTE byte = BYTE(std::lround(std::clamp(value, 0.0f, 1.0f) * 255));
+            file.write(reinterpret_cast<const char *>(&byte), 1);
+        }
+    }
+    if (!file) {
+        throw std::runtime_error("Cannot write RIFE quality image");
+    }
+}
+
+static Json rife426QualityMetrics(const std::vector<float> &pixels, const std::vector<UINT> &truth, int w, int h) {
+    double error = 0;
+    double absolute = 0;
+    double sum = 0;
+    double weight = 0;
+    double center = 0;
+    double expectedWeight = 0;
+    double expectedCenter = 0;
+    double minimum = 1;
+    double maximum = 0;
+    int nonfinite = 0;
+    int outside = 0;
+    int alphaError = 0;
+    int intersection = 0;
+    int combined = 0;
+    for (int i = 0; i < w * h; ++i) {
+        for (int k = 0; k < 4; ++k) {
+            float value = pixels[size_t(i) * 4 + k];
+            if (!std::isfinite(value)) {
+                ++nonfinite;
+                continue;
+            }
+            if (k == 3) {
+                if (std::abs(value - 1) > 1e-6f) {
+                    ++alphaError;
+                }
+                continue;
+            }
+            minimum = std::min(minimum, double(value));
+            maximum = std::max(maximum, double(value));
+            if (value < -1e-6f || value > 1.000001f) {
+                ++outside;
+            }
+            double expected = double((truth[i] >> (16 - 8 * k)) & 255) / 255;
+            double delta = value - expected;
+            absolute += std::abs(delta);
+            error += delta * delta;
+            sum += value;
+        }
+        float red = pixels[size_t(i) * 4];
+        float green = pixels[size_t(i) * 4 + 1];
+        bool predicted = red > 0.6f && green > 0.3f;
+        bool expected = ((truth[i] >> 16) & 255) > 153 && ((truth[i] >> 8) & 255) > 76;
+        if (predicted && expected) {
+            ++intersection;
+        }
+        if (predicted || expected) {
+            ++combined;
+        }
+        if (expected) {
+            expectedWeight += 1;
+            expectedCenter += i % w + 0.5;
+        }
+        if (predicted) {
+            weight += 1;
+            center += i % w + 0.5;
+        }
+    }
+    double n = double(w) * h * 3;
+    Json psnr = nullptr;
+    if (error > 0 && nonfinite == 0) {
+        psnr = 10 * std::log10(n / error);
+    }
+    Json centroid = nullptr;
+    if (weight > 0) {
+        centroid = center / weight;
+    }
+    Json expectedCentroid = nullptr;
+    Json centroidError = nullptr;
+    Json centroidAbsoluteError = nullptr;
+    if (expectedWeight > 0) {
+        expectedCentroid = expectedCenter / expectedWeight;
+        if (weight > 0) {
+            double delta = center / weight - expectedCenter / expectedWeight;
+            centroidError = delta;
+            centroidAbsoluteError = std::abs(delta);
+        }
+    }
+    Json iou = nullptr;
+    if (combined > 0) {
+        iou = double(intersection) / combined;
+    }
+    return Json{{"nonfinite", nonfinite}, {"outside_0_1", outside}, {"alpha_error", alphaError},
+                 {"minimum", minimum}, {"maximum", maximum}, {"mean_rgb", sum / n},
+                 {"all_black", maximum <= 1e-6}, {"mae", absolute / n}, {"psnr_db", psnr},
+                 {"exact_truth", error == 0 && nonfinite == 0}, {"mask_iou", iou}, {"centroid_x", centroid},
+                 {"expected_centroid_x", expectedCentroid}, {"centroid_error_px", centroidError},
+                 {"centroid_abs_error_px", centroidAbsoluteError}};
+}
+
+// FP16 被两个一组存入 float 槽；不能把槽的 32 位原码直接当作浮点数检查。
+static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const Network &net) {
+    com_ptr<ID3D11Resource> source;
+    net.arena->GetResource(source.put());
+    int n = net.width * net.height;
+    UINT begin = UINT(net.render.a) * 8;
+    UINT end = UINT(net.render.b + 3 * n) * 8;
+    com_ptr<ID3D11Buffer> staging;
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = end - begin;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    check(d->CreateBuffer(&desc, nullptr, staging.put()));
+    D3D11_BOX box{begin, 0, 0, end, 1, 1};
+    ctx->CopySubresourceRegion(staging.get(), 0, 0, 0, 0, source.get(), 0, &box);
+    D3D11_MAPPED_SUBRESOURCE data{};
+    check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
+    auto values = static_cast<const uint16_t *>(data.pData);
+    int nonfinite = 0;
+    for (UINT i = 0; i < desc.ByteWidth / 2; ++i) {
+        if ((values[i] & 0x7c00) == 0x7c00) {
+            ++nonfinite;
+        }
+    }
+    ctx->Unmap(staging.get(), 0);
+    return Json{{"fp16_values", desc.ByteWidth / 2}, {"nonfinite", nonfinite},
+                 {"scope", "final flow and three mask groups only; not all hidden activations"}};
+}
+
+int testConvolutionCandidate(int mode) {
+    int w = 1280;
+    int h = 720;
+    wchar_t directory[32768]{};
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_QUALITY_DIR", directory, 32768);
+    if (!length || length >= 32768 || fs::exists(directory)) {
+        throw std::runtime_error("Lite quality requires a new CHIHAYA_QUALITY_DIR");
+    }
+    fs::path output = directory;
+    fs::create_directories(output);
+    std::ofstream file(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        file << row.dump() << '\n';
+        file.flush();
+        if (!file) {
+            throw std::runtime_error("Cannot write Lite quality report");
+        }
+        std::cout << row.dump() << std::endl;
+    };
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    auto device = d.as<IDXGIDevice>();
+    com_ptr<IDXGIAdapter> adapter;
+    check(device->GetAdapter(adapter.put()));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
+    if (gpu.VendorId != 0x10de || gpu.DeviceId != 0x2f04) {
+        throw std::runtime_error("Lite candidate requires the verified RTX 5070");
+    }
+    const char *model = "fsfg-lite";
+    const char *backend = "dx11";
+    if (mode == 2 || mode == 5 || mode == 6 || mode == 7) {
+        model = "fsfg-base";
+    } else if (mode == 3) {
+        backend = "dx11-enhanced";
+    } else if (mode == 4) {
+        backend = "dx12";
+    } else if (mode == 8) {
+        model = "fsfg-pro";
+        backend = "dx12";
+    }
+    Config c(Json{{"fg", true}, {"model", model}, {"renderer", backend},
+                  {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
+                  {"static_hud", true}, {"anchor", "contours"}, {"contrail", "off"},
+                  {"pin", true}, {"autotune", false}, {"adaptive", false},
+                  {"hdr", false}, {"native_hdr", false}});
+    c.implementationStandard = 2147483647;
+    c.plusOptimizations = false;
+    int selected = liteCo8Kernel;
+    int expectedNodes = 6;
+    const wchar_t *option = L"CHIHAYA_LITE_DX11_CO8";
+    const char *name = "co8";
+    if (mode == 1) {
+        selected = liteSpatialKernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_DX11_SPATIAL";
+        name = "spatial";
+    } else if (mode == 2) {
+        selected = baseX8Kernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_X8_NORMAL";
+        name = "base-x8";
+    } else if (mode == 3) {
+        selected = liteEnhancedKernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_ENHANCED_SPATIAL";
+        name = "enhanced-spatial";
+    } else if (mode == 4) {
+        selected = liteDx12Kernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_DX12_SPATIAL";
+        name = "dx12-spatial";
+    } else if (mode == 5) {
+        selected = baseDirectLdsKernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL";
+        name = "base-direct-lds";
+    } else if (mode == 6) {
+        selected = baseDirectLds2dKernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL";
+        name = "base-direct-lds-2d";
+    } else if (mode == 7) {
+        selected = baseDirectLdsRowsKernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL";
+        name = "base-direct-lds-rows";
+    } else if (mode == 8) {
+        selected = proDirectLds2dKernel;
+        expectedNodes = 30;
+        option = L"CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL";
+        name = "pro-direct-lds-2d";
+    }
+    // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
+    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_ENHANCED_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX12_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_TILE", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_PLUS", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_FLOW", L"0")) {
+        throw std::runtime_error("Cannot isolate Lite candidate");
+    }
+    if (!SetEnvironmentVariableW(option, L"0")) {
+        throw std::runtime_error("Cannot select stable Lite control");
+    }
+    auto stable = loadNetwork(d.get(), w, h, c, &gpu);
+    if (!SetEnvironmentVariableW(option, L"1")) {
+        throw std::runtime_error("Cannot select Lite candidate");
+    }
+    auto candidate = loadNetwork(d.get(), w, h, c, &gpu);
+    int nodes = 0;
+    int oldNodes = 0;
+    for (const auto &step : stable.plan) {
+        if (step.shader == selected) {
+            ++oldNodes;
+        }
+    }
+    for (const auto &step : candidate.plan) {
+        if (step.shader == selected) {
+            ++nodes;
+        }
+    }
+    emit(Json{{"kind", "scope"}, {"model", c.model}, {"renderer", c.renderer},
+               {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
+               {"internal_w", candidate.width}, {"internal_h", candidate.height},
+               {"weight_hash", candidate.weightHash}, {"plus", false},
+               {"stable_weight_hash", stable.weightHash},
+               {"candidate", name}, {"stable_candidate_nodes", oldNodes}, {"candidate_nodes", nodes},
+               {"max_abs_limit", 0.00001}, {"models_executed", Json::array({c.model})},
+               {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
+    int differentWeights = stable.weightHash != candidate.weightHash;
+    if (mode == 5 || mode == 6 || mode == 7 || mode == 8) {
+        // 新 pack 只附加重排副本，canonical hash 必然变化；原始三文件仍由准入逐项核验。
+        if (!SetEnvironmentVariableW(option, L"0")) {
+            throw std::runtime_error("Cannot select original Base weights");
+        }
+        auto original = loadNetwork(nullptr, w, h, c, &gpu);
+        if (!SetEnvironmentVariableW(option, L"1")) {
+            throw std::runtime_error("Cannot select packed Base weights");
+        }
+        auto packed = loadNetwork(nullptr, w, h, c, &gpu);
+        differentWeights = packed.rawWeights.size() <= original.rawWeights.size();
+        if (!differentWeights) {
+            differentWeights = std::memcmp(original.rawWeights.data(), packed.rawWeights.data(),
+                                            original.rawWeights.size() * sizeof(float)) != 0;
+        }
+        emit(Json{{"kind", "pack-prefix"}, {"original_floats", original.rawWeights.size()},
+                  {"packed_floats", packed.rawWeights.size()}, {"original_unchanged", !differentWeights}});
+    }
+    if (oldNodes != 0 || nodes != expectedNodes || stable.plan.size() != candidate.plan.size() ||
+        differentWeights) {
+        throw std::runtime_error("Lite candidate did not select the exact changed nodes");
+    }
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto result = image(d.get(), w, h, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    D3D11_TEXTURE2D_DESC desc{};
+    result.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    auto s = pipeline(d.get(), c, w, h, w, h);
+    bool valid = true;
+    for (int scene = 0; scene < 3; ++scene) {
+        auto first = rife426QualityPixels(w, h, scene, 0);
+        auto second = rife426QualityPixels(w, h, scene, 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+        resetHud(ctx.get(), stable);
+        resetHud(ctx.get(), candidate);
+        stable.previousPair = false;
+        candidate.previousPair = false;
+        interpolate(ctx.get(), stable, a.view.get(), b.view.get(), s.vs.get(),
+                    result.target.get(), w, h, 1, 2);
+        auto expected = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+        interpolate(ctx.get(), candidate, a.view.get(), b.view.get(), s.vs.get(),
+                    result.target.get(), w, h, 1, 2);
+        auto actual = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+        int nonfinite = 0;
+        int outside = 0;
+        int alpha = 0;
+        double maximum = 0;
+        double sum = 0;
+        for (size_t i = 0; i < actual.size(); ++i) {
+            if (!std::isfinite(actual[i]) || !std::isfinite(expected[i])) {
+                ++nonfinite;
+                continue;
+            }
+            double error = std::abs(double(actual[i]) - expected[i]);
+            maximum = std::max(maximum, error);
+            sum += error;
+            if (actual[i] < -0.000001f || actual[i] > 1.000001f) {
+                ++outside;
+            }
+            if (i % 4 == 3 && std::abs(actual[i] - 1) > 0.000001f) {
+                ++alpha;
+            }
+        }
+        bool ok = nonfinite == 0 && outside == 0 && alpha == 0 && maximum <= 0.00001;
+        valid = valid && ok;
+        emit(Json{{"kind", "frame"}, {"scene", scene}, {"max_abs", maximum},
+                   {"mean_abs", sum / actual.size()}, {"nonfinite", nonfinite},
+                   {"outside", outside}, {"alpha_errors", alpha}, {"pass", ok}});
+        rife426QualityImage(output / ("stable-" + std::to_string(scene) + ".ppm"), expected, w, h);
+        rife426QualityImage(output / ("candidate-" + std::to_string(scene) + ".ppm"), actual, w, h);
+    }
+    emit(Json{{"kind", "summary"}, {"pass", valid}, {"frames", 3},
+               {"plus_executed", false}, {"other_models_executed", false},
+               {"performance_measured", false}});
+    if (!valid) {
+        return 106;
+    }
+    return 0;
+}
+
+int testRife426Quality(int sceneOnly) {
+    int w = 256;
+    int h = 192;
+    wchar_t exe[32768]{};
+    DWORD size = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!size || size >= 32768) {
+        throw std::runtime_error("Cannot resolve RIFE quality executable");
+    }
+    auto root = fs::path(exe).parent_path();
+    auto weights = root / "models/rife-v4.26/weights.bin";
+    auto manifest = root / "models/rife-v4.26/manifest.json";
+    if (!fs::exists(weights) || !fs::exists(manifest)) {
+        throw std::runtime_error("RIFE v4.26 weights/manifest are required; no model fallback");
+    }
+    wchar_t directory[32768]{};
+    fs::path output = root / "quality-rife426" / std::to_string(GetCurrentProcessId());
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_QUALITY_DIR", directory, 32768);
+    if (length > 0 && length < 32768) {
+        output = directory;
+    }
+    if (fs::exists(output)) {
+        throw std::runtime_error("RIFE quality output directory must be new");
+    }
+    fs::create_directories(output);
+    std::ofstream report(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        report << row.dump() << '\n';
+        report.flush();
+        if (!report) {
+            throw std::runtime_error("Cannot write RIFE quality report");
+        }
+        std::cout << row.dump() << std::endl;
+    };
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    auto device = d.as<IDXGIDevice>();
+    com_ptr<IDXGIAdapter> adapter;
+    check(device->GetAdapter(adapter.put()));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
+    if (sceneOnly > 0) {
+        const char *selector = "preview-default-uint";
+        wchar_t choice[2]{};
+        DWORD choiceLength = GetEnvironmentVariableW(L"CHIHAYA_RIFE426_SCENE_UINT", choice, 2);
+        if (choiceLength == 1 && choice[0] == L'0') {
+            selector = "explicit-legacy";
+        }
+        if (choiceLength == 1 && choice[0] == L'1') {
+            selector = "explicit-uint";
+        }
+        emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
+                   {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+                   {"scene_only", true}, {"scene_rounding_only", sceneOnly == 2},
+                   {"oracle", "D3D f32tof16 round-to-zero; positive normal UNORM8 or zero"},
+                   {"implementation_standard", 2147483647},
+                   {"manifest_sha256", rife426QualityHash(manifest)}, {"weights_sha256", rife426QualityHash(weights)},
+                   {"quality_verdict", "scene UINT transport correctness only; no interpolation or image-quality verdict"}});
+        bool valid = true;
+        for (int shape = 0; shape < 2; ++shape) {
+            int factor = 4;
+            if (shape == 1) {
+                w = 1280;
+                h = 720;
+                factor = 2;
+            }
+            auto a = image(d.get(), w, h);
+            auto b = image(d.get(), w, h);
+            std::vector<UINT> black(w * h, 0xff000000u);
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, black.data(), w * 4, 0);
+            for (int mode = 0; mode < 2; ++mode) {
+                Config c(Json{{"fg", true}, {"model", "rife-v4.26"}, {"renderer", "dx11"}, {"internal", 1},
+                              {"factor", factor}, {"scene", true}, {"autotune", false}, {"static_hud", false},
+                              {"contrail", "off"}, {"linear", false}, {"hdr", false},
+                              {"native_hdr", false}, {"adaptive", false}});
+                c.implementationStandard = 2147483647;
+                c.plusOptimizations = mode != 0;
+                auto net = loadNetwork(d.get(), w, h, c, &gpu);
+                const GUID tag{0x56460261, 0x820a, 0x4535, {0x97, 0xac, 0x41, 0x2e, 0x83, 0x42, 0x22, 0x01}};
+                char name[64] = "rifeDiff";
+                UINT length = sizeof name;
+                if (FAILED(net.detector[0]->GetPrivateData(tag, &length, name))) {
+                    std::copy_n("rifeDiff", 9, name);
+                }
+                D3D11_BUFFER_DESC stats{};
+                net.stats->GetDesc(&stats);
+                bool selected = std::string(name) == "rife426DiffUint";
+                valid = valid && selected && stats.StructureByteStride == 4;
+                emit(Json{{"kind", "dispatch"}, {"plus", c.plusOptimizations}, {"w", w}, {"h", h}, {"factor", factor},
+                           {"internal_w", net.width}, {"internal_h", net.height}, {"detector", name},
+                           {"selector", selector}, {"candidate_selected", selected},
+                           {"weight_hash", net.weightHash}, {"uav_stride_bytes", stats.StructureByteStride}});
+                const int levels[] = {0, 255, 1, 71, 72};
+                for (int level : levels) {
+                    if (sceneOnly == 2 && level != 72) {
+                        continue;
+                    }
+                    UINT color = 0xff000000u | UINT(level) | (UINT(level) << 8) | (UINT(level) << 16);
+                    std::vector<UINT> pixels(w * h, color);
+                    ctx->UpdateSubresource(b.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
+                    bool cut = sceneCut(ctx.get(), net, a.view.get(), b.view.get(), 1000);
+                    D3D11_MAPPED_SUBRESOURCE mapped{};
+                    check(ctx->Map(net.readback.get(), 0, D3D11_MAP_READ, 0, &mapped));
+                    UINT observed = *static_cast<const UINT *>(mapped.pData);
+                    ctx->Unmap(net.readback.get(), 0);
+                    // D3D f32tof16 向零舍入；本例正 UNORM8 非零值都在 half 正规范围。
+                    // 23 位尾数截去低 13 位，随后 256 项相等二进制数的树形求和无舍入误差。
+                    float value = float(level) / 255;
+                    UINT bits = std::bit_cast<UINT>(value);
+                    value = std::bit_cast<float>(bits & 0xffffe000u);
+                    UINT expected = UINT(value * 1000000.f);
+                    bool expectedCut = expected > 280000;
+                    bool ok = observed == expected && cut == expectedCut && net.mean == observed / 1000000.;
+                    valid = valid && ok;
+                    emit(Json{{"kind", "scene_case"}, {"plus", c.plusOptimizations}, {"w", w}, {"h", h},
+                               {"factor", factor}, {"gray_unorm8", level}, {"expected_uint", expected},
+                               {"observed_uint", observed}, {"expected_cut", expectedCut}, {"observed_cut", cut},
+                               {"mean", net.mean}, {"pass", ok}});
+                }
+            }
+        }
+        emit(Json{{"kind", "summary"}, {"scene_transport_pass", valid}, {"frames", 0},
+                   {"models_executed", Json::array({"rife-v4.26"})}, {"performance_measured", false}});
+        if (!valid) {
+            return 105;
+        }
+        return 0;
+    }
+    emit(Json{{"kind", "scope"}, {"model", "rife-v4.26"}, {"renderer", "dx11"},
+               {"gpu", utf8(gpu.Description)}, {"vendor", gpu.VendorId}, {"device", gpu.DeviceId},
+               {"w", w}, {"h", h}, {"factor", 4}, {"output_format", "R32G32B32A32_FLOAT"},
+               {"production_color", "sRGB encoded SDR UNORM inputs; unchanged rifeGenerate saturates RGB"},
+               {"manifest_sha256", rife426QualityHash(manifest)}, {"weights_sha256", rife426QualityHash(weights)},
+               {"quality_verdict", "synthetic diagnostics only; no calibrated image-quality threshold"}});
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto result = image(d.get(), w, h, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    D3D11_TEXTURE2D_DESC desc{};
+    result.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    bool valid = true;
+    std::vector<std::vector<float>> ordinary;
+    for (int mode = 0; mode < 2; ++mode) {
+        Config c(Json{{"fg", true}, {"model", "rife-v4.26"}, {"renderer", "dx11"}, {"internal", 1},
+                      {"factor", 4}, {"scene", true}, {"autotune", false}, {"static_hud", false},
+                      {"contrail", "off"}, {"linear", false}});
+        c.implementationStandard = 2147483647;
+        c.plusOptimizations = mode != 0;
+        auto net = loadNetwork(d.get(), w, h, c, &gpu);
+        auto fresh = loadNetwork(d.get(), w, h, c, &gpu);
+        auto s = pipeline(d.get(), c, w, h, w, h);
+        if (!net.rife || net.model != "rife-v4.26" || net.width != w || net.height != h) {
+            throw std::runtime_error("Unexpected RIFE v4.26 dispatch");
+        }
+        emit(Json{{"kind", "dispatch"}, {"plus", c.plusOptimizations}, {"model", net.model},
+                   {"weight_hash", net.weightHash}, {"plus_nodes", net.plusNodes}, {"carry", net.rifeCarry},
+                   {"plan_nodes", net.plan.size()}, {"carried_nodes", net.carried.size()},
+                   {"arena_bytes", net.arenaBytes}, {"internal_w", net.width}, {"internal_h", net.height}});
+        for (int scene = 0; scene < 3; ++scene) {
+            auto first = rife426QualityPixels(w, h, scene, 0);
+            auto second = rife426QualityPixels(w, h, scene, 16);
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+            ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+            net.previousPair = false;
+            for (int phase = 1; phase < 4; ++phase) {
+                interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(),
+                            w, h, phase, 4);
+                auto pixels = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+                auto truth = rife426QualityPixels(w, h, scene, 4 * phase);
+                Json metrics = rife426QualityMetrics(pixels, truth, w, h);
+                Json maps = rife426QualityMaps(d.get(), ctx.get(), net);
+                bool ok = metrics["nonfinite"] == 0 && metrics["outside_0_1"] == 0 &&
+                          metrics["alpha_error"] == 0 && !metrics["all_black"].get<bool>() &&
+                          maps["nonfinite"] == 0;
+                valid = valid && ok;
+                auto name = std::format("mode{}-scene{}-phase{}.ppm", mode, scene, phase);
+                rife426QualityImage(output / name, pixels, w, h);
+                Json difference = nullptr;
+                int index = scene * 3 + phase - 1;
+                if (mode == 0) {
+                    ordinary.push_back(pixels);
+                } else {
+                    double maximum = 0;
+                    for (size_t i = 0; i < pixels.size(); ++i) {
+                        maximum = std::max(maximum, std::abs(double(pixels[i]) - ordinary[index][i]));
+                    }
+                    difference = maximum;
+                }
+                emit(Json{{"kind", "frame"}, {"plus", c.plusOptimizations}, {"scene", scene}, {"phase", phase},
+                           {"metrics", metrics}, {"final_maps", maps}, {"numeric_pass", ok},
+                           {"max_difference_from_ordinary", difference}, {"image", name},
+                           {"float_sha256", sha256(std::string_view(reinterpret_cast<const char *>(pixels.data()),
+                                                                    pixels.size() * sizeof(float)))}});
+            }
+            net.previousPair = true;
+        }
+        // 旧场景运行两对后，使上一帧复用失效；与全新图比较同一新场景的三个相位。
+        for (int pair = 0; pair < 2; ++pair) {
+            auto first = rife426QualityPixels(w, h, 1, 16 * pair);
+            auto second = rife426QualityPixels(w, h, 1, 16 * (pair + 1));
+            ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+            ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, 1, 4);
+            net.previousPair = true;
+        }
+        std::vector<UINT> black(w * h, 0xff000000u);
+        std::vector<UINT> white(w * h, 0xffffffffu);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, black.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, white.data(), w * 4, 0);
+        bool cut = sceneCut(ctx.get(), net, a.view.get(), b.view.get(), 1000);
+        bool still = sceneCut(ctx.get(), net, a.view.get(), a.view.get(), 1000);
+        valid = valid && cut && !still;
+        emit(Json{{"kind", "scene_detector"}, {"plus", c.plusOptimizations},
+                   {"black_to_white_cut", cut}, {"identical_cut", still}});
+        auto first = rife426QualityPixels(w, h, 2, 0);
+        auto second = rife426QualityPixels(w, h, 2, 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+        net.previousPair = false;
+        for (int phase = 1; phase < 4; ++phase) {
+            interpolate(ctx.get(), fresh, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            auto expected = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+            interpolate(ctx.get(), net, a.view.get(), b.view.get(), s.vs.get(), result.target.get(), w, h, phase, 4);
+            auto actual = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+            bool same = std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(float)) == 0;
+            valid = valid && same;
+            emit(Json{{"kind", "history_reset"}, {"plus", c.plusOptimizations}, {"phase", phase},
+                       {"bit_identical_to_fresh", same}, {"reset", "previousPair=false"}});
+        }
+    }
+    emit(Json{{"kind", "summary"}, {"numeric_and_reset_pass", valid}, {"frames", 18},
+               {"models_executed", Json::array({"rife-v4.26"})}, {"performance_measured", false},
+               {"other_backends_tested", false}});
+    if (!valid) {
+        return 105;
     }
     return 0;
 }

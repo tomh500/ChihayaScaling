@@ -432,13 +432,31 @@ static bool graphicsReady() {
 }
 static std::map<HWND, Transition> transitions;
 static std::set<HWND> trackingInputs;
+struct InputSelection {
+    int before = -1;
+    int value = -1;
+    bool open = false;
+    bool transaction = false;
+    bool pending = false;
+};
+static std::map<HWND, InputSelection> inputSelections;
 static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR kind, DWORD_PTR data) {
     bool dark = (data & 1) != 0;
     if (msg == WM_NCDESTROY) {
         trackingInputs.erase(h);
+        inputSelections.erase(h);
         transitions.erase(h);
         RemoveWindowSubclass(h, inputProc, kind);
         return DefSubclassProc(h, msg, w, l);
+    }
+    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_CHAR || msg == WM_MOUSEWHEEL) {
+        auto p = inputSelections.find(h);
+        if (p != inputSelections.end() && p->second.transaction && !p->second.open &&
+            !SendMessageW(h, CB_GETDROPPEDSTATE, 0, 0)) {
+            // 新的收起态输入先承接上次判决，不能吞掉计时器到达前的连续按键。
+            SendMessageW(h, CB_SETCURSEL, p->second.value, 0);
+            p->second.transaction = false;
+        }
     }
     // 进入时登记一次离开通知。后续移动仍交给原生控件，动画由帧时钟续画。
     if (msg == WM_MOUSEMOVE && !trackingInputs.contains(h)) {
@@ -616,6 +634,74 @@ static LRESULT CALLBACK inputProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR
 
 // NinaUI has no font or collapsed selection-height setter for native inputs.
 bool inputFocused(ui::Widget &widget) { return ui::native::handle(widget) == GetFocus(); }
+// NinaUI 尚未公开下拉展开状态，集中在平台适配层查询，避免刷新时取消原生选择。
+bool inputExpanded(ui::ComboBox &widget) {
+    return SendMessageW(static_cast<HWND>(ui::native::handle(widget)), CB_GETDROPPEDSTATE, 0, 0) != 0;
+}
+void trackInputSelection(ui::ComboBox &widget) {
+    auto h = static_cast<HWND>(ui::native::handle(widget));
+    auto &s = inputSelections[h];
+    s.before = widget.value();
+    s.value = s.before;
+}
+std::optional<int> takeInputSelection(ui::ComboBox &widget) {
+    auto h = static_cast<HWND>(ui::native::handle(widget));
+    auto p = inputSelections.find(h);
+    if (p == inputSelections.end() || p->second.open || !p->second.pending || inputExpanded(widget)) {
+        return std::nullopt;
+    }
+    int value = p->second.value;
+    p->second.pending = false;
+    p->second.transaction = false;
+    // 原生取消可能只关闭弹层而保留导航项；退出通知栈后恢复事务的最终值。
+    widget.value(value);
+    return value;
+}
+// NinaUI 尚未公开弹出列表宽度；用控件实际字体计算，避免长选项继承折叠框的窄宽度。
+// TODO: NinaUI 提供列表宽度接口后，改由公共控件接口处理。
+static void fitComboDropdown(HWND h) {
+    auto dc = GetDC(h);
+    if (!dc) {
+        return;
+    }
+    auto font = HFONT(SendMessageW(h, WM_GETFONT, 0, 0));
+    HGDIOBJ old{};
+    if (font) {
+        old = SelectObject(dc, font);
+    }
+    int width = 0;
+    int n = int(SendMessageW(h, CB_GETCOUNT, 0, 0));
+    for (int i = 0; i < n; ++i) {
+        int length = int(SendMessageW(h, CB_GETLBTEXTLEN, i, 0));
+        if (length < 0 || length > 32768) {
+            continue;
+        }
+        std::wstring text(length + 1, L'\0');
+        if (SendMessageW(h, CB_GETLBTEXT, i, LPARAM(text.data())) == CB_ERR) {
+            continue;
+        }
+        SIZE size{};
+        if (GetTextExtentPoint32W(dc, text.data(), length, &size)) {
+            width = std::max(width, int(size.cx));
+        }
+    }
+    if (old) {
+        SelectObject(dc, old);
+    }
+    ReleaseDC(h, dc);
+    int dpi = GetDpiForWindow(h);
+    width += MulDiv(44, dpi, 96);
+    RECT bounds{};
+    if (GetWindowRect(h, &bounds)) {
+        width = std::max(width, int(bounds.right - bounds.left));
+    }
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        int limit = int(monitor.rcWork.right - monitor.rcWork.left) - MulDiv(24, dpi, 96);
+        width = std::min(width, std::max(1, limit));
+    }
+    SendMessageW(h, CB_SETDROPPEDWIDTH, width, 0);
+}
 bool styleInput(ui::Widget &widget, bool dark) {
     auto hwnd = static_cast<HWND>(ui::native::handle(widget));
     wchar_t type[32]{};
@@ -648,6 +734,7 @@ bool styleInput(ui::Widget &widget, bool dark) {
         SendMessageW(hwnd, WM_SETFONT, WPARAM(font), TRUE);
     }
     if (combo) {
+        fitComboDropdown(hwnd);
         DWORD_PTR flags = dark;
         if (widget.position().y < 110) {
             flags |= 2;
@@ -694,11 +781,46 @@ ui::Size mainSize() {
 // scrollable child, and repaint its fixed Canvas when native controls move.
 static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     bool dark = *reinterpret_cast<bool *>(data);
+    if (msg == WM_COMMAND && l) {
+        auto h = reinterpret_cast<HWND>(l);
+        auto p = inputSelections.find(h);
+        if (p != inputSelections.end()) {
+            auto &s = p->second;
+            int code = HIWORD(w);
+            if (code == CBN_DROPDOWN) {
+                if (s.transaction) {
+                    // 上次事务尚未被计时器消费就再次展开，先保留其最终选择。
+                    SendMessageW(h, CB_SETCURSEL, s.value, 0);
+                }
+                s.before = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.value = s.before;
+                s.open = true;
+                s.transaction = true;
+                s.pending = false;
+            } else if (code == CBN_SELENDOK && s.transaction) {
+                s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.pending = true;
+            } else if (code == CBN_SELENDCANCEL && s.transaction) {
+                s.value = s.before;
+                s.pending = true;
+            } else if (code == CBN_CLOSEUP && s.transaction) {
+                // 未收到确认时也按取消处理，不把列表导航或悬停项当成提交。
+                s.open = false;
+                s.pending = true;
+            } else if (code == CBN_SELCHANGE && !s.transaction) {
+                s.value = int(SendMessageW(h, CB_GETCURSEL, 0, 0));
+                s.pending = true;
+            }
+        }
+    }
     // 键盘展开和点击外部收起时鼠标可能没动，按原生通知刷新箭头和选项。
     if (msg == WM_COMMAND && l &&
         (HIWORD(w) == CBN_DROPDOWN || HIWORD(w) == CBN_CLOSEUP || HIWORD(w) == CBN_SELCHANGE)) {
         DWORD_PTR flags{};
         auto child = reinterpret_cast<HWND>(l);
+        if (HIWORD(w) == CBN_DROPDOWN) {
+            fitComboDropdown(child);
+        }
         if (GetWindowSubclass(child, inputProc, 1, &flags)) {
             InvalidateRect(child, nullptr, FALSE);
         }
@@ -973,7 +1095,8 @@ static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
 static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y, int width, int height, bool dark,
                        std::function<void()> *action = nullptr) {
     using Microsoft::WRL::ComPtr;
-    const bool app = resource == IDR_AVATAR, chart = resource == IDR_COMPARISON;
+    const bool app = resource == IDR_AVATAR;
+    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY;
     int id = 0x5c12;
     if (chart) {
         id = 0x5c13;
@@ -1098,8 +1221,12 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
 void showAppIcon(ui::Window &win, bool visible, int x, int y, int size, bool dark) {
     aboutImage(win, visible, IDR_AVATAR, x, y, size, size, dark);
 }
-bool showComparison(ui::Window &win, int x, int y, int width, int height) {
-    return aboutImage(win, true, IDR_COMPARISON, x, y, width, height, false);
+bool showComparison(ui::Window &win, int x, int y, int width, int height, int chart) {
+    int resource = IDR_COMPARISON;
+    if (chart == 1) {
+        resource = IDR_CONSISTENCY;
+    }
+    return aboutImage(win, true, resource, x, y, width, height, false);
 }
 bool showBadge(ui::Window &win, bool visible, int layout, int offset, bool dark, std::function<void()> &action) {
     if (layout) {
