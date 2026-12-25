@@ -1360,6 +1360,9 @@ bool EvenPacer::vote(const Cadence& source, int factor, double limit, double hz)
 }
 
 bool EvenPacer::advance(double now, double dt, bool pair, double work) {
+    if (!pair) {
+        next = 0;
+    }
     // 时钟领先时一起平移等待样本。长停顿重新锚定时扣除平均迟到量，避免重复加延迟。
     double t = stamp + dt;
     bool stepped = stamp > 0 && dt > 0.5 && now - t >= -50 && now - t < 250;

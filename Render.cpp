@@ -1900,7 +1900,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         double age = std::max(0., arrival - cap.pts);
         bool missing = pacingMode && havePair && dropped > 0 && dt >= 1 && dt <= 150;
         if (missing) {
-            // 漏采只中断图像历史，时钟仍走完整时间跨度。
+            // 丢弃跨缺口的图像和输出时隙，保留显示时钟及已有的延迟样本。
             resetHistory();
             havePair = false;
             guard.resetTiming();
@@ -1928,6 +1928,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         double captureStep = dt;
         if (c.arrival) {
             captureStep = arrival - lastArrival;
+        }
+        if (missing) {
+            // 漏采帧不进入下方的插帧分支，仍须按跨过的间隔数估计源帧周期。
+            cadence.push(captureStep / (1. + dropped), arrival - lastArrival);
         }
         if (even.grid && !havePair) {
             even.advance(arrival, captureStep, false, 0);
