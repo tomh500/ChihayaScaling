@@ -24,6 +24,7 @@ param(
     [switch]$LiteDx12Ordinary,
     [switch]$BaseDirectLdsOrdinary,
     [switch]$BaseDirectLds2dOrdinary,
+    [switch]$BaseDirectLdsRowsOrdinary,
     [switch]$FrayStandardRingOrdinary,
     [switch]$FrayStandardAnchorOrdinary,
     [switch]$FrayPerformanceAnchorOrdinary,
@@ -130,6 +131,20 @@ if ($BaseDirectLds2dOrdinary) {
         $env:CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL -eq '1' -or
         $env:CHIHAYA_BASE_DX11_X8_NORMAL -eq '1') {
         throw 'BaseDirectLds2dOrdinary requires only ordinary Base DX11, FsfgHeight 240, DIRECT_LDS_2D_NORMAL=1 with 1D/X8 disabled'
+    }
+    $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($BaseDirectLdsRowsOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $FsfgHeight -ne 240 -or
+        $PSBoundParameters.ContainsKey('Model') -or $PlusOptimizations -or $BasedCandidate -or
+        !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or $BaseDirectLdsOrdinary -or $BaseDirectLds2dOrdinary -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL -ne '1' -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL -eq '1' -or
+        $env:CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL -eq '1' -or
+        $env:CHIHAYA_BASE_DX11_X8_NORMAL -eq '1') {
+        throw 'BaseDirectLdsRowsOrdinary requires only ordinary Base DX11, FsfgHeight 240, ROWS_NORMAL=1 with older candidates disabled'
     }
     $Model='fsfg-base'
     $ComparePlus=$false
@@ -409,6 +424,12 @@ function Measure-Preview($exe,$name,$variant) {
                         }
                         if ($BaseDirectLds2dOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.base_direct_lds_2d_nodes -ne 26 -or
+                                $s.generation.base_direct_lds_nodes -ne 0 -or $s.generation.base_x8_nodes -ne 0 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($BaseDirectLdsRowsOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.base_direct_lds_rows_nodes -ne 26 -or
+                                $s.generation.base_direct_lds_2d_nodes -ne 0 -or
                                 $s.generation.base_direct_lds_nodes -ne 0 -or $s.generation.base_x8_nodes -ne 0 -or
                                 $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
                         }
