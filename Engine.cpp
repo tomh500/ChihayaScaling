@@ -168,6 +168,8 @@ Json command(Host& host, const Json& r) {
             throw std::runtime_error("engine.standardUnavailable");
         } else if (standard == 102) {
             // 0.1.2 的计算、权重和渲染默认路径继续保留。
+        } else if (standard == 103) {
+            // 0.1.3 使用已经集成的正式修复，未通过的候选不随版本号启用。
         } else if (standard == 2147483647) {
             // 工作草案只在各模型、后端自己的分支中准入新实现。
         }

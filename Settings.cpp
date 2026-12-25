@@ -584,6 +584,8 @@ Json standardSettings(const Json& profile, int standard) {
         }
     } else if (standard == 102) {
         // 0.1.2 已发布能力。
+    } else if (standard == 103) {
+        // 0.1.3 冻结当前正式能力；实验候选仍只在草案入口显式启用。
     } else if (standard == 2147483647) {
         // 最新草案只在独立实现入口选择新增算法。
     }
@@ -605,7 +607,7 @@ int defaultImplementationStandard() {
 #ifdef CHI_PREVIEW_BUILD
     return 2147483647;
 #else
-    return 102;
+    return 103;
 #endif
 }
 
@@ -617,10 +619,12 @@ int readImplementationStandard(const Json& value, int fallback) {
             return 101;
         } else if (value == 102) {
             return 102;
+        } else if (value == 103) {
+            return 103;
         } else if (value == 2147483647) {
             return 2147483647;
         }
-        // 0.1.3 发布前不启用：else if (value == 103) { return 103; }
+        // 下一正式标准发布前不启用：else if (value == 104) { return 104; }
     }
     return fallback;
 }

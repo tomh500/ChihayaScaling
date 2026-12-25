@@ -553,7 +553,8 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
 
 static int fg2ModeRebuild(const Config &c, const Network &net) {
     int rebuild = 0;
-    if (c.implementationStandard == 2147483647 && c.fg && !c.frayxel && !c.fsrGenerate) {
+    if ((c.implementationStandard == 103 || c.implementationStandard == 2147483647) &&
+        c.fg && !c.frayxel && !c.fsrGenerate) {
         if (c.model == "flyhighfg2") {
             if (c.renderer == "dx11-enhanced") {
                 if (net.renderMode > 0) {
@@ -1260,7 +1261,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
         int transferImplementation = 0;
-        if (c.implementationStandard == 2147483647) {
+        if (c.implementationStandard == 103 || c.implementationStandard == 2147483647) {
             transferImplementation = 1;
         }
         prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2, transferImplementation);

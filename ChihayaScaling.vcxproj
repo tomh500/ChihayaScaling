@@ -80,7 +80,7 @@
     <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
-    <ReleaseVersion>0.1.2</ReleaseVersion>
+    <ReleaseVersion>0.1.3</ReleaseVersion>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">Development</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
