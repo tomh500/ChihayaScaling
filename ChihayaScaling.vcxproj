@@ -84,6 +84,10 @@
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">Development</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
+    <OutputConfiguration>$(Configuration)</OutputConfiguration>
+    <OutputConfiguration Condition="'$(ProductBranch)'=='dev'">Debug</OutputConfiguration>
+    <OutDir Condition="'$(Platform)'=='x64'">$(ProjectDir)x64\$(OutputConfiguration)\app\</OutDir>
+    <IntDir Condition="'$(Platform)'=='x64'">$(ProjectDir)x64\$(OutputConfiguration)\obj\$(Configuration)\</IntDir>
     <AllModels Condition="'$(AllModels)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">true</AllModels>
     <AllModels Condition="'$(AllModels)'==''">false</AllModels>
     <BuildRevision Condition="'$(GITHUB_ACTIONS)'=='true'">$(GITHUB_SHA)</BuildRevision>
@@ -218,14 +222,25 @@
   </PropertyGroup>
   <PropertyGroup Condition="'$(VULKAN_SDK)'=='' and Exists('$(MSBuildProjectDirectory)\build\VulkanSDK\Include\vulkan\vulkan.h')">
     <VULKAN_SDK>$(MSBuildProjectDirectory)\build\VulkanSDK</VULKAN_SDK>
-    <Glslang Condition="'$(Glslang)'=='' and Exists('$(VULKAN_SDK)\glslang')">$(VULKAN_SDK)\glslang</Glslang>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='x64' and Exists('$(VULKAN_SDK)\Include\vulkan\vulkan.h') and Exists('$(VULKAN_SDK)\Lib\vulkan-1.lib')">
     <ChihayaVulkan>true</ChihayaVulkan>
+    <Glslang Condition="'$(Glslang)'=='' and Exists('$(VcpkgInstalledDir)x64-windows\tools\glslang\glslangValidator.exe')">$(VcpkgInstalledDir)x64-windows\tools\glslang\glslangValidator.exe</Glslang>
+    <Glslang Condition="'$(Glslang)'=='' and Exists('$(VULKAN_SDK)\Bin\glslang.exe')">$(VULKAN_SDK)\Bin\glslang.exe</Glslang>
     <Glslang Condition="'$(Glslang)'==''">$(VULKAN_SDK)\Bin\glslangValidator.exe</Glslang>
   </PropertyGroup>
-  <Target Name="VulkanShaders" BeforeTargets="ClCompile" Condition="'$(ChihayaVulkan)'=='true'" Inputs="Scaling.hlsl;Generation.hlsl;GenerationPlus.hlsl;VulkanShaders.ps1" Outputs="$(IntDir)compose.spv.h">
-    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File VulkanShaders.ps1 -Compiler &quot;$(Glslang)&quot; -Directory &quot;$(IntDir).&quot;" />
+  <ItemGroup Condition="'$(ChihayaVulkan)'=='true'">
+    <Spirv Include="screen" Source="Scaling.hlsl" Flags="-S vert --invert-y" />
+    <Spirv Include="enhance;lanczos;lanczosPlus;bicubic;easu;rcas;nis" Source="Scaling.hlsl" Flags="-S frag --shift-sampler-binding 1 --shift-UBO-binding 2" />
+    <Spirv Include="evaluate;convolution;matchCells;inputPlanes;convolutionUnit;detectHud;lockHud;compose" Source="Generation.hlsl" Flags="-S comp -DCHI_SPIRV=1 --shift-sampler-binding 6" />
+    <Spirv Include="convolutionPlus" Source="GenerationPlus.hlsl" Flags="-S comp -DCHI_SPIRV=1 --shift-sampler-binding 6" />
+  </ItemGroup>
+  <Target Name="VulkanShaders" BeforeTargets="ClCompile" Condition="'$(ChihayaVulkan)'=='true'"
+          Inputs="$(MSBuildProjectFullPath);$(Glslang);%(Spirv.Source)" Outputs="$(IntDir)%(Spirv.Identity).spv.h">
+    <Error Condition="!Exists('$(Glslang)') or !$(Glslang.ToLowerInvariant().EndsWith('.exe'))"
+           Text="需要 Windows 版 glslang。请将 Glslang 设置为 glslangValidator.exe 或 glslang.exe 的完整路径。当前路径为 $(Glslang)" />
+    <MakeDir Directories="$(IntDir)" />
+    <Exec Command="&quot;$(Glslang)&quot; -D -V %(Spirv.Flags) -e %(Spirv.Identity) --vn shader_%(Spirv.Identity) &quot;%(Spirv.Source)&quot; -o &quot;$(IntDir)%(Spirv.Identity).spv.h&quot;" />
   </Target>
   <ItemDefinitionGroup Condition="'$(ChihayaVulkan)'=='true'">
     <ClCompile>
@@ -247,6 +262,9 @@
     <None Include="build.sh" />
     <None Include="BuildForLinux.sh" />
     <None Include="Package.ps1" />
+    <None Include="PackageRelease.ps1" />
+    <None Include="package.bat" />
+    <None Include="Packaging.md" />
     <None Include="PrepareFrayxel.ps1" />
     <None Include="NOTICE-Frayxel.txt" />
     <ClInclude Include="Frayxel.h" />
@@ -275,7 +293,6 @@
     <ClInclude Include="VulkanOutput.h" />
     <ClInclude Include="VulkanFilters.h" />
     <ClInclude Include="VulkanGraph.h" />
-    <None Include="VulkanShaders.ps1" />
     <ClCompile Include="VulkanOutput.cpp">
       <ExcludedFromBuild Condition="'$(ChihayaVulkan)'!='true'">true</ExcludedFromBuild>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -359,6 +376,10 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
+    <MakeDir Directories="$(OutDir)licenses" />
+    <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\ninaui\copyright" DestinationFiles="$(OutDir)licenses\ninaui.txt" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\nlohmann-json\copyright" DestinationFiles="$(OutDir)licenses\nlohmann-json.txt" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\yaml-cpp\copyright" DestinationFiles="$(OutDir)licenses\yaml-cpp.txt" SkipUnchangedFiles="true" />
     <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_upscaler_dx12.dll;$(FsrSdkRoot)\Kits\FidelityFX\signedbin\amd_fidelityfx_framegeneration_dx12.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy Condition="'$(FsrEnabled)'=='true'" SourceFiles="$(FsrSdkRoot)\docs\license.md;$(FsrSdkRoot)\3rdpartynotice.md" DestinationFolder="$(OutDir)licenses\amd-fsr" SkipUnchangedFiles="true" />
     <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;PRIVACY.txt;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
