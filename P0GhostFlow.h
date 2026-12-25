@@ -4,4 +4,6 @@ namespace chihaya {
 // 只有独立实验链接的 wrapper 注册此入口；正式 Render12 不增加成员或分支。
 using P0GhostFlowReader = std::vector<float> (*)(Render12 &);
 inline P0GhostFlowReader p0GhostFlowReader = nullptr;
+using P0GhostProtectionInstaller = void (*)(Render12 &, const wchar_t *);
+inline P0GhostProtectionInstaller p0GhostProtectionInstaller = nullptr;
 }

@@ -334,6 +334,7 @@
     <ClInclude Include="P0Ghost.h" />
     <ClInclude Include="P0GhostFlow.h" />
     <None Include="P0GhostRender12.cpp" />
+    <None Include="P0GhostProtection.hlsl" />
     <ClCompile Include="Monitor.cpp" />
     <ClInclude Include="Ui.h" />
     <ClInclude Include="Monitor.h" />

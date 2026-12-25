@@ -285,6 +285,111 @@ void p0GhostFlowSave(Render12 &renderer, const Network &net, const fs::path &out
     }
 }
 
+static bool p0GhostStableCPU(const std::vector<UINT> &a, const std::vector<UINT> &b, int w, int h, int x, int y) {
+    auto at = [&](const std::vector<UINT> &v, int px, int py) {
+        px = std::clamp(px, 0, w - 1);
+        py = std::clamp(py, 0, h - 1);
+        return v[size_t(py) * w + px];
+    };
+    auto difference = [&](UINT u, UINT v) {
+        int d = 0;
+        for (int c = 0; c < 3; ++c) {
+            d = std::max(d, std::abs(int((u >> (8 * c)) & 255) - int((v >> (8 * c)) & 255)));
+        }
+        return d;
+    };
+    auto agrees = [&](int px, int py) {
+        for (int ky = -1; ky <= 1; ++ky) {
+            for (int kx = -1; kx <= 1; ++kx) {
+                if (difference(at(a, px + kx, py + ky), at(b, px + kx, py + ky)) > 2) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    if (!agrees(x, y)) {
+        return false;
+    }
+    UINT c = at(a, x, y);
+    int hits = 0;
+    for (int j = 0; j < 9; ++j) {
+        if (j == 4) {
+            continue;
+        }
+        int dx = j % 3 - 1;
+        int dy = j / 3 - 1;
+        for (int r = 4; r <= 16; r += 4) {
+            int px = x + dx * r;
+            int py = y + dy * r;
+            int contrast = 0;
+            for (int ky = -1; ky <= 1; ++ky) {
+                for (int kx = -1; kx <= 1; ++kx) {
+                    contrast = std::max(contrast, difference(c, at(a, px + kx, py + ky)));
+                }
+            }
+            if (contrast > .08 * 255 && agrees(px, py)) {
+                ++hits;
+                break;
+            }
+        }
+        if (hits >= 2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static Json p0GhostProtectionOracle(int w, int h) {
+    Json rows = Json::array();
+    for (int test = 0; test < 5; ++test) {
+        auto a = p0GhostPixels(w, h, 640, 0, 1, 0);
+        int cx = 640;
+        if (test == 1) {
+            cx = 644;
+        } else if (test == 2) {
+            cx = 656;
+        }
+        auto b = p0GhostPixels(w, h, cx, 192, 1, 1);
+        if (test == 3) {
+            for (int y = 200; y <= 240; ++y) {
+                for (int x = 640; x < 650; ++x) {
+                    b[size_t(y) * w + x] = 0xff949494;
+                }
+            }
+        } else if (test == 4) {
+            // 故意制造中心同色，周围不同，不能因中心相等判成固定结构。
+            for (int y = 204; y <= 236; ++y) {
+                for (int x = 624; x <= 656; ++x) {
+                    b[size_t(y) * w + x] = 0xff686868;
+                    if (x >= 637 && x <= 643 && y >= 217 && y <= 223) {
+                        a[size_t(y) * w + x] = 0xff949494;
+                        b[size_t(y) * w + x] = 0xff949494;
+                    }
+                }
+            }
+        }
+        int stable = 0;
+        int changed = 0;
+        int wrong = 0;
+        for (int y = 204; y <= 236; y += 2) {
+            for (int x = 620; x <= 676; x += 2) {
+                bool held = p0GhostStableCPU(a, b, w, h, x, y);
+                bool moving = a[size_t(y) * w + x] != b[size_t(y) * w + x];
+                stable += int(held);
+                changed += int(moving);
+                wrong += int(held && moving);
+            }
+        }
+        rows.push_back(Json{{"test", test}, {"marker_a", 640}, {"marker_b", cx},
+                            {"stable_at_a_center", p0GhostStableCPU(a, b, w, h, 640, 220)},
+                            {"stable_at_b_center", p0GhostStableCPU(a, b, w, h, cx, 220)},
+                            {"stable_samples", stable}, {"changed_samples", changed},
+                            {"held_changed_samples", wrong}, {"cpu_oracle_only", true}});
+    }
+    return rows;
+}
+
 int p0GhostEvidence() {
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     wchar_t path[32768]{};
@@ -311,6 +416,15 @@ int p0GhostEvidence() {
     bool dumpFlow = flowLength == 1 && flowOption[0] == L'1';
     if (dumpFlow && (fixture != 1 || asynchronous || !p0GhostFlowReader)) {
         throw std::runtime_error("Flow evidence requires serial case1 and the diagnostic wrapper");
+    }
+    wchar_t controlOption[4]{};
+    DWORD controlLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_CONTROL", controlOption, 4);
+    int control = 0;
+    if (controlLength) {
+        if (controlLength != 1 || controlOption[0] < L'0' || controlOption[0] > L'3' || fixture != 1 || asynchronous) {
+            throw std::runtime_error("P0 control must be 0..3 within serial case1");
+        }
+        control = controlOption[0] - L'0';
     }
     if (asyncLength && !asynchronous && (asyncLength != 1 || asyncOption[0] != L'0')) {
         throw std::runtime_error("CHIHAYA_P0_GHOST_ASYNC must be 0 or 1");
@@ -342,6 +456,7 @@ int p0GhostEvidence() {
     };
     int w = 1280;
     int h = 720;
+    emit(Json{{"kind", "protection_math_oracle"}, {"cases", p0GhostProtectionOracle(w, h)}});
     ui::Application app;
     ui::Window window("P0 digital evidence", {w, h});
     HWND hwnd = static_cast<HWND>(ui::native::handle(window));
@@ -373,10 +488,21 @@ int p0GhostEvidence() {
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     Render12 renderer(factory.get(), adapter.get(), d.get(), hwnd, desc, w, h, c);
     renderer.model(net);
+    wchar_t protectionPath[32768]{};
+    DWORD protectionLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PROTECTION", protectionPath, 32768);
+    if (protectionLength) {
+        if (protectionLength >= 32768 || !p0GhostProtectionInstaller || fixture != 1 || asynchronous ||
+            c.model != "flyhighfg2" || net.model != "FlyHighFG2" ||
+            net.weightHash != "75AEDC9222EE928BCD89C1EBCF8D2E53615902675CF03FB33A38C047ED0F2CB0" ||
+            net.width != 856 || net.height != 480 || net.render.op != 10) {
+            throw std::runtime_error("P0 protection does not support this exact diagnostic configuration");
+        }
+        p0GhostProtectionInstaller(renderer, protectionPath);
+    }
     auto input = image(d.get(), w, h);
     Overlay overlay;
     emit(Json{{"kind", "scope"}, {"request", request}, {"fixture", fixture}, {"asynchronous", asynchronous},
-              {"effective_anchor", c.anchor},
+              {"effective_anchor", c.anchor}, {"protection_candidate", protectionLength > 0}, {"control", control},
               {"gpu", utf8(gpu.Description)}, {"weight_hash", net.weightHash},
               {"render_op", net.render.op}, {"internal_w", net.width}, {"internal_h", net.height},
               {"performance_measured", false}, {"capture_used", false}, {"phone_used", false}});
@@ -394,6 +520,9 @@ int p0GhostEvidence() {
         int count = 2;
         if (scene == 2) {
             count = 8;
+        }
+        if (protectionLength || control) {
+            count = 2;
         }
         std::vector<std::vector<UINT>> prepared;
         if (asynchronous) {
@@ -415,6 +544,10 @@ int p0GhostEvidence() {
             int x = 0;
             int u = 0;
             p0GhostParameters(scene, n, fixture, x, u);
+            if (control == 1) {
+                // 小幅真实前景运动，不能按同位结构错误锁住。
+                x = 640 + 4 * n;
+            }
             if (asynchronous) {
                 ctx->UpdateSubresource(input.texture.get(), 0, nullptr, prepared[n].data(), w * 4, 0);
                 renderer.input(input.texture.get());
@@ -433,6 +566,31 @@ int p0GhostEvidence() {
                 continue;
             }
             auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
+            if (control == 2 && n == 1) {
+                // 新遮挡边界，与原首pair远处遮挡杆不同。
+                for (int y = 200; y <= 240; ++y) {
+                    for (int px = 640; px < 650; ++px) {
+                        pixels[size_t(y) * w + px] = 0xff949494;
+                    }
+                }
+            }
+            if (control == 3) {
+                // 同色巧合：只让局部中心3x3相等，周围结构保持不一致。
+                for (int y = 217; y <= 223; ++y) {
+                    for (int px = 637; px <= 643; ++px) {
+                        pixels[size_t(y) * w + px] = 0xff949494;
+                    }
+                }
+                if (n == 1) {
+                    for (int y = 204; y <= 236; ++y) {
+                        for (int px = 624; px <= 656; ++px) {
+                            if (px < 637 || px > 643 || y < 217 || y > 223) {
+                                pixels[size_t(y) * w + px] = 0xff686868;
+                            }
+                        }
+                    }
+                }
+            }
             std::string prefix = "scene" + std::to_string(scene) + "-source" + std::to_string(n);
             emit(Json{{"kind", "source"}, {"scene", scene}, {"source", n}, {"x", x}, {"background", u},
                       {"file", p0GhostSave(output, prefix, pixels, w, h)},

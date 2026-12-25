@@ -24,8 +24,39 @@ std::vector<float> p0GhostReadArena(Render12 &renderer) {
     copy->Unmap(0, &written);
     return values;
 }
+void p0GhostInstallProtection(Render12 &renderer, const wchar_t *path) {
+    auto &a = *renderer.data;
+    com_ptr<ID3DBlob> ps;
+    com_ptr<ID3DBlob> errors;
+    const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
+    auto hr = D3DCompileFromFile(path, options, D3D_COMPILE_STANDARD_FILE_INCLUDE, "p0Generate", "ps_5_0",
+                                D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, ps.put(), errors.put());
+    if (errors && FAILED(hr)) {
+        fprintf(stderr, "%s\n", static_cast<const char *>(errors->GetBufferPointer()));
+    }
+    check(hr);
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};
+    p.pRootSignature = a.graph.get();
+    p.VS = {a.vs->GetBufferPointer(), a.vs->GetBufferSize()};
+    p.PS = {ps->GetBufferPointer(), ps->GetBufferSize()};
+    p.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    p.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    p.RasterizerState.DepthClipEnable = TRUE;
+    p.BlendState.RenderTarget[0] = {FALSE, FALSE, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA,
+        D3D12_BLEND_OP_ADD, D3D12_BLEND_ONE, D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_OP_ADD,
+        D3D12_LOGIC_OP_NOOP, D3D12_COLOR_WRITE_ENABLE_ALL};
+    p.SampleMask = ~0u;
+    p.SampleDesc.Count = p.NumRenderTargets = 1;
+    p.RTVFormats[0] = bgra;
+    p.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    Pipeline candidate;
+    check(a.d->CreateGraphicsPipelineState(&p, IID_PPV_ARGS(candidate.put())));
+    renderer.finish();
+    a.generate = std::move(candidate);
+}
 int p0GhostRegisterFlow = [] {
     p0GhostFlowReader = p0GhostReadArena;
+    p0GhostProtectionInstaller = p0GhostInstallProtection;
     return 0;
 }();
 }
