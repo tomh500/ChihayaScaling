@@ -17,6 +17,7 @@ param(
         'fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
+    [switch]$LiteCo8Ordinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -47,6 +48,15 @@ if ($ModelOnly) {
         throw 'ModelOnly measures one renderer against the reference, base and Plus together'
     }
     $ComparePlus=$true
+}
+if ($LiteCo8Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $env:CHIHAYA_LITE_DX11_CO8 -ne '1') {
+        throw 'LiteCo8Ordinary requires Quick, ModelOnly, fsfg-lite, dx11 and CHIHAYA_LITE_DX11_CO8=1'
+    }
+    # 该候选只改普通模式。Plus 已有合格结果，不进入本轮队列。
+    $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
@@ -268,6 +278,10 @@ function Measure-Preview($exe,$name,$variant) {
                                 $wrongDispatch=$wrongDispatch -or $s.requested_renderer -ne $Renderer -or
                                     $s.compute_api -ne $apis[0] -or $s.present_api -ne $apis[1]
                             }
+                        }
+                        if ($LiteCo8Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_co8_nodes -le 0 -or
+                                $null -eq $s.generation.lite_co8_nodes -or $s.plus_optimizations
                         }
                         if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
                             $variant -in 'base','plus') {

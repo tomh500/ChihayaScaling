@@ -2357,6 +2357,15 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.model == "fsfg-lite") {
+                    int nodes = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == liteCo8Kernel) {
+                            ++nodes;
+                        }
+                    }
+                    report["generation"]["lite_co8_nodes"] = nodes;
+                }
                 if (net.renderMode > 0) {
                     report["generation"]["render_mode"] = net.renderMode;
                     if (net.renderMode == 1) {
@@ -3533,6 +3542,139 @@ static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const 
     ctx->Unmap(staging.get(), 0);
     return Json{{"fp16_values", desc.ByteWidth / 2}, {"nonfinite", nonfinite},
                  {"scope", "final flow and three mask groups only; not all hidden activations"}};
+}
+
+int testLiteCo8Quality() {
+    int w = 1280;
+    int h = 720;
+    wchar_t directory[32768]{};
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_QUALITY_DIR", directory, 32768);
+    if (!length || length >= 32768 || fs::exists(directory)) {
+        throw std::runtime_error("Lite quality requires a new CHIHAYA_QUALITY_DIR");
+    }
+    fs::path output = directory;
+    fs::create_directories(output);
+    std::ofstream file(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        file << row.dump() << '\n';
+        file.flush();
+        if (!file) {
+            throw std::runtime_error("Cannot write Lite quality report");
+        }
+        std::cout << row.dump() << std::endl;
+    };
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                            D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    auto device = d.as<IDXGIDevice>();
+    com_ptr<IDXGIAdapter> adapter;
+    check(device->GetAdapter(adapter.put()));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter.as<IDXGIAdapter1>()->GetDesc1(&gpu));
+    if (gpu.VendorId != 0x10de || gpu.DeviceId != 0x2f04) {
+        throw std::runtime_error("Lite candidate requires the verified RTX 5070");
+    }
+    Config c(Json{{"fg", true}, {"model", "fsfg-lite"}, {"renderer", "dx11"},
+                  {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
+                  {"static_hud", true}, {"anchor", "contours"}, {"contrail", "off"},
+                  {"autotune", false}, {"adaptive", false}, {"hdr", false}, {"native_hdr", false}});
+    c.implementationStandard = 2147483647;
+    c.plusOptimizations = false;
+    // 两图只差新候选开关；不进入任何已达标 Plus 或其他模型。
+    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0")) {
+        throw std::runtime_error("Cannot select stable Lite control");
+    }
+    auto stable = loadNetwork(d.get(), w, h, c, &gpu);
+    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"1")) {
+        throw std::runtime_error("Cannot select Lite candidate");
+    }
+    auto candidate = loadNetwork(d.get(), w, h, c, &gpu);
+    int nodes = 0;
+    int oldNodes = 0;
+    for (const auto &step : stable.plan) {
+        if (step.shader == liteCo8Kernel) {
+            ++oldNodes;
+        }
+    }
+    for (const auto &step : candidate.plan) {
+        if (step.shader == liteCo8Kernel) {
+            ++nodes;
+        }
+    }
+    emit(Json{{"kind", "scope"}, {"model", "fsfg-lite"}, {"renderer", "dx11"},
+               {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
+               {"internal_w", candidate.width}, {"internal_h", candidate.height},
+               {"weight_hash", candidate.weightHash}, {"plus", false},
+               {"stable_co8_nodes", oldNodes}, {"candidate_co8_nodes", nodes},
+               {"max_abs_limit", 0.00001}, {"models_executed", Json::array({"fsfg-lite"})},
+               {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
+    if (oldNodes != 0 || nodes != 6 || stable.plan.size() != candidate.plan.size() ||
+        stable.weightHash != candidate.weightHash) {
+        throw std::runtime_error("Lite candidate did not select exactly six changed nodes");
+    }
+    auto a = image(d.get(), w, h);
+    auto b = image(d.get(), w, h);
+    auto result = image(d.get(), w, h, true, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    D3D11_TEXTURE2D_DESC desc{};
+    result.texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = 0;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    auto s = pipeline(d.get(), c, w, h, w, h);
+    bool valid = true;
+    for (int scene = 0; scene < 3; ++scene) {
+        auto first = rife426QualityPixels(w, h, scene, 0);
+        auto second = rife426QualityPixels(w, h, scene, 16);
+        ctx->UpdateSubresource(a.texture.get(), 0, nullptr, first.data(), w * 4, 0);
+        ctx->UpdateSubresource(b.texture.get(), 0, nullptr, second.data(), w * 4, 0);
+        resetHud(ctx.get(), stable);
+        resetHud(ctx.get(), candidate);
+        stable.previousPair = false;
+        candidate.previousPair = false;
+        interpolate(ctx.get(), stable, a.view.get(), b.view.get(), s.vs.get(),
+                    result.target.get(), w, h, 1, 2);
+        auto expected = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+        interpolate(ctx.get(), candidate, a.view.get(), b.view.get(), s.vs.get(),
+                    result.target.get(), w, h, 1, 2);
+        auto actual = rife426QualityRead(ctx.get(), result.texture.get(), staging.get(), w, h);
+        int nonfinite = 0;
+        int outside = 0;
+        int alpha = 0;
+        double maximum = 0;
+        double sum = 0;
+        for (size_t i = 0; i < actual.size(); ++i) {
+            if (!std::isfinite(actual[i]) || !std::isfinite(expected[i])) {
+                ++nonfinite;
+                continue;
+            }
+            double error = std::abs(double(actual[i]) - expected[i]);
+            maximum = std::max(maximum, error);
+            sum += error;
+            if (actual[i] < -0.000001f || actual[i] > 1.000001f) {
+                ++outside;
+            }
+            if (i % 4 == 3 && std::abs(actual[i] - 1) > 0.000001f) {
+                ++alpha;
+            }
+        }
+        bool ok = nonfinite == 0 && outside == 0 && alpha == 0 && maximum <= 0.00001;
+        valid = valid && ok;
+        emit(Json{{"kind", "frame"}, {"scene", scene}, {"max_abs", maximum},
+                   {"mean_abs", sum / actual.size()}, {"nonfinite", nonfinite},
+                   {"outside", outside}, {"alpha_errors", alpha}, {"pass", ok}});
+        rife426QualityImage(output / ("stable-" + std::to_string(scene) + ".ppm"), expected, w, h);
+        rife426QualityImage(output / ("candidate-" + std::to_string(scene) + ".ppm"), actual, w, h);
+    }
+    emit(Json{{"kind", "summary"}, {"pass", valid}, {"frames", 3},
+               {"plus_executed", false}, {"other_models_executed", false},
+               {"performance_measured", false}});
+    if (!valid) {
+        return 106;
+    }
+    return 0;
 }
 
 int testRife426Quality(int sceneOnly) {

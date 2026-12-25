@@ -291,6 +291,20 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == liteCo8Kernel) {
+            if (mode == plusKernel) {
+                step.shader = convolutionKernel;
+                step.x = (p.w + 31) / 32;
+                step.y = (p.h + 7) / 8;
+                step.z = (p.count + 3) / 4;
+                return;
+            }
+            step.shader = liteCo8Kernel;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = p.count / 8;
+            return;
+        }
         // 独立入口与原卷积共用常量。切换仅改分派表，原卷积不承担实验分支和寄存器开销。
         if (step.candidate == rifePairKernel || step.candidate == litePairKernel) {
             int span = 8;
@@ -365,7 +379,7 @@ void selectKernel(Network &net, int mode) {
             ++net.r3TileNodes;
         } else if (step.shader == r3UnitKernel) {
             ++net.r3UnitNodes;
-        } else {
+        } else if (step.shader != liteCo8Kernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -851,9 +865,22 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         return out;
     };
     bool litePair = false, winograd = false, r3Row4 = false;
+    int liteCo8 = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
                    sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
+        if (!cfg.plusOptimizations && !litePair &&
+            cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+            cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_DX11_CO8") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 默认关闭。输入供八个输出通道复用，原图和旧卷积入口保留。
+            liteCo8 = 1;
+        }
     } else if (cfg.model == "fsfg-base") {
         if (dxCandidate(cfg) && h >= 128 && h <= 800) {
             const bool row4 = cfg.plusOptimizations && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ROW4");
@@ -959,7 +986,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-            if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+            if (liteCo8 == 1 && args.stride == 2 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteCo8Kernel;
+            } else if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.w >= 16 && out.h % 4 == 0 && out.c % 4 == 0 && args.channels % 2 == 0 &&
                 args.param == 0 && args.slope >= 0) {
                 if (tileR3 == 3 && args.channels % 4 == 0) {
