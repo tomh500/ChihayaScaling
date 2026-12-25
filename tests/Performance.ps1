@@ -17,6 +17,7 @@ param(
         'fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
+    [switch]$FrayStandardRingOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -47,6 +48,15 @@ if ($ModelOnly) {
         throw 'ModelOnly measures one renderer against the reference, base and Plus together'
     }
     $ComparePlus=$true
+}
+if ($FrayStandardRingOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '1' -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardRingOrdinary requires Quick, ModelOnly, FrayxelStandard, dx12, RING3=1 and no old Standard experiments'
+    }
+    $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
 $frayxel=$Model.StartsWith('frayxel')
@@ -268,6 +278,12 @@ function Measure-Preview($exe,$name,$variant) {
                                 $wrongDispatch=$wrongDispatch -or $s.requested_renderer -ne $Renderer -or
                                     $s.compute_api -ne $apis[0] -or $s.present_api -ne $apis[1]
                             }
+                        }
+                        if ($FrayStandardRingOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-v2-three-slot-converted' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
                         }
                         if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
                             $variant -in 'base','plus') {
