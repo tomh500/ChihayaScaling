@@ -3,6 +3,7 @@
 param(
     [string]$Source,
     [string]$Version,
+    [string]$StoreVersion,
     [string[]]$AdditionalFiles = @(),
     [string]$InstallerTool,
     [switch]$NonInteractive
@@ -56,6 +57,35 @@ function CopyPayload([string]$From, [string]$To) {
     Copy-Item -LiteralPath $From -Destination $To
 }
 
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$highestStoreVersion = [version]'0.0.0.0'
+$packageRoot = Join-Path $repo 'x64/Release/packages'
+if (Test-Path -LiteralPath $packageRoot) {
+    foreach ($file in Get-ChildItem -LiteralPath $packageRoot -Filter '*.msix' -File -Recurse) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($file.FullName)
+        try {
+            $entry = $archive.GetEntry('AppxManifest.xml')
+            if (!$entry) {
+                throw "Missing MSIX manifest: $($file.FullName)"
+            }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try {
+                [xml]$xml = $reader.ReadToEnd()
+            } finally {
+                $reader.Dispose()
+            }
+            if ($xml.Package.Identity.Name -eq 'C4AEA416.ChihayaScaling') {
+                $value = [version]$xml.Package.Identity.Version
+                if ($value -gt $highestStoreVersion) {
+                    $highestStoreVersion = $value
+                }
+            }
+        } finally {
+            $archive.Dispose()
+        }
+    }
+}
+
 if (!$Source) {
     $dirs = @("$repo/x64/Release/app", "$repo/x64/Release")
     $candidates = @()
@@ -88,6 +118,29 @@ foreach ($part in $Version.Split('.')) {
     if ([long]$part -gt 65535) {
         throw 'MSIX version components must not exceed 65535.'
     }
+}
+# 产品版本与商店包号独立；第四段保留为零，同一天按本地已生成包递增。
+if (!$StoreVersion) {
+    $today = Get-Date
+    $candidate = [version]"$($today.Year).$($today.Month * 100 + $today.Day).1.0"
+    if ($candidate -le $highestStoreVersion) {
+        if ($highestStoreVersion.Build -ge 65535) {
+            throw 'Store build counter exhausted. Specify a new -StoreVersion.'
+        }
+        $candidate = [version]"$($highestStoreVersion.Major).$($highestStoreVersion.Minor).$($highestStoreVersion.Build + 1).0"
+    }
+    $StoreVersion = Ask 'Store package version (independent of the app version)' $candidate.ToString()
+}
+if ($StoreVersion -notmatch '^\d+\.\d+\.\d+\.0$') {
+    throw 'Store package version requires four numeric parts with a final zero.'
+}
+foreach ($part in $StoreVersion.Split('.')) {
+    if ([long]$part -gt 65535) {
+        throw 'Store package version components must not exceed 65535.'
+    }
+}
+if ([version]$StoreVersion -le $highestStoreVersion) {
+    throw "Store package version must exceed locally allocated $highestStoreVersion. Reuse the existing package without rebuilding, or choose a new package number."
 }
 $standards = & $exe --standards | ConvertFrom-Json
 if ($LASTEXITCODE -ne 0 -or $standards.default -ne $standards.latest_release) {
@@ -183,7 +236,7 @@ $records = @(Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object Fu
 })
 $records | ConvertTo-Json -Depth 3 | Set-Content "$report/payload.json" -Encoding utf8
 @{
-    version = $Version; sourceDirectory = $Source; exeSha256 = $sourceHash
+    version = $Version; storeVersion = $StoreVersion; sourceDirectory = $Source; exeSha256 = $sourceHash
     defaultStandard = $standards.default; additionalFiles = $AdditionalFiles
     sourceCommit = (git -C $repo rev-parse HEAD).Trim()
 } | ConvertTo-Json | Set-Content "$report/build.json" -Encoding utf8
@@ -259,7 +312,7 @@ $manifest = @"
  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  IgnorableNamespaces="uap rescap">
- <Identity Name="C4AEA416.ChihayaScaling" Publisher="CN=A6F19679-F6FF-43FC-BD55-2608BCF50775" Version="$Version.0" ProcessorArchitecture="x64"/>
+ <Identity Name="C4AEA416.ChihayaScaling" Publisher="CN=A6F19679-F6FF-43FC-BD55-2608BCF50775" Version="$StoreVersion" ProcessorArchitecture="x64"/>
  <Properties><DisplayName>ChihayaScaling</DisplayName><PublisherDisplayName>无损平方集团</PublisherDisplayName><Logo>Logo50.png</Logo></Properties>
  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
  <Resources><Resource Language="zh-CN"/><Resource Language="zh-TW"/><Resource Language="en-US"/><Resource Language="ja-JP"/></Resources>
@@ -270,7 +323,7 @@ $manifest = @"
 </Package>
 "@
 $manifest | Set-Content "$store/AppxManifest.xml" -Encoding utf8
-$msix = Join-Path $output "msix/ChihayaScaling-$Version-x64.msix"
+$msix = Join-Path $output "msix/ChihayaScaling-$Version-store-$StoreVersion-x64.msix"
 & $makeappx.FullName pack /d $store /p $msix *> "$report/msix-build.log"
 if ($LASTEXITCODE -ne 0) {
     throw "MSIX creation failed: $report"
