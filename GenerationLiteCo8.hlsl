@@ -31,8 +31,8 @@ void convolutionLiteCo8(uint3 id : SV_DispatchThreadID) {
     }
     float4 acc[8];
     [unroll]
-    for (int k = 0; k < 8; ++k) {
-        acc[k] = liteWeight(bias + co + k);
+    for (int co0 = 0; co0 < 8; ++co0) {
+        acc[co0] = liteWeight(bias + co + co0);
     }
     int start = kernel + id.z * 2 * channels * 9;
     [loop]
@@ -58,21 +58,21 @@ void convolutionLiteCo8(uint3 id : SV_DispatchThreadID) {
             float4 w4 = weights[tap + channels * 9 + 1];
             float4 w5 = weights[tap + channels * 9 + 2];
             [unroll]
-            for (int k = 0; k < 4; ++k) {
-                acc[k] += a * w0[k];
-                acc[k] += b * w1[k];
-                acc[k] += c * w2[k];
-                acc[k + 4] += a * w3[k];
-                acc[k + 4] += b * w4[k];
-                acc[k + 4] += c * w5[k];
+            for (int co1 = 0; co1 < 4; ++co1) {
+                acc[co1] += a * w0[co1];
+                acc[co1] += b * w1[co1];
+                acc[co1] += c * w2[co1];
+                acc[co1 + 4] += a * w3[co1];
+                acc[co1 + 4] += b * w4[co1];
+                acc[co1 + 4] += c * w5[co1];
             }
         }
     }
     [unroll]
-    for (int k = 0; k < 8; ++k) {
-        float4 v = acc[k];
+    for (int co2 = 0; co2 < 8; ++co2) {
+        float4 v = acc[co2];
         if (slope >= 0) {
-            float gain = liteWeight(slope + co + k);
+            float gain = liteWeight(slope + co + co2);
             [unroll]
             for (int j = 0; j < 4; ++j) {
                 if (v[j] < 0) {
@@ -80,7 +80,7 @@ void convolutionLiteCo8(uint3 id : SV_DispatchThreadID) {
                 }
             }
         }
-        int base = dst + ((co + k) * height + y) * width + x;
+        int base = dst + ((co + co2) * height + y) * width + x;
         [unroll]
         for (int j = 0; j < 4; ++j) {
             if (x + j < width) {
