@@ -91,7 +91,8 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
             next = min(next, errors[k]);
         }
     }
-    if (best >= .035 || next - best <= .008) {
+    // 最优落在有限搜索边界时，真实运动可能在窗口外，不能把截断值当小运动。
+    if (best >= .035 || next - best <= .008 || abs(motion.x) >= 8 || abs(motion.y) >= 8) {
         newMotion[id.xy] = 0;
         return;
     }
