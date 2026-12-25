@@ -635,6 +635,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto usingFx = [&] {
         return fg.checked() && frameEngine.value() == 1;
     };
+    auto showFxPixel = [&] {
+        if (implementationStandard == 2147483647) {
+            return fxBackend.value() == 1 && fxVersion.value() != 2 && fxVersion.value() != 3 &&
+                   fxMode.value() != 5 && !(api.value() == 0 && hdr.checked());
+        }
+        return true;
+    };
     auto usingVulkan = [&] {
         if (useLsfg() || useLsScale()) {
             return false;
@@ -1040,6 +1047,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     bool layoutDark = dark;
     int layoutHeight = -1;
     int layoutStandard = implementationStandard;
+    int captureTop = 368;
     auto layout = [&] {
         std::vector<ui::Widget *> previous;
         std::vector<ui::Widget *> previousInputs;
@@ -1129,6 +1137,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             if (engineLayout == 1 && fxVersion.value() != 2 && fxMode.value() == 5) {
                 lower = 536;
             }
+            if (engineLayout == 1 && expanded && !showFxPixel()) {
+                lower -= 42;
+            }
+            captureTop = lower;
             panel(left, 124, lower - 140, "generation");
             panel(right, 124, lower - 140, "scaling");
             place(fg, 364, 134, 48);
@@ -1152,10 +1164,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                     field(left, 260, "modeLabel", fxMode);
                     if (expanded) {
                         toggleRow(left, 302, fxWide);
-                        toggleRow(left, 344, fxPixel);
+                        int y = 344;
+                        if (showFxPixel()) {
+                            toggleRow(left, y, fxPixel);
+                            y += 42;
+                        }
                         if (fxMode.value() == 5) {
-                            field(left, 386, "target", targetFps);
-                            toggleRow(left, 428, follow);
+                            field(left, y, "target", targetFps);
+                            toggleRow(left, y + 42, follow);
                         }
                     }
                 }
@@ -1549,10 +1565,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             box->enabled(edit && fx);
         }
         fxWide.enabled(edit && fx && fxVersion.value() != 2);
-        fxPixel.enabled(edit && fx && fxVersion.value() != 2 && fxBackend.value() == 1 &&
-                        fxMode.value() != 5 && !hdr.checked());
-        if (implementationStandard == 2147483647 && fxVersion.value() == 3) {
-            fxPixel.enabled(false);
+        if (implementationStandard == 2147483647) {
+            fxPixel.enabled(edit && fx && showFxPixel());
+        } else {
+            fxPixel.enabled(edit && fx && fxVersion.value() != 2 && fxBackend.value() == 1 &&
+                            fxMode.value() != 5 && !hdr.checked());
         }
         staticHud.enabled(fly);
         pin.enabled(fly);
@@ -1600,8 +1617,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         crosswind.enabled(advancedFg && !flux && quick && linear);
         vernier.enabled(advancedFg && !flux && quick && linear);
         bool fxHdr = fx && fxVersion.value() != 2 && (fxBackend.value() != 1 || !fxPixel.checked());
-        if (implementationStandard == 2147483647 && fx && fxVersion.value() == 3) {
-            fxHdr = true;
+        if (implementationStandard == 2147483647 && fx && fxVersion.value() != 2) {
+            fxHdr = !showFxPixel() || !fxPixel.checked();
         }
         nativeHdr.enabled(((advancedFg && quick) || fxHdr) && api.value() == 0 && (fxHdr || cfg["Warp"] != true));
         for (auto box : {&slicePair, &evenSource, &halfFast, &autoSpread, &arrival}) {
@@ -1712,6 +1729,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (section == 0 &&
             (engineLayout != frameEngine.value() || lsLayout != selectedModel || expanded != expandGeneration() ||
              shown(&gdi) != vulkan || shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
+             (implementationStandard == 2147483647 && frameEngine.value() == 1 && shown(&fxPixel) != showFxPixel()) ||
              (fx && shown(&targetFps) != (fxVersion.value() != 2 && fxMode.value() == 5)) ||
              shown(&renderer) == fx)) {
             layout();
@@ -3720,6 +3738,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 captureHint = "gdiHint";
             } else if (api.value()) {
                 captureHint = "desktopHelp";
+            }
+            if (implementationStandard == 2147483647) {
+                lower = captureTop;
             }
             text(40, lower + 174, 372, tr(captureHint), 13);
         } else if (section == 6) {

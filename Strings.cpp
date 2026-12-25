@@ -6,6 +6,7 @@
 namespace chihaya {
 using Words = std::unordered_map<std::string_view, std::string_view>;
 static const Words japanese = {
+    {"christmasGreeting", "メリークリスマス！"},
     {"crop", "枠の切り抜き"},
     {"cropAuto", "ウィンドウ枠を自動で切り抜く"},
     {"cropOnStart", "開始時に自動で切り抜く"},

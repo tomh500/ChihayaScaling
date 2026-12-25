@@ -23,6 +23,7 @@ inline constexpr const char* fluxNotice[]={
 };
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
+    {"christmasGreeting","Merry Christmas!","圣诞快乐！"},
     {"crop","Border crop","边框裁剪"},
     {"cropAuto","Automatically crop window borders","自动裁剪窗口边框"},
     {"cropOnStart","Auto crop on start","启动时自动裁剪"},

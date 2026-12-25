@@ -1116,6 +1116,9 @@ void openFluxLink(ui::Window &win) {
 }
 static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR action) {
     if (msg == WM_DESTROY) {
+        if (auto tip = RemovePropW(h, L"ChihayaHolidayTip")) {
+            DestroyWindow(static_cast<HWND>(tip));
+        }
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, 0)));
     }
     if (GetDlgCtrlID(h) == 0x5c13) {
@@ -1135,6 +1138,35 @@ static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     }
     return DefSubclassProc(h, msg, wp, lp);
 }
+// NinaUI 的 Canvas 暂无内存位图入口。TODO: 自封装画布支持后迁移节日覆盖层。
+static void holidayHat(BYTE *data, int side) {
+    if (!graphicsReady()) {
+        return;
+    }
+    Gdiplus::Bitmap dst(side, side, side * 4, PixelFormat32bppRGB, data);
+    Gdiplus::Graphics g(&dst);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.ScaleTransform(side / 100.f, side / 100.f);
+    Gdiplus::SolidBrush red(Gdiplus::Color(208, 38, 65)), white(Gdiplus::Color(255, 252, 248));
+    Gdiplus::Pen edge(Gdiplus::Color(107, 49, 68), 1.3f);
+    Gdiplus::GraphicsPath hat;
+    hat.AddBezier(53, 9, 71, -2, 91, -3, 93, 22);
+    hat.AddLine(93, 22, 84, 14);
+    hat.AddLine(84, 14, 81, 25);
+    hat.CloseFigure();
+    g.FillPath(&red, &hat);
+    g.DrawPath(&edge, &hat);
+    Gdiplus::GraphicsPath brim;
+    brim.AddBezier(51, 6, 63, 6, 77, 13, 84, 23);
+    brim.AddBezier(84, 23, 87, 27, 82, 32, 78, 28);
+    brim.AddBezier(78, 28, 70, 20, 61, 15, 50, 14);
+    brim.AddBezier(50, 14, 45, 14, 45, 6, 51, 6);
+    g.FillPath(&white, &brim);
+    g.DrawPath(&edge, &brim);
+    g.FillEllipse(&white, 88, 17, 11, 11);
+    g.DrawEllipse(&edge, 88, 17, 11, 11);
+}
+
 static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y, int width, int height, bool dark,
                        std::function<void()> *action = nullptr) {
     using Microsoft::WRL::ComPtr;
@@ -1155,9 +1187,19 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
     }
     auto px = [dpi = GetDpiForWindow(parent)](int n) { return MulDiv(n, dpi, 96); };
     const int side = px(width), rows = px(height);
+    bool holiday = false;
+    LONG_PTR styleKey = dark;
+    if (app && GetPropW(parent, L"ChihayaDraftUi")) {
+        SYSTEMTIME day{};
+        GetLocalTime(&day);
+        holiday = (day.wMonth == 12 && day.wDay >= 24) || (day.wMonth == 1 && day.wDay <= 2);
+        if (holiday) {
+            styleKey |= 2 + 4 * LONG_PTR(activeLocale.load());
+        }
+    }
     RECT bounds{};
     if (!h || !GetClientRect(h, &bounds) || bounds.right != side ||
-        GetWindowLongPtrW(h, GWLP_USERDATA) != LONG_PTR(dark)) {
+        GetWindowLongPtrW(h, GWLP_USERDATA) != styleKey) {
         ComPtr<IWICImagingFactory> factory;
         ComPtr<IWICBitmapDecoder> decoder;
         ComPtr<IWICBitmapFrameDecode> frame;
@@ -1252,7 +1294,31 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
             }
             SetWindowSubclass(h, badgeProc, id, DWORD_PTR(action));
         }
-        SetWindowLongPtrW(h, GWLP_USERDATA, dark);
+        if (app) {
+            // 图标是原生 STATIC，NinaUI 的 Widget 提示接口无法绑定。
+            if (auto old = RemovePropW(h, L"ChihayaHolidayTip")) {
+                DestroyWindow(static_cast<HWND>(old));
+            }
+            if (holiday) {
+                holidayHat(static_cast<BYTE *>(data), side);
+                auto tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                           WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                           0, 0, 0, 0, h, nullptr, GetModuleHandleW(nullptr), nullptr);
+                if (tip) {
+                    auto greeting = wide(tr("christmasGreeting"));
+                    TOOLINFOW tool{sizeof(TOOLINFOW)};
+                    tool.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+                    tool.hwnd = parent;
+                    tool.uId = UINT_PTR(h);
+                    tool.lpszText = greeting.data();
+                    if (!SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&tool)) ||
+                        !SetPropW(h, L"ChihayaHolidayTip", tip)) {
+                        DestroyWindow(tip);
+                    }
+                }
+            }
+        }
+        SetWindowLongPtrW(h, GWLP_USERDATA, styleKey);
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, LPARAM(image))));
         if (SendMessageW(h, STM_GETIMAGE, IMAGE_BITMAP, 0) != LRESULT(image)) {
             DeleteObject(image);
