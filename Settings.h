@@ -58,6 +58,7 @@ CropRect resolveCrop(const Json& crop, int w, int h);
 struct Config {
     std::string renderer, requestedRenderer;
     Json regions, crop;
+    Json droppedOptions;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int implementationStandard;

@@ -2520,6 +2520,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.draftFsfg && c.implementationStandard == 2147483647 && c.model == net.model) {
+                    report["generation"]["dropped"] = c.droppedOptions;
+                }
                 if (net.model == "fsfg-lite") {
                     int nodes = 0;
                     int spatial = 0;

@@ -657,6 +657,50 @@ int readImplementationStandard(const Json& value, int fallback) {
     return fallback;
 }
 
+// 仅记录用户请求但本次会话不能执行的功能，保留游戏配置供切换模型使用。
+static Json fsfgDropped(const Json &j, const Config &c) {
+    Json dropped = Json::array();
+    auto add = [&](const char *option, const char *need) {
+        dropped.push_back({{"option", option}, {"needs", Json::array({need})}});
+    };
+    if (j.contains("blend") && (j.at("blend") == "fh_v1" || j.at("blend") == "decisive")) {
+        add("blend", "a model supporting non-soft blending");
+    }
+    if (j.contains("passes") && j.at("passes").is_number_integer() && j.at("passes") > 1) {
+        add("passes", "a model supporting multiple passes");
+    }
+    if (j.value("ladder", Json(false)) == true) {
+        add("ladder", "flyhighfg2");
+    }
+    if (j.value("contrail", Json(nullptr)) == "on") {
+        add("contrail", "a model that bends the motion path");
+    }
+    for (auto name : {"crosswind", "vernier"}) {
+        if (j.value(name, Json(false)) == true) {
+            Json needs = Json::array({"a model supporting motion correction"});
+            if (!c.linear) {
+                needs.push_back("linear_t");
+            }
+            dropped.push_back({{"option", name}, {"needs", std::move(needs)}});
+        }
+    }
+    auto requested = j.value("anchor", Json(nullptr));
+    if (!c.staticHud && (requested == "hold" || requested == "contours")) {
+        add("static_protection.anchor", "static_protection");
+    }
+    if (j.value("native_hdr", Json(false)) == true && !c.nativeHdr) {
+        Json needs = Json::array();
+        if (!c.hdr) {
+            needs.push_back("hdr");
+        }
+        if (c.cursorWarp) {
+            needs.push_back("warp off");
+        }
+        dropped.push_back({{"option", "native_hdr"}, {"needs", std::move(needs)}});
+    }
+    return dropped;
+}
+
 Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
@@ -905,6 +949,15 @@ Config::Config(const Json &j) {
         ladder = warmup = autotune = smart = pacer = adaptive = false;
         staticHud = cursorWarp = contrail = false;
     }
+    if (implementationStandard == 2147483647 && fg && !frayxel && !fsrGenerate) {
+        if (model == "fsfg-lite") {
+            droppedOptions = fsfgDropped(j, *this);
+        } else if (model == "fsfg-base") {
+            droppedOptions = fsfgDropped(j, *this);
+        } else if (model == "fsfg-pro") {
+            droppedOptions = fsfgDropped(j, *this);
+        }
+    }
 }
 
 Json Config::frayxelStats(int w, int h, uint64_t bytes, bool balancedActive) const {
@@ -922,11 +975,16 @@ Json Config::frayxelStats(int w, int h, uint64_t bytes, bool balancedActive) con
         api = "dx11";
         imageBytes = nullptr;
     }
-    return {{"engine", "frayxel"}, {"api", api},       {"model", version},
+    Json info = {{"engine", "frayxel"}, {"api", api},       {"model", version},
             {"width", w},          {"height", h},      {"wide", fxWide},
             {"pixel", fxPixel},    {"factor", factor}, {"image_bytes", imageBytes},
             {"native_hdr", nativeHdr}, {"adaptive", adaptive},
             {"plus_nodes", 0}};
+    if (implementationStandard == 2147483647 && fxBalanced && !balancedActive) {
+        info["dropped"] = Json::array({{{"option", "fx_balanced"},
+                                        {"needs", Json::array({"Balanced support on the selected GPU backend"})}}});
+    }
+    return info;
 }
 
 const char *Config::scaleShader() const {
