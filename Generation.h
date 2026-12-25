@@ -31,12 +31,35 @@ inline constexpr int r3RefineKernel = 16;
 inline constexpr int r3TileKernel = 17;
 inline constexpr int r3WideKernel = 18;
 inline constexpr int r3QuadKernel = 19;
+inline constexpr int fg2PackNormalKernel = 20;
+inline constexpr int fg2PackPlusKernel = 21;
+inline constexpr int fg2PackTwoNormalKernel = 22;
+inline constexpr int fg2PackTwoPlusKernel = 23;
+inline int liteCo8Kernel = 24;
+inline int liteSpatialKernel = 25;
+inline int baseX8Kernel = 26;
+inline int liteEnhancedKernel = 27;
+inline int liteDx12Kernel = 28;
+inline int baseDirectLdsKernel = 29;
+inline int baseDirectLds2dKernel = 30;
+inline int baseDirectLdsRowsKernel = 31;
+inline int proDirectLds2dKernel = 32;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
     {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
     {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}, {"rifePair"}, {"rifeCarry"},
     {"convolutionR3Row4", IDR_GENERATION_PLUS}, {"convolutionR3Unit"}, {"r3Refine", IDR_GENERATION_PLUS},
-    {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"}};
+    {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"},
+    {"packFg2Normal"}, {"packFg2Plus"}, {"packFg2TwoNormal"}, {"packFg2TwoPlus"},
+    {"convolutionLiteCo8", IDR_GENERATION_LITE_CO8},
+    {"convolutionLiteSpatial", IDR_GENERATION_LITE_SPATIAL},
+    {"convolutionBaseX8", IDR_GENERATION_BASE_X8},
+    {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED},
+    {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED},
+    {"convolutionBaseDirectLds", IDR_GENERATION_BASE_DIRECT_LDS},
+    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D},
+    {"convolutionBaseDirectLdsRows", IDR_GENERATION_BASE_DIRECT_LDS_ROWS},
+    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;
@@ -69,6 +92,7 @@ struct Network {
     bool r3EnhancedTile = false;
     int r3TileNodes = 0;
     int r3TileMode = 0;
+    int renderMode = 0;
     bool r3Refine = false;
     bool rifeCarry = false;
     bool usesCandidate(size_t index) const {
@@ -102,6 +126,7 @@ struct Network {
 };
 void resetHud(ID3D11DeviceContext *, Network &);
 bool testMatch(ID3D11Device *, ID3D11DeviceContext *);
+bool testPackedVisibility(ID3D11Device *, ID3D11DeviceContext *, int);
 void detectHud(ID3D11DeviceContext *, const Network &, int, int);
 bool sceneCut(ID3D11DeviceContext *, Network &, ID3D11ShaderResourceView *, ID3D11ShaderResourceView *, double);
 bool classifyScene(Network &, const UINT *);

@@ -38,6 +38,10 @@ inline const LosslessFilter* lsFilter(int id) {
 Json settings(const Json& profile = Json::object());
 Json preset(Json profile, int index);
 Json request(const Json& profile);
+int defaultImplementationStandard();
+int readImplementationStandard(const Json& value, int fallback);
+Json standardSettings(const Json& profile, int standard);
+Json restoreStandardSettings(const Json& original, const Json& shown, const Json& edited);
 Json readDocument(const fs::path& path, size_t limit);
 void saveDocument(const fs::path& path, const Json& document);
 std::string profileYaml(const Json& profile);
@@ -56,6 +60,7 @@ struct Config {
     Json regions, crop;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
+    int implementationStandard;
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }

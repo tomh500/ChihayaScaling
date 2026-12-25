@@ -19,6 +19,11 @@ static_assert(sizeof(FxRtInput12) == 96);
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <cstring>
+#include <iostream>
+#include "FrayxelStandardRing.h"
+#include "FrayxelStandardFine.h"
+#include "FrayxelPerformanceAnchor.h"
 
 namespace chihaya {
 namespace {
@@ -81,6 +86,11 @@ struct FrayxelDx : Frayxel {
     bool fullCopy{}, directInput{}, queued{};
     bool midpoint4608{};
     bool trial{};
+    int standardRing = 0;
+    int standardFine = 0;
+    int performanceAnchor = 0;
+    int standardSlot = 0;
+    UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
         wchar_t value[2]{};
         if (GetEnvironmentVariableW(key, value, 2) == 1) {
@@ -203,6 +213,13 @@ struct FrayxelDx : Frayxel {
         }
         if (s12) {
             // Data 析构已等到队列完成或设备移除。异常退出时也尝试归还最后一个槽。
+            if (standardRing == 1) {
+                for (int i = 0; i < 3; ++i) {
+                    if (standardFences[i]) {
+                        api12.retire(s12, UINT(i));
+                    }
+                }
+            }
             if (pendingFence) {
                 api12.retire(s12, 0);
             }
@@ -217,7 +234,28 @@ struct FrayxelDx : Frayxel {
             rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
         if (!c.fx11) {
-            load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
+            standardFine = frayxelStandardFineMode(c, d, root(), w, h);
+            performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            if (standardFine == 1 || performanceAnchor == 1) {
+                try {
+                    if (performanceAnchor == 1) {
+                        load(L"frayxel_performance_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                    } else {
+                        load(L"frayxel_standard_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                    }
+                } catch (...) {
+                    if (library) {
+                        FreeLibrary(library);
+                        library = nullptr;
+                    }
+                    api12 = {};
+                    standardFine = 0;
+                    performanceAnchor = 0;
+                }
+            }
+            if (standardFine == 0 && performanceAnchor == 0) {
+                load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
+            }
             Frayxel::check(api12.getCaps(queue, &caps));
             auto cfg = options(c, caps, w, h);
             phaseFunction("fxRecordPhasesD3D12", recordPhases);
@@ -228,6 +266,9 @@ struct FrayxelDx : Frayxel {
             }
             Frayxel::check(api12.create(queue, &cfg, 0, &s12));
             Frayxel::check(api12.queryFormat(s12, rgba, &flags));
+            if (api12.abiVersion == FXRT_ABI_V2) {
+                standardRing = frayxelStandardRingMode(c, d, library, w, h);
+            }
         } else {
             load(L"frayxel_gpu.dll", "fxGetRealtimeApiD3D11", api11);
             com_ptr<ID3D11Device> dev;
@@ -422,7 +463,19 @@ struct Render12::Data {
             throw std::runtime_error("engine.lost");
         }
     }
-    void retireFrayxel() {
+    void retireFrayxel(int index = -1) {
+        if (fx && fx->standardRing == 1) {
+            // 普通推进只归还将复用的槽；停止、重置和模式切换归还全部三个槽。
+            for (int i = 0; i < 3; ++i) {
+                if ((index < 0 || index == i) && fx->standardFences[i]) {
+                    wait(fx->standardFences[i]);
+                    Frayxel::check(fx->api12.retire(fx->s12, UINT(i)));
+                    fx->standardFences[i] = 0;
+                    fx->timing(fx->api12, fx->s12);
+                }
+            }
+            return;
+        }
         if (fx && fx->pendingFence) {
             wait(fx->pendingFence);
             Frayxel::check(fx->api12.retire(fx->s12, 0));
@@ -1006,7 +1059,17 @@ void Render12::finish() {
 void Render12::prepareMode(const Config &cfg) {
     auto &a = *data;
     a.pendingFx.reset();
-    if (a.fx && a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h)) {
+    int ring = 0;
+    int fine = 0;
+    int performance = 0;
+    if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
+        ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
+        fine = frayxelStandardFineMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
+        performance = frayxelPerformanceAnchorMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
+    }
+    if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) ||
+                 a.fx->standardRing != ring || a.fx->standardFine != fine ||
+                 a.fx->performanceAnchor != performance)) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1304,7 +1367,17 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
     auto &a = *data;
     auto &fx = *a.fx;
     fx.schedule(pts, reset, target);
-    a.retireFrayxel();
+    int slot = 0;
+    if (fx.standardRing == 1) {
+        if (reset) {
+            a.retireFrayxel();
+            fx.standardSlot = 0;
+        }
+        slot = fx.standardSlot;
+        a.retireFrayxel(slot);
+    } else {
+        a.retireFrayxel();
+    }
     auto *source = &fx.images[0];
     if (fx.directInput) {
         source = &a.input[a.current];
@@ -1349,6 +1422,7 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
     } else {
         FxRtInput12 in{};
         fx.input(in, pts, reset);
+        in.slot = UINT(slot);
         in.commands = a.cmd.get();
         in.current = source->res.get();
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1382,17 +1456,24 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
             a.submit();
         } catch (...) {
             if (rc != FXRT_NOT_READY && SUCCEEDED(a.d->GetDeviceRemovedReason())) {
-                fx.api12.cancel(fx.s12, 0);
+                fx.api12.cancel(fx.s12, UINT(slot));
             }
             throw;
         }
-        // 呈现和生成在同一队列有序执行。试验路径让 CPU 提前录制呈现，
-        // 下次输入前再等槽 0，计时相应延后一帧；纹理与围栏由会话持有。
+        // 呈现和生成在同一队列有序执行。旧试验下次输入前等槽 0，
+        // 三槽候选仅在复用时归还；纹理与围栏都由会话持有。
         if (rc != FXRT_NOT_READY) {
-            Frayxel::check(fx.api12.submitted(fx.s12, 0, a.done.get(), a.serial));
-            fx.pendingFence = a.serial;
-            if (!fx.queued) {
-                a.retireFrayxel();
+            if (fx.standardRing == 1) {
+                // Execute/Signal 已成功。先保留围栏，即使 SDK 登记失败，析构也不能漏掉该槽。
+                fx.standardFences[slot] = a.serial;
+                Frayxel::check(fx.api12.submitted(fx.s12, UINT(slot), a.done.get(), a.serial));
+                fx.standardSlot = (slot + 1) % 3;
+            } else {
+                Frayxel::check(fx.api12.submitted(fx.s12, 0, a.done.get(), a.serial));
+                fx.pendingFence = a.serial;
+                if (!fx.queued) {
+                    a.retireFrayxel();
+                }
             }
             mask = out.validMask & fx.mask();
         }
@@ -1410,6 +1491,15 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.performanceAnchor == 1) {
+        return "performance-sparse-anchor-converted-sync";
+    }
+    if (fx.standardFine == 1) {
+        return "standard-fine-anchor-converted-sync";
+    }
+    if (fx.standardRing == 1) {
+        return "standard-v2-three-slot-converted";
+    }
     if (fx.trial && fx.s11) {
         if (fx.directInput) {
             return "ai-performance-direct";
@@ -1498,6 +1588,270 @@ void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     a.transition(screen.res, target, common);
     a.submit();
     a.used[a.current] = a.serial;
+}
+
+int testFrayxelStandardRing(bool anchor, bool performance) {
+    int w = 1280;
+    int h = 720;
+    int count = 9;
+    wchar_t directory[32768]{};
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_QUALITY_DIR", directory, 32768);
+    if (!length || length >= 32768 || fs::exists(directory)) {
+        throw std::runtime_error("Frayxel quality requires a new CHIHAYA_QUALITY_DIR");
+    }
+    fs::path output = directory;
+    fs::create_directories(output);
+    std::ofstream file(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        file << row.dump() << '\n';
+        file.flush();
+        if (!file) {
+            throw std::runtime_error("Cannot write Frayxel quality report");
+        }
+        std::cout << row.dump() << std::endl;
+    };
+    if (!SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD", nullptr) ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_V2", nullptr) ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_ANCHOR", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_PERFORMANCE", nullptr) ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_PERFORMANCE_ANCHOR", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_RING3", L"0")) {
+        throw std::runtime_error("Cannot isolate Frayxel three-slot quality");
+    }
+    com_ptr<IDXGIFactory6> factory;
+    com_ptr<IDXGIAdapter1> adapter;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    check(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                              IID_PPV_ARGS(adapter.put())));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter->GetDesc1(&gpu));
+    if (gpu.VendorId != 0x10de || gpu.DeviceId != 0x2f04) {
+        throw std::runtime_error("Frayxel quality requires the verified RTX 5070");
+    }
+    com_ptr<ID3D11Device> dev;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
+                            D3D11_SDK_VERSION, dev.put(), nullptr, ctx.put()));
+    Config c(Json{{"fg", true}, {"renderer", "dx12"}, {"fg_engine", "frayxel"}, {"filter", 1},
+                  {"factor", 2}, {"fx_ai", false}, {"fx_dx11", false}, {"fx_performance", performance},
+                  {"fx_wide", false}, {"fx_pixel", false}, {"native_hdr", false}, {"hdr", false},
+                  {"adaptive", false}, {"autotune", false}});
+    c.implementationStandard = 2147483647;
+    c.plusOptimizations = false;
+    unsigned masks[2][9]{};
+    int slots[2][9]{};
+    int expectedSlots[9]{0, 1, 2, 0, 1, 0, 1, 2, 0};
+    std::vector<std::vector<BYTE>> pixels[2];
+    bool valid = true;
+    std::string model = "Frayxel Standard";
+    if (performance) {
+        model = "Frayxel Performance";
+    }
+    emit(Json{{"kind", "scope"}, {"model", model}, {"renderer", "dx12"},
+               {"api", "dx12"}, {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h},
+               {"factor", 2}, {"plus_executed", false}, {"inputs_per_mode", count},
+               {"candidate", anchor},
+               {"reset_index", 5}, {"max_byte_error_limit", 0},
+               {"scope", "production input/record/readback, reset, finish and mode-drain; no performance verdict"}});
+    for (int mode = 0; mode < 2; ++mode) {
+        const wchar_t *option = L"0";
+        if (mode == 1) {
+            option = L"1";
+        }
+        const wchar_t *key = L"CHIHAYA_FRAY_STANDARD_RING3";
+        if (anchor) {
+            key = L"CHIHAYA_FRAY_STANDARD_ANCHOR";
+        }
+        if (performance) {
+            key = L"CHIHAYA_FRAY_PERFORMANCE_ANCHOR";
+        }
+        if (!SetEnvironmentVariableW(key, option)) {
+            throw std::runtime_error("Cannot select Frayxel quality mode");
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = UINT(w);
+        desc.Height = UINT(h);
+        desc.Format = bgra;
+        Render12 renderer(factory.get(), adapter.get(), dev.get(), nullptr, desc, w, h, c);
+        auto &a = *renderer.data;
+        int expectedRing = mode;
+        int expectedFine = 0;
+        if (anchor) {
+            expectedRing = 0;
+            expectedFine = mode;
+        }
+        int expectedPerformance = 0;
+        if (performance) {
+            expectedFine = 0;
+            expectedPerformance = mode;
+        }
+        if (a.fx->standardRing != expectedRing || a.fx->standardFine != expectedFine ||
+            a.fx->performanceAnchor != expectedPerformance ||
+            a.fx->trial || a.fx->directInput || a.fx->queued) {
+            throw std::runtime_error("Frayxel quality did not isolate the requested three-slot path");
+        }
+        emit(Json{{"kind", "dispatch"}, {"mode", mode}, {"fine_anchor", a.fx->standardFine},
+                   {"performance_anchor", a.fx->performanceAnchor},
+                   {"ring3", a.fx->standardRing}, {"input_path", renderer.frayxelInput()}});
+        std::vector<Resource> copies(count);
+        std::vector<UINT> input(w * h);
+        UINT pitch = (UINT(w) * 4 + 255) & ~255u;
+        for (int i = 0; i < count; ++i) {
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    UINT color = 0xff101010u;
+                    int left = 96 + i * 8;
+                    if (anchor) {
+                        color = 0xff000000u | UINT((x * 3 + y * 5) % 96) * 0x010101u;
+                        left = 96;
+                        if (i >= 3) {
+                            left += (i - 2) * 13;
+                        }
+                    }
+                    if (x >= left && x < left + 128 && y >= 200 && y < 456) {
+                        UINT red = 160 + UINT(((x - left) * 17 + y * 31) % 96);
+                        UINT green = UINT((x * 13 + y * 7) % 128);
+                        color = 0xff000040u | red << 16 | green << 8;
+                    }
+                    input[y * w + x] = color;
+                }
+            }
+            ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
+            renderer.input(nullptr);
+            bool reset = i == 0 || i == 5;
+            int slot = a.fx->standardSlot;
+            if (reset) {
+                slot = 0;
+            }
+            slots[mode][i] = slot;
+            if (!anchor && mode == 1 && slot != expectedSlots[i]) {
+                valid = false;
+            } else if ((anchor || mode == 0) && slot != 0) {
+                valid = false;
+            }
+            double pair = 0;
+            double mid = 0;
+            masks[mode][i] = renderer.frayxel(10. + i * 32., reset, pair, mid, 60.);
+            unsigned expected = 1;
+            if (reset) {
+                expected = 0;
+            }
+            if (masks[mode][i] != expected) {
+                valid = false;
+            }
+            if (!anchor && mode == 1 && (a.fx->standardSlot != (slot + 1) % 3 || !a.fx->standardFences[slot])) {
+                valid = false;
+            }
+            if (!masks[mode][i]) {
+                continue;
+            }
+            auto copy = a.buffer(UINT64(pitch) * h, D3D12_HEAP_TYPE_READBACK, dest);
+            auto &image = a.fx->images[1];
+            a.begin();
+            a.transition(image.res, common, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            D3D12_TEXTURE_COPY_LOCATION dst{copy.get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            dst.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, UINT(w), UINT(h), 1, pitch};
+            D3D12_TEXTURE_COPY_LOCATION src{image.res.get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+            a.cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            a.transition(image.res, D3D12_RESOURCE_STATE_COPY_SOURCE, common);
+            a.submit();
+            copies[i] = std::move(copy);
+        }
+        renderer.finish();
+        for (int i = 0; i < 3; ++i) {
+            if (a.fx->standardFences[i]) {
+                valid = false;
+            }
+        }
+        pixels[mode].resize(count);
+        for (int i = 0; i < count; ++i) {
+            if (!copies[i]) {
+                continue;
+            }
+            void *data = nullptr;
+            check(copies[i]->Map(0, nullptr, &data));
+            pixels[mode][i].resize(size_t(w) * h * 4);
+            for (int y = 0; y < h; ++y) {
+                std::memcpy(pixels[mode][i].data() + size_t(y) * w * 4,
+                            static_cast<const BYTE *>(data) + size_t(y) * pitch, size_t(w) * 4);
+            }
+            copies[i]->Unmap(0, nullptr);
+        }
+        if (mode == 1) {
+            // 先留下队列工作，再验证 Plus 只做 prepare/drain，不执行 Plus 帧。
+            ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
+            renderer.input(nullptr);
+            double pair = 0;
+            double mid = 0;
+            renderer.frayxel(330., false, pair, mid, 60.);
+            Config plus = c;
+            plus.plusOptimizations = true;
+            renderer.prepareMode(plus);
+            for (int i = 0; i < 3; ++i) {
+                if (a.fx->standardFences[i]) {
+                    valid = false;
+                }
+            }
+            renderer.switchMode();
+            bool plusStable = a.fx->standardRing == 0 && a.fx->standardFine == 0 && a.fx->performanceAnchor == 0;
+            renderer.prepareMode(c);
+            renderer.switchMode();
+            bool restarted = a.fx->standardRing == 1 && a.fx->standardSlot == 0 && a.fx->id == 0;
+            if (anchor) {
+                restarted = a.fx->standardRing == 0 && a.fx->standardFine == 1 && a.fx->id == 0;
+            }
+            if (performance) {
+                restarted = a.fx->standardRing == 0 && a.fx->performanceAnchor == 1 && a.fx->id == 0;
+            }
+            ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
+            renderer.input(nullptr);
+            unsigned mask = renderer.frayxel(362., true, pair, mid, 60.);
+            renderer.finish();
+            bool drained = true;
+            for (int i = 0; i < 3; ++i) {
+                if (a.fx->standardFences[i]) {
+                    drained = false;
+                }
+            }
+            bool ok = plusStable && restarted && mask == 0 && drained;
+            valid = valid && ok;
+            emit(Json{{"kind", "mode_drain"}, {"plus_stream_stable", plusStable},
+                       {"ordinary_restarted", restarted}, {"restart_warmup_mask", mask},
+                       {"finish_drained", drained}, {"plus_frames_executed", 0}, {"pass", ok}});
+        }
+        emit(Json{{"kind", "slots"}, {"mode", mode}, {"slots", slots[mode]},
+                   {"masks", masks[mode]}, {"finish_completed", true}});
+    }
+    int frames = 0;
+    for (int i = 0; i < count; ++i) {
+        if (pixels[0][i].empty() && pixels[1][i].empty()) {
+            continue;
+        }
+        if (pixels[0][i].size() != pixels[1][i].size()) {
+            throw std::runtime_error("Frayxel quality output sizes differ");
+        }
+        int maximum = 0;
+        int alpha = 0;
+        for (size_t j = 0; j < pixels[0][i].size(); ++j) {
+            maximum = std::max(maximum, std::abs(int(pixels[0][i][j]) - int(pixels[1][i][j])));
+            if (j % 4 == 3 && (pixels[0][i][j] != 255 || pixels[1][i][j] != 255)) {
+                ++alpha;
+            }
+        }
+        bool ok = maximum == 0 && alpha == 0 && masks[0][i] == masks[1][i];
+        valid = valid && ok;
+        ++frames;
+        emit(Json{{"kind", "frame"}, {"input_index", i}, {"max_abs_byte", maximum},
+                   {"alpha_errors", alpha}, {"mask", masks[1][i]}, {"pass", ok}});
+    }
+    valid = valid && frames == 7;
+    emit(Json{{"kind", "summary"}, {"pass", valid}, {"compared_frames", frames},
+               {"models_executed", Json::array({model})}, {"plus_frames_executed", 0},
+               {"performance_measured", false}, {"player_experience_tested", false}});
+    if (!valid) {
+        return 107;
+    }
+    return 0;
 }
 
 int testFsr3(bool lowPower) {

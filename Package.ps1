@@ -1,4 +1,5 @@
-param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled)
+param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled,
+      [string]$AllModels='false')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
@@ -19,7 +20,11 @@ if ($FsrEnabled -eq 'true') {
 
 # Package only the three known models. A partial model install is a build error.
 $models = Join-Path $PSScriptRoot 'build/flyhigh/models'
-if (!(Test-Path -LiteralPath $models)) { $models = Join-Path $out 'models' }
+if ($AllModels -eq 'true') {
+    $models = Join-Path $out 'models'
+} elseif (!(Test-Path -LiteralPath $models)) {
+    $models = Join-Path $out 'models'
+}
 if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
     foreach ($file in 'models.json','WEIGHTS_LICENSE.md','README.md') {
         $files["models/$file"] = Join-Path $models $file
@@ -30,11 +35,27 @@ if (Test-Path -LiteralPath "$models/flyhighfg.bin") {
         }
     }
 } else {
-    # FSFG is supplied locally under CC BY-NC 4.0 and excluded from the archive.
+    # The older portable layout keeps its original optional-model behavior.
     if (Get-ChildItem -LiteralPath $models -ErrorAction SilentlyContinue | Where-Object Name -notin 'frayxel','fsfg-base','fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26') {
         throw 'Incomplete FlyHigh model files'
     }
     Write-Warning 'FlyHigh unavailable. Supply matching models in build/flyhigh/models.'
+}
+if ($AllModels -eq 'true') {
+    $models=Join-Path $out 'models'
+    foreach ($file in 'FSFG-LICENSE.txt','NOTICE-Models.txt') {
+        $files["models/$file"]=Join-Path $models $file
+    }
+    foreach ($model in 'fsfg-base','fsfg-lite','fsfg-pro') {
+        foreach ($file in 'graph.json','manifest.json','motion.bin') {
+            $files["models/$model/$file"]=Join-Path $models "$model/$file"
+        }
+    }
+    foreach ($model in 'rife-v4.22-lite','rife-v4.26') {
+        foreach ($file in 'LICENSE-RIFE.txt','manifest.json','weights.bin') {
+            $files["models/$model/$file"]=Join-Path $models "$model/$file"
+        }
+    }
 }
 if ($Vulkan -eq 'true') {$files['frayxel_vk.dll']=Join-Path $out 'frayxel_vk.dll'}
 foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','NOTICE-Frayxel.txt','models/frayxel/motion.json') {

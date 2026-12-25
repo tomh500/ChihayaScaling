@@ -35,8 +35,8 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 <h2 align="center">性能对比</h2>
 <h3 align="center">DX11 · DX11 Enhanced · DX12 · Vulkan</h3>
 
-<p align="center"><a href="ComparisonEmbedded.png"><img src="ComparisonEmbedded.png" width="680" alt="四种渲染后端的插帧 GPU 耗时中位数与历史测试结果"></a></p>
-<p align="center">图中为历史测试数据。GPU 耗时越短越好，实际帧率还取决于输入分辨率、显卡负载和目标刷新率。</p>
+<p align="center"><a href="ComparisonEmbedded.png"><img src="ComparisonEmbedded.png" width="680" alt="全模型、四种渲染后端的普通与 Plus 插帧性能对比"></a></p>
+<p align="center">同模型以 FluxScale 为 100%，百分比越高越快；RIFE 单列本地 GPU 耗时，毫秒越低越好。图中保留历史实测，不包含默认关闭的实验候选。</p>
 
 ## 快速开始
 

@@ -2,6 +2,7 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
 #include "Generation.h"
+#include "GenerationBaseDirectLds.h"
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <array>
@@ -138,6 +139,57 @@ Json readJson(const fs::path &file) {
     return Json::parse(input);
 }
 
+// 均差以百万分之一为单位。直接写 uint，避免 asfloat 的次正规数被 FXC 优化成零。
+com_ptr<ID3DBlob> rife426SceneShader() {
+    const char *source = R"(
+Texture2D<float4> first : register(t0);
+Texture2D<float4> second : register(t1);
+SamplerState bilinear : register(s0);
+RWStructuredBuffer<uint> result : register(u0);
+cbuffer Step : register(b0) {
+    int op, dst, width, height;
+    int input0, input1, iw, ih;
+    int channels, stride, kernel, bias;
+    int slope, param, offset, count;
+    float scale, value, sx, sy;
+};
+groupshared float errors[256];
+[numthreads(16, 16, 1)]
+void rife426DiffUint(uint3 id : SV_DispatchThreadID, uint i : SV_GroupIndex) {
+    uint2 size = uint2(iw, ih);
+    uint2 p = (id.xy * size + size / 2u) / 16u;
+    float2 uv = (p + .5) / size;
+    float3 a = f16tof32(f32tof16(first.SampleLevel(bilinear, uv, 0).rgb));
+    float3 b = f16tof32(f32tof16(second.SampleLevel(bilinear, uv, 0).rgb));
+    float3 d = abs(a - b);
+    errors[i] = (d.x + d.y + d.z) / 3;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint k = 128; k > 0; k >>= 1) {
+        if (i < k) {
+            errors[i] += errors[i + k];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (i == 0) {
+        result[0] = uint(saturate(errors[0] / 256) * 1000000);
+    }
+}
+)";
+    com_ptr<ID3DBlob> code, errors;
+    check(D3DCompile(source, std::strlen(source), "rife426DiffUint", nullptr, nullptr,
+                     "rife426DiffUint", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
+    return code;
+}
+
+std::string fileHash(const fs::path &file) {
+    valid(fs::file_size(file) < 1024 * 1024);
+    std::ifstream input(file, std::ios::binary);
+    valid(bool(input));
+    std::string data((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    return sha256(data);
+}
+
 // 上一对的 B 帧就是下一对的 A 帧。仅匹配依赖单帧的算子，并要求 B 的对应算子
 // 排在 A 后面，以免上一帧的结果在复用前被覆盖。
 std::map<int, int> encoderTwins(const Network &net) {
@@ -240,6 +292,130 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == proDirectLds2dKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = proDirectLds2dKernel;
+                step.x = (p.w + 7) / 8;
+                step.y = (p.h + 3) / 4;
+                step.z = (p.count + 7) / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
+        if (step.candidate == baseDirectLdsRowsKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseDirectLdsRowsKernel;
+                step.x = (p.w + 7) / 8;
+                step.y = (p.h + 3) / 4;
+                step.z = (p.count + 7) / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
+        if (step.candidate == baseDirectLds2dKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseDirectLds2dKernel;
+                step.x = (p.w + 7) / 8;
+                step.y = (p.h + 3) / 4;
+                step.z = (p.count + 7) / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
+        if (step.candidate == baseDirectLdsKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseDirectLdsKernel;
+                step.x = (p.w + 15) / 16;
+                step.y = (p.h + 1) / 2;
+                step.z = (p.count + 7) / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
+        if (step.candidate == liteDx12Kernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = liteDx12Kernel;
+                step.z = p.count / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
+        if (step.candidate == liteEnhancedKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == convolutionKernel) {
+                step.shader = liteEnhancedKernel;
+                step.z = p.count / 8;
+            }
+            return;
+        }
+        if (step.candidate == baseX8Kernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 7) / 8;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseX8Kernel;
+            } else if (mode == plusKernel) {
+                step.y = (p.h + 3) / 4;
+            }
+            return;
+        }
+        if (step.candidate == liteSpatialKernel) {
+            if (mode == plusKernel) {
+                step.shader = mode;
+                step.x = (p.w + 31) / 32;
+                step.y = (p.h + 3) / 4;
+                step.z = (p.count + 3) / 4;
+                return;
+            }
+            step.shader = liteSpatialKernel;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = p.count / 8;
+            return;
+        }
+        if (step.candidate == liteCo8Kernel) {
+            if (mode == plusKernel) {
+                step.shader = convolutionKernel;
+                step.x = (p.w + 31) / 32;
+                step.y = (p.h + 7) / 8;
+                step.z = (p.count + 3) / 4;
+                return;
+            }
+            step.shader = liteCo8Kernel;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = p.count / 8;
+            return;
+        }
         // 独立入口与原卷积共用常量。切换仅改分派表，原卷积不承担实验分支和寄存器开销。
         if (step.candidate == rifePairKernel || step.candidate == litePairKernel) {
             int span = 8;
@@ -314,7 +490,11 @@ void selectKernel(Network &net, int mode) {
             ++net.r3TileNodes;
         } else if (step.shader == r3UnitKernel) {
             ++net.r3UnitNodes;
-        } else {
+        } else if (step.shader != liteCo8Kernel && step.shader != liteSpatialKernel &&
+                   step.shader != baseX8Kernel && step.shader != liteEnhancedKernel &&
+                   step.shader != liteDx12Kernel && step.shader != baseDirectLdsKernel &&
+                   step.shader != baseDirectLds2dKernel && step.shader != baseDirectLdsRowsKernel &&
+                   step.shader != proDirectLds2dKernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -678,6 +858,33 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
+    int fg2Render = 0;
+    if (cfg.model == "flyhighfg2") {
+        if (cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11-enhanced" && !cfg.autotune &&
+            cfg.fast && net.linear && cfg.factor == 4 && passes == 1 && !cfg.hdr && !cfg.nativeHdr &&
+            !cfg.crosswind && !cfg.vernier && !cfg.contrail && !cfg.staticHud && !cfg.pin &&
+            !cfg.decisive && !cfg.coherent && cfg.regions.empty() &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240) {
+            if (sha256(raw) == "C17D9BAECFEEC664607677CEA5F69FF2D6400D68D8AF4BB8FA0137853DC14E67" &&
+                fileHash(path / "graph.json") == "21773EE4DD02F81D8D1EDAE806E7032462EF53F4A842B95170FFCBB1ED7ECA71" &&
+                fileHash(path / "flyhighfg.json") == "AEA723F2587EE531F4BC643FEA47B7B96EA0815D8739ED74DA6B1C612EFB0EA6") {
+                // 新份额图改变 softmax 与插值的先后次序，只在预览和独立实验开关下使用。
+                if (!cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_NORMAL")) {
+                    fg2Render = 1;
+                }
+                if (cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_PLUS")) {
+                    fg2Render = 2;
+                }
+                if (!cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_TWO_NORMAL")) {
+                    fg2Render = 3;
+                }
+                if (cfg.plusOptimizations && experiment(L"CHIHAYA_FG2_PACK_TWO_PLUS")) {
+                    fg2Render = 4;
+                }
+            }
+        }
+    }
     bool r3Default = false;
     bool knownR3 = false;
     if (cfg.model == "fsfg-base") {
@@ -773,10 +980,125 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         return out;
     };
     bool litePair = false, winograd = false, r3Row4 = false;
+    int liteCo8 = 0;
+    int liteSpatial = 0;
+    int baseX8 = 0;
+    int liteEnhanced = 0;
+    int liteDx12 = 0;
+    int baseDirectLds = 0;
+    int baseDirectLds2d = 0;
+    int baseDirectLdsRows = 0;
+    int proDirectLds2d = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
                    sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
+        if (!cfg.plusOptimizations && !litePair && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx12" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_DX12_SPATIAL") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 单独的 DX12 管线编号，只复用数学函数；不修改已通过的 DX11 或 Plus 路径。
+            liteDx12 = 1;
+        }
+        if (!cfg.plusOptimizations && !litePair && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11-enhanced" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_ENHANCED_SPATIAL") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 单独核实 Enhanced 组合，不扩展已达标 DX11 的准入或重用其管线。
+            liteEnhanced = 1;
+        }
+        if (!cfg.plusOptimizations && !litePair &&
+            cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+            cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_DX11_CO8") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 默认关闭。输入供八个输出通道复用，原图和旧卷积入口保留。
+            liteCo8 = 1;
+        }
+        if (!cfg.plusOptimizations && !litePair && !experiment(L"CHIHAYA_LITE_DX11_CO8") &&
+            cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
+            cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_DX11_SPATIAL") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 与步长 2 候选隔离。该入口只复用步长 1 的空间邻域，不自动启用旧候选。
+            liteSpatial = 1;
+        }
     } else if (cfg.model == "fsfg-base") {
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 逐行加载免除 patch 除模，旧二维及一维候选保持独立可选。
+            baseDirectLdsRows = 1;
+        }
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 二维 patch 独立于一维候选，仅此未达标组合准入。
+            baseDirectLds2d = 1;
+        }
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 新 pack 独立附加，原权重和已达标 DX12 都保留。
+            baseDirectLds = 1;
+        }
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 只给未达标的普通 DX11 选择新核；DX12 保持保护，Plus 本轮不改。
+            baseX8 = 1;
+        }
         if (dxCandidate(cfg) && h >= 128 && h <= 800) {
             const bool row4 = cfg.plusOptimizations && cfg.renderer == "dx12" && experiment(L"CHIHAYA_R3_ROW4");
             const bool tile2 = experiment(L"CHIHAYA_R3_WINOGRAD");
@@ -787,6 +1109,7 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     std::map<int, int> transformed;
+    std::map<std::array<int, 5>, int> directWeights;
     bool dualRow = false;
     int tileR3 = 0;
     if (cfg.model == "fsfg-base") {
@@ -821,6 +1144,21 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     if (cfg.model == "fsfg-pro") {
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx12" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            ops.size() == 98 && experiment(L"CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL") &&
+            !experiment(L"CHIHAYA_PRO_720P_TILE") && !experiment(L"CHIHAYA_PRO_720P_PLUS") &&
+            !experiment(L"CHIHAYA_PRO_720P_FLOW") &&
+            sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            fileHash(path / "graph.json") == "D79AC2B424E6A6C33C2076C3E06EAAF9528B461C9B3266DA038584F4FCBC342F" &&
+            fileHash(path / "manifest.json") == "F5412D6D37DFFA81B7D0FEA8C95B8902A756A8A40B5C74FA9D7E5EA25A59C17A") {
+            // Pro 45000 独立准入，真实 ci193/co80 等形状先经单独 CPU 验证。
+            proDirectLds2d = 1;
+        }
         if (!cfg.plusOptimizations && cfg.renderer != "vulkan" && cfg.factor == 2 && !cfg.autotune &&
             gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
             width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
@@ -881,7 +1219,33 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-            if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+            if (liteDx12 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteDx12Kernel;
+            } else if (liteEnhanced == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteEnhancedKernel;
+            } else if (proDirectLds2d == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = proDirectLds2dKernel;
+            } else if (baseDirectLdsRows == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = baseDirectLdsRowsKernel;
+            } else if (baseDirectLds2d == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = baseDirectLds2dKernel;
+            } else if (baseDirectLds == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = baseDirectLdsKernel;
+            } else if (baseX8 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 4 == 0 && args.slope >= 0) {
+                net.plan.back().candidate = baseX8Kernel;
+            } else if (liteSpatial == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteSpatialKernel;
+            } else if (liteCo8 == 1 && args.stride == 2 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteCo8Kernel;
+            } else if (tileR3 >= 2 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.w >= 16 && out.h % 4 == 0 && out.c % 4 == 0 && args.channels % 2 == 0 &&
                 args.param == 0 && args.slope >= 0) {
                 if (tileR3 == 3 && args.channels % 4 == 0) {
@@ -1283,6 +1647,50 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     render.a = flow.base;
     render.b = vis.base;
     render.channels = vis.c;
+    if (fg2Render == 1) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackNormalKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 1;
+    }
+    if (fg2Render == 2) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackPlusKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 2;
+    }
+    if (fg2Render == 3) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackTwoNormalKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 3;
+    }
+    if (fg2Render == 4) {
+        valid(vis.c == 4 && vis.w == flow.w && vis.h == flow.h && !env.contains("R_t"));
+        Args pack;
+        pack.a = vis.base;
+        auto shares = allocate(vis.w, vis.h, 2);
+        emit(pack, shares, fg2PackTwoPlusKernel);
+        net.plan.back().z = 1;
+        render.b = shares.base;
+        render.channels = 2;
+        net.renderMode = 4;
+    }
     render.param = -1;
     if (env.contains("R_t")) {
         render.param = env.at("R_t").base;
@@ -1337,6 +1745,42 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     std::map<int, int> twins;
     if (cfg.fast) {
         twins = encoderTwins(net);
+    }
+    // 等旧图权重全部生成后再附加新布局，旧段位置及原始字节保持不变。
+    for (auto &step : net.plan) {
+        if (step.candidate == baseDirectLdsKernel) {
+            auto &p = step.constants;
+            auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
+            auto [it, inserted] = directWeights.try_emplace(key);
+            if (inserted) {
+                it->second = packBaseDirectLds(weights, p.kernel, p.channels, p.count, p.offset, p.param);
+            }
+            step.constants.op = it->second;
+        } else if (step.candidate == baseDirectLds2dKernel) {
+            auto &p = step.constants;
+            auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
+            auto [it, inserted] = directWeights.try_emplace(key);
+            if (inserted) {
+                it->second = packBaseDirectLds(weights, p.kernel, p.channels, p.count, p.offset, p.param);
+            }
+            step.constants.op = it->second;
+        } else if (step.candidate == baseDirectLdsRowsKernel) {
+            auto &p = step.constants;
+            auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
+            auto [it, inserted] = directWeights.try_emplace(key);
+            if (inserted) {
+                it->second = packBaseDirectLds(weights, p.kernel, p.channels, p.count, p.offset, p.param);
+            }
+            step.constants.op = it->second;
+        } else if (step.candidate == proDirectLds2dKernel) {
+            auto &p = step.constants;
+            auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
+            auto [it, inserted] = directWeights.try_emplace(key);
+            if (inserted) {
+                it->second = packBaseDirectLds(weights, p.kernel, p.channels, p.count, p.offset, p.param);
+            }
+            step.constants.op = it->second;
+        }
     }
     selectKernel(net, convolutionMode(cfg));
     std::set<int> needed;
@@ -1478,7 +1922,45 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
         const char *steps[] = {"compare", "cells", "movement", "summarize"};
         if (net.rife) {
             auto cs = shader("rifeDiff");
+            int sceneMode = 0;
+            if (cfg.model == "rife-v4.26") {
+                bool size = false;
+                if (width == 256 && height == 192 && cfg.factor == 4 && net.width == 256 && net.height == 192) {
+                    size = true;
+                }
+                if (width == 1280 && height == 720 && cfg.factor == 2 && net.width == 1280 && net.height == 704) {
+                    size = true;
+                }
+                if (size && (cfg.implementationStandard == 103 || cfg.implementationStandard == 2147483647) &&
+                    cfg.renderer == "dx11" &&
+                    !cfg.hdr && !cfg.nativeHdr && !cfg.adaptive &&
+                    gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+                    net.weightHash == "AB32E5855388C3CFDE0259C58F8B37476FC7B267C27358247235E3B8D6C66B1D") {
+                    int sceneCandidate = 1;
+                    wchar_t option[2]{};
+                    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_RIFE426_SCENE_UINT", option, 2);
+                    if (length == 1 && option[0] == L'0') {
+                        sceneCandidate = 0;
+                    }
+                    if (sceneCandidate == 1) {
+                        std::ifstream input(path / cfg.model / "manifest.json", std::ios::binary);
+                        std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+                        if (sha256(text) == "1A94634A53BCF4402D16894CCBCCDF06A6AB6A24880E36904910779DD5601AC4") {
+                            sceneMode = 1;
+                        }
+                    }
+                }
+            }
+            if (sceneMode == 1) {
+                cs = rife426SceneShader();
+            }
             check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detector[0].put()));
+            // 私有诊断标签不改变 Network 布局；测试读取实际建图选中的着色器。
+            if (sceneMode == 1) {
+                const GUID tag{0x56460261, 0x820a, 0x4535, {0x97, 0xac, 0x41, 0x2e, 0x83, 0x42, 0x22, 0x01}};
+                const char *name = "rife426DiffUint";
+                check(net.detector[0]->SetPrivateData(tag, UINT(std::strlen(name) + 1), name));
+            }
         } else {
             for (int i = 0; i < 4; ++i) {
                 auto cs = shader(steps[i], false, IDR_SCENE);
@@ -1493,6 +1975,18 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     const char *entry = "generate";
     if (net.rife) {
         entry = "rifeGenerate";
+    }
+    if (net.renderMode == 1) {
+        entry = "generateFg2Normal";
+    }
+    if (net.renderMode == 2) {
+        entry = "generateFg2Plus";
+    }
+    if (net.renderMode == 3) {
+        entry = "generateFg2TwoNormal";
+    }
+    if (net.renderMode == 4) {
+        entry = "generateFg2TwoPlus";
     }
     auto ps = shader(entry, true);
     check(d->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, net.generate.put()));
@@ -1574,6 +2068,82 @@ bool testMatch(ID3D11Device *d, ID3D11DeviceContext *ctx) {
                 !nearValue(4 + dir, peak / sum)) {
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+bool testPackedVisibility(ID3D11Device *d, ID3D11DeviceContext *ctx, int mode) {
+    int w = 7;
+    int h = 5;
+    int n = w * h;
+    std::vector<float> data(n * 6);
+    for (int i = 0; i < n; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            data[c * n + i] = float((i * 17 + c * 23) % 41 - 20) * 0.25f;
+        }
+    }
+    data[0] = -10000;
+    data[n] = -10000;
+    data[2 * n] = -10000;
+    data[3 * n] = 10000;
+    data[1] = 0;
+    data[n + 1] = 0;
+    data[2 * n + 1] = 0;
+    data[3 * n + 1] = 0;
+    auto arena = buffer(d, UINT(data.size() * sizeof(float)), D3D11_BIND_UNORDERED_ACCESS);
+    ctx->UpdateSubresource(arena.get(), 0, nullptr, data.data(), 0, 0);
+    com_ptr<ID3D11UnorderedAccessView> output;
+    check(d->CreateUnorderedAccessView(arena.get(), nullptr, output.put()));
+    Args p;
+    p.w = w;
+    p.h = h;
+    p.dst = n * 4;
+    auto params = buffer(d, sizeof(p), D3D11_BIND_CONSTANT_BUFFER, &p);
+    const char *entry = "packFg2Normal";
+    if (mode == 2) {
+        entry = "packFg2Plus";
+    }
+    if (mode == 3) {
+        entry = "packFg2TwoNormal";
+    }
+    if (mode == 4) {
+        entry = "packFg2TwoPlus";
+    }
+    auto code = shader(entry);
+    com_ptr<ID3D11ComputeShader> cs;
+    check(d->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, cs.put()));
+    auto cb = params.get();
+    auto uav = output.get();
+    ctx->CSSetShader(cs.get(), nullptr, 0);
+    ctx->CSSetConstantBuffers(0, 1, &cb);
+    ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+    ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    ctx->ClearState();
+    D3D11_BUFFER_DESC desc{UINT(data.size() * sizeof(float)), D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ};
+    com_ptr<ID3D11Buffer> copy;
+    check(d->CreateBuffer(&desc, nullptr, copy.put()));
+    ctx->CopyResource(copy.get(), arena.get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(ctx->Map(copy.get(), 0, D3D11_MAP_READ, 0, &mapped));
+    std::memcpy(data.data() + 4 * n, static_cast<float *>(mapped.pData) + 4 * n, 2 * n * sizeof(float));
+    ctx->Unmap(copy.get(), 0);
+    for (int i = 0; i < n; ++i) {
+        double m = std::max(double(data[i]), std::max(double(data[n + i]), double(data[2 * n + i])));
+        double a = std::exp(data[i] - m);
+        double b = std::exp(data[n + i] - m);
+        double c = std::exp(data[2 * n + i] - m);
+        double s = a + b + c;
+        double m4 = std::max(m, double(data[3 * n + i]));
+        double e3 = std::exp(data[3 * n + i] - m4);
+        double held = e3 / (s * std::exp(m - m4) + e3);
+        if (held < 1.0 / 256.0) {
+            held = 0;
+        }
+        if (!std::isfinite(data[4 * n + i]) || !std::isfinite(data[5 * n + i]) ||
+            std::abs(data[4 * n + i] - (a + 0.5 * c) / s) > 0.000002 ||
+            std::abs(data[5 * n + i] - held) > 0.000002) {
+            return false;
         }
     }
     return true;

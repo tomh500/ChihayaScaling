@@ -2,6 +2,7 @@
 #include "ChihayaScaling.h"
 #include <algorithm>
 #include <bit>
+#include <cstdio>
 #include <format>
 #include <fstream>
 #include <iomanip>
@@ -253,13 +254,49 @@ struct Channel {
     DWORD pid{}, parent{};
     int model{}, factor{}, osd{}, latency{}, queue{}, flowScale{100};
     int scaling{}, subtype{}, sharpness{};
+    int dllLifetime{};
+    int settingsDiagnostic{};
     float target{}, ratio{};
     bool supports4{}, fast{}, adaptive{}, clip{}, nosync{}, vrr{}, hdr{}, dxgi{}, followRefresh{};
     bool fill{};
     std::atomic<bool> stop{}, hide{};
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
+    // 1/2: Activate；3/4: UnInit；5/6: FreeLibrary；7/8: COM 公寓关闭前后。
+    std::atomic<int> shutdownStage{};
 };
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+
+// 仅记录预览 LSFG4 首次实际调用的数值，不把会话计数误当作画质证据。
+void reportLsfg4Settings(int& diagnostic, int model, int capture, int mode, int sync, int factor, int flow,
+                        int queue, int latency, bool fast, bool hdr, bool vrr, bool clip, int fit,
+                        float scale, float target) noexcept {
+    if (diagnostic != 1) {
+        return;
+    }
+    diagnostic = 2;
+    try {
+        Json j = Json::object();
+        j["event"] = "lsfg4_sdk_settings";
+        j["native_model"] = model;
+        j["capture_api"] = capture;
+        j["mode"] = mode;
+        j["sync"] = sync;
+        j["factor"] = factor;
+        j["flow_scale"] = flow;
+        j["queue"] = queue;
+        j["latency"] = latency;
+        j["fast"] = fast;
+        j["hdr"] = hdr;
+        j["vrr"] = vrr;
+        j["clip"] = clip;
+        j["fit"] = fit;
+        j["scale"] = scale;
+        j["target"] = target;
+        fprintf(stderr, "%s\n", j.dump().c_str());
+    } catch (...) {
+        // 可选诊断失败不能改变已启动 SDK 会话的行为。
+    }
+}
 
 void waitForDxgiOutput(Channel& c, HANDLE parent);
 
@@ -290,7 +327,25 @@ int hostSession(Channel& c) {
     if (result) {
         return result;
     }
-    std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> module(dll, FreeLibrary);
+    auto release = [&](HMODULE handle) {
+        c.shutdownStage = 5;
+        FreeLibrary(handle);
+        c.shutdownStage = 6;
+    };
+    std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(release)> module(dll, release);
+    if (!modern) {
+        c.dllLifetime = 0;
+        c.settingsDiagnostic = 0;
+    }
+    if (c.dllLifetime == 1 && modern) {
+        // 隔离进程仍会先后关闭 STA 与进程 MTA。COM 清理可能调用 DLL 中的代码，
+        // 因此候选路径将已核验的 DLL 固定到子进程退出，不能在 UnInit 后提前卸载。
+        HMODULE keep{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                               reinterpret_cast<LPCWSTR>(dll), &keep)) {
+            return LoadFailed;
+        }
+    }
     if (!modern && c.model == 1) {
         return Unsupported;
     }
@@ -316,10 +371,13 @@ int hostSession(Channel& c) {
     }
     struct Session {
         decltype(uninit) close;
+        Channel& channel;
         ~Session() {
+            channel.shutdownStage = 3;
             close();
+            channel.shutdownStage = 4;
         }
-    } session{uninit};
+    } session{uninit, c};
 
     if (library.native().size() >= std::size(c.library)) {
         return FilesMissing;
@@ -394,6 +452,8 @@ int hostSession(Channel& c) {
             apply(ratio > 0, fit, c.scaling, c.subtype, scale, false, c.sharpness, false, nativeModel, c.fast, mode,
                   float(c.factor), target, c.flowScale, c.clip, false, false, false, sync, c.latency, c.vrr, c.hdr,
                   capture, c.queue, c.osd && !hidden, 0, 0, 0, 0, 0, 0, false, 0);
+            reportLsfg4Settings(c.settingsDiagnostic, nativeModel, capture, mode, sync, c.factor, c.flowScale,
+                               c.queue, c.latency, c.fast, c.hdr, c.vrr, c.clip, fit, scale, target);
         }
         if (!started) {
             {
@@ -451,7 +511,9 @@ int hostSession(Channel& c) {
     // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
     // 只在本子进程中泵消息，等待有上限，父进程仍保留超时回收。
     if (started && c.stop && alive(hwnd, c.pid) && previous.status == 2) {
+        c.shutdownStage = 1;
         activate(hwnd);
+        c.shutdownStage = 2;
         auto until = GetTickCount64() + 900;
         while (GetTickCount64() < until) {
             MSG msg{};
@@ -654,6 +716,18 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 c.model = 3;
             }
         }
+        if (cfg->implementationStandard == 103 || cfg->implementationStandard == 2147483647) {
+            if (cfg->model == "lsfg") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                }
+            } else if (cfg->model == "lsfg4") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                    c.settingsDiagnostic = 1;
+                }
+            }
+        }
         c.factor = cfg->factor;
         if (c.model == 1 || c.model == 2) {
             c.flowScale = cfg->lsFlowScale;
@@ -768,12 +842,18 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         auto& generation = sample["generation"];
         generation["model"] = model;
         generation["fast"] = c.fast;
+        generation["host_dll_lifetime"] = c.dllLifetime;
         publish(*host, std::move(sample));
     }
     DWORD code{};
     // An unexpected process exit can have the same exit code as a successful probe.
     if (!GetExitCodeProcess(child.get(), &code) || code >= std::size(messages) || c.result != int(code)) {
+        fprintf(stderr, "LSFG worker exit: code=0x%08lX result=%d shutdown_stage=%d\n",
+                code, c.result.load(), c.shutdownStage.load());
         return WorkerFailed;
+    }
+    if (code != Ok) {
+        fprintf(stderr, "LSFG worker error: code=%lu shutdown_stage=%d\n", code, c.shutdownStage.load());
     }
     if (!code && pausing) {
         return manualPause;
@@ -870,7 +950,9 @@ int lsfgHost(std::wstring_view args) try {
     } catch (...) {
         code = WorkerFailed;
     }
+    view->shutdownStage = 7;
     winrt::uninit_apartment();
+    view->shutdownStage = 8;
     view->result = code;
     return code;
 } catch (...) {
