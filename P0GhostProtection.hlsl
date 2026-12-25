@@ -149,6 +149,14 @@ float3 p0PatchTouchesB(float2 uv) {
     return 0;
 }
 
+float4 p0PatchResult(float3 rgb, int branch) {
+#ifdef P0_PATCH_BRANCHES
+    return float4(float(branch) / 255, 0, 0, 1);
+#else
+    return float4(rgb, 1);
+#endif
+}
+
 float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
     float2 size = float2(width, height);
     // 输出处找A域的短轨迹，检验反查后的A/B确实相符，不冻结原位raw。
@@ -164,7 +172,7 @@ float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Targ
             float3 ca = sampleFrame(first, a);
             float3 cb = sampleFrame(second, b);
             if (checked.z > 0 && length(checked.xy - proposal.xy) < .5 && length(ca - cb) < .08) {
-                return float4(lerp(ca, cb, t), 1);
+                return p0PatchResult(lerp(ca, cb, t), 1);
             }
         }
     }
@@ -192,19 +200,23 @@ float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Targ
     bool localA = p0PatchMotion(uv).z > 0;
     bool localB = p0PatchAtB(uv).z > 0;
     if (!rejectA && !rejectB && !localA && !localB) {
+#ifdef P0_PATCH_BRANCHES
+        return p0PatchResult(0, 0);
+#else
         return generate(pos, uv);
+#endif
     }
     float3 raw = lerp(first[int2(pos.xy)].rgb, second[int2(pos.xy)].rgb, t);
     if (rejectA && rejectB) {
-        return float4(raw, 1);
+        return p0PatchResult(raw, 2);
     }
     float3 ca = sampleFrame(first, a);
     float3 cb = sampleFrame(second, b);
     if (rejectA) {
-        return float4(saturate(cb), 1);
+        return p0PatchResult(saturate(cb), 3);
     }
     if (rejectB) {
-        return float4(saturate(ca), 1);
+        return p0PatchResult(saturate(ca), 4);
     }
     float3 z = float3(mapAt(input1, q, 0), mapAt(input1, q, 1), mapAt(input1, q, 2));
     float3 weights = exp(z - max(z.x, max(z.y, z.z)));
@@ -212,5 +224,5 @@ float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Targ
     float wb = (weights.y + .5 * weights.z) * (1 + 2 * k);
     wa /= max(1e-6, wa + wb);
     // 只在已跟踪域的旧位置去除raw残留；域外继续原generate。
-    return float4(saturate(lerp(cb, ca, wa)), 1);
+    return p0PatchResult(saturate(lerp(cb, ca, wa)), 5);
 }

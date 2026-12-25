@@ -24,17 +24,21 @@ std::vector<float> p0GhostReadArena(Render12 &renderer) {
     copy->Unmap(0, &written);
     return values;
 }
-void p0GhostInstallProtection(Render12 &renderer, const wchar_t *path) {
+void p0GhostInstallProtectionMode(Render12 &renderer, const wchar_t *path, bool branches) {
     auto &a = *renderer.data;
     com_ptr<ID3DBlob> ps;
     com_ptr<ID3DBlob> errors;
-    const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
+    std::vector<D3D_SHADER_MACRO> options{{"OUTPUT_PIXEL", "1"}};
+    if (branches) {
+        options.push_back({"P0_PATCH_BRANCHES", "1"});
+    }
+    options.push_back({nullptr, nullptr});
     wchar_t patch[2]{};
     const char *entry = "p0Generate";
     if (GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PATCH", patch, 2) == 1 && patch[0] == L'1') {
         entry = "p0PatchGenerate";
     }
-    auto hr = D3DCompileFromFile(path, options, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "ps_5_0",
+    auto hr = D3DCompileFromFile(path, options.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, "ps_5_0",
                                 D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, ps.put(), errors.put());
     if (errors && FAILED(hr)) {
         fprintf(stderr, "%s\n", static_cast<const char *>(errors->GetBufferPointer()));
@@ -59,6 +63,9 @@ void p0GhostInstallProtection(Render12 &renderer, const wchar_t *path) {
     renderer.finish();
     a.generate = std::move(candidate);
 }
+void p0GhostInstallProtection(Render12 &renderer, const wchar_t *path) {
+    p0GhostInstallProtectionMode(renderer, path, false);
+}
 #include "P0GhostTiming12.h"
 #include "P0GhostPatch12.h"
 int p0GhostRegisterFlow = [] {
@@ -66,6 +73,7 @@ int p0GhostRegisterFlow = [] {
     p0GhostProtectionInstaller = p0GhostInstallProtection;
     p0GhostPatchPreparer = p0GhostPreparePatch;
     p0GhostProtectionMeasure = p0GhostMeasureProtection;
+    p0GhostProtectionBranches = p0GhostDrawBranches;
     return 0;
 }();
 }

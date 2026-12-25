@@ -10,4 +10,6 @@ using P0GhostPatchPreparer = void (*)(Render12 &, const wchar_t *);
 inline P0GhostPatchPreparer p0GhostPatchPreparer = nullptr;
 using P0GhostProtectionMeasure = void (*)(Render12 &, Network &, int);
 inline P0GhostProtectionMeasure p0GhostProtectionMeasure = nullptr;
+using P0GhostProtectionBranches = void (*)(Render12 &, Network &, int, const wchar_t *);
+inline P0GhostProtectionBranches p0GhostProtectionBranches = nullptr;
 }

@@ -496,6 +496,8 @@ int p0GhostEvidence() {
     bool patchCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PATCH", patchOption, 2) == 1 && patchOption[0] == L'1';
     wchar_t timingOption[2]{};
     bool timingCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_TIMING", timingOption, 2) == 1 && timingOption[0] == L'1';
+    wchar_t branchOption[2]{};
+    bool branchCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_BRANCHES", branchOption, 2) == 1 && branchOption[0] == L'1';
     if (protectionLength) {
         if (protectionLength >= 32768 || !p0GhostProtectionInstaller || fixture != 1 || asynchronous ||
             c.model != "flyhighfg2" || net.model != "FlyHighFG2" ||
@@ -510,6 +512,9 @@ int p0GhostEvidence() {
     }
     if (timingCandidate && (!patchCandidate || !p0GhostProtectionMeasure)) {
         throw std::runtime_error("P0 GPU timing requires the explicit patch candidate");
+    }
+    if (branchCandidate && (!patchCandidate || !p0GhostProtectionBranches)) {
+        throw std::runtime_error("P0 branch replay requires the explicit patch candidate");
     }
     auto input = image(d.get(), w, h);
     Overlay overlay;
@@ -705,6 +710,16 @@ int p0GhostEvidence() {
                 emit(Json{{"kind", "generated"}, {"scene", scene}, {"a", n - 1}, {"b", n},
                           {"phase", phase}, {"factor", 4}, {"metrics", metrics},
                           {"file", p0GhostSave(output, name, result, w, h)}, {"diagnostic_anomaly", anomaly}});
+                if (branchCandidate && phase == 2) {
+                    p0GhostProtectionBranches(renderer, net, phase, protectionPath);
+                    renderer.output(true, overlay, hwnd, true);
+                    auto branches = p0GhostRead(renderer, w, h);
+                    emit(Json{{"kind", "protection_branches"}, {"phase", phase},
+                              {"file", p0GhostSave(output, "protection-branches-phase2", branches, w, h)},
+                              {"channel", "R byte"}, {"codes", {"0 original generate", "1 short trajectory",
+                                  "2 reject both raw", "3 reject A use B", "4 reject B use A", "5 local visibility blend"}},
+                              {"model_rerun", false}, {"timing_sample", false}});
+                }
                 ++generated;
                 ++saved;
             }

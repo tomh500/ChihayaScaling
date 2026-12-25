@@ -4,6 +4,11 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     renderer.finish();
     wchar_t timingOption[2]{};
     bool timingEnabled = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_TIMING", timingOption, 2) == 1 && timingOption[0] == L'1';
+    wchar_t traceOption[2]{};
+    bool traceEnabled = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PATCH_TRACE", traceOption, 2) == 1 && traceOption[0] == L'1';
+    if (traceEnabled && timingEnabled) {
+        throw std::runtime_error("P0 intermediate copies cannot be included in the matcher timestamp");
+    }
     com_ptr<ID3D12QueryHeap> queries;
     Resource timingReadback;
     if (timingEnabled) {
@@ -36,6 +41,11 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     bool relativeCenter = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PHOTOMETRIC", photometric, 2) == 1 && photometric[0] == L'1';
     wchar_t reverseOption[2]{};
     bool reverseRefine = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_REVERSE", reverseOption, 2) == 1 && reverseOption[0] == L'1';
+    wchar_t basinOption[2]{};
+    int basins = 1;
+    if (GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_BASINS", basinOption, 2) == 1 && basinOption[0] == L'4') {
+        basins = 4;
+    }
     std::vector<D3D_SHADER_MACRO> macros;
     if (relativeCenter) {
         macros.push_back({"P0_PATCH_RELATIVE_CENTER", "1"});
@@ -43,9 +53,12 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     if (reverseRefine) {
         macros.push_back({"P0_PATCH_REVERSE_REFINE", "1"});
     }
+    if (basins == 4) {
+        macros.push_back({"P0_PATCH_BASINS", "4"});
+    }
     macros.push_back({nullptr, nullptr});
     const D3D_SHADER_MACRO *options = nullptr;
-    if (relativeCenter || reverseRefine) {
+    if (relativeCenter || reverseRefine || basins == 4) {
         options = macros.data();
     }
     for (int i = 0; i < 3; ++i) {
@@ -79,6 +92,13 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
                                            IID_PPV_ARGS(images[i].put())));
     }
     constexpr int stages = 7;
+    Resource traceReadbacks[6];
+    UINT tracePitch = (UINT(qw * 4 * sizeof(float)) + 255) & ~255u;
+    if (traceEnabled) {
+        for (int stage = 0; stage < 6; ++stage) {
+            traceReadbacks[stage] = a.buffer(UINT64(tracePitch) * qh, D3D12_HEAP_TYPE_READBACK, dest);
+        }
+    }
     com_ptr<ID3D12DescriptorHeap> heap;
     D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, stages * 5,
                                       D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
@@ -141,6 +161,14 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
         if (stage < 6) {
             a.barrier(images[stage % 2]);
             a.transition(images[stage % 2], uav, readState);
+            if (traceEnabled) {
+                a.transition(images[stage % 2], readState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                D3D12_TEXTURE_COPY_LOCATION from{images[stage % 2].get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+                D3D12_TEXTURE_COPY_LOCATION to{traceReadbacks[stage].get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+                to.PlacedFootprint.Footprint = {DXGI_FORMAT_R32G32B32A32_FLOAT, UINT(qw), UINT(qh), 1, tracePitch};
+                a.cmd->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+                a.transition(images[stage % 2], D3D12_RESOURCE_STATE_COPY_SOURCE, readState);
+            }
         }
     }
     if (timingEnabled) {
@@ -160,6 +188,47 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     a.transition(images[2], D3D12_RESOURCE_STATE_COPY_SOURCE, pixels);
     a.submit();
     a.wait(a.serial);
+    if (traceEnabled) {
+        wchar_t output[32768]{};
+        GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", output, 32768);
+        Json rows = Json::array();
+        for (int stage = 0; stage < 6; ++stage) {
+            void *mapped = nullptr;
+            check(traceReadbacks[stage]->Map(0, nullptr, &mapped));
+            std::vector<float> values(size_t(qw) * qh * 4);
+            for (int y = 0; y < qh; ++y) {
+                std::memcpy(values.data() + size_t(y) * qw * 4,
+                            static_cast<const BYTE *>(mapped) + size_t(y) * tracePitch, qw * 4 * sizeof(float));
+            }
+            D3D12_RANGE written{0, 0};
+            traceReadbacks[stage]->Unmap(0, &written);
+            std::string name = "patch-stage" + std::to_string(stage) + ".rgba32";
+            std::ofstream file(fs::path(output) / name, std::ios::binary);
+            file.write(reinterpret_cast<const char *>(values.data()), std::streamsize(values.size() * sizeof(float)));
+            if (!file) {
+                throw std::runtime_error("Cannot save P0 intermediate patch map");
+            }
+            int valid = 0;
+            for (size_t i = 3; i < values.size(); i += 4) {
+                if (values[i] > 0) {
+                    ++valid;
+                }
+            }
+            int radius = 0;
+            if (stage > 0) {
+                radius = 1 << (stage - 1);
+            }
+            rows.push_back(Json{{"stage", stage}, {"file", name}, {"radius_grid_cells", radius}, {"valid_cells", valid}});
+        }
+        std::ofstream report(fs::path(output) / "patch-stages.json");
+        report << Json{{"qw", qw}, {"qh", qh}, {"channels", {"dx", "dy", "seed_error", "seed_margin"}},
+                       {"stage0", "native proposals before propagation"}, {"stages", rows},
+                       {"origin_rule", "recover predecessor from previous stage, source RGB path gate and lowest propagation error"},
+                       {"gpu_timing_includes_diagnostic_copies", false}}.dump(2);
+        if (!report) {
+            throw std::runtime_error("Cannot save P0 intermediate patch metadata");
+        }
+    }
     if (timingEnabled) {
         wchar_t output[32768]{};
         GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", output, 32768);
@@ -200,6 +269,7 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
                    {"valid_pixels", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
                    {"photometric_relative_center", relativeCenter},
                    {"reverse_refine", reverseRefine},
+                   {"coarse_basins", basins}, {"intermediate_stage_readback", traceEnabled},
                    {"input_explicit_common_compute_common", true},
                    {"performance_measured", false}}.dump(2);
     if (!raw || !report) {

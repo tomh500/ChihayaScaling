@@ -7,6 +7,9 @@ cbuffer Size : register(b0) {
     int w, h, qw, qh;
     int radius, unused0, unused1, unused2;
 };
+#ifndef P0_PATCH_BASINS
+#define P0_PATCH_BASINS 1
+#endif
 
 int2 bounded(int2 p) {
     return clamp(p, 0, int2(w - 1, h - 1));
@@ -59,8 +62,8 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
         newMotion[id.xy] = 0;
         return;
     }
-    float errors[50];
-    int2 offsets[50];
+    float errors[25 + 25 * P0_PATCH_BASINS];
+    int2 offsets[25 + 25 * P0_PATCH_BASINS];
     int count = 0;
     float best = 1e20;
     int2 motion = 0;
@@ -77,6 +80,47 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
         }
     }
     int2 coarse = motion;
+#if P0_PATCH_BASINS > 1
+    // 保留多个粗盆地；细搜去重，避免低代价真对应完全不进入候选集。
+    bool chosen[25];
+    [unroll] for (int k = 0; k < 25; ++k) {
+        chosen[k] = false;
+    }
+    [loop] for (int basin = 0; basin < P0_PATCH_BASINS; ++basin) {
+        float lowest = 1e20;
+        int selected = 0;
+        [loop] for (int k = 0; k < 25; ++k) {
+            if (!chosen[k] && errors[k] < lowest) {
+                lowest = errors[k];
+                selected = k;
+            }
+        }
+        chosen[selected] = true;
+        coarse = offsets[selected];
+        [loop] for (int y = -2; y <= 2; ++y) {
+            [loop] for (int x = -2; x <= 2; ++x) {
+                int2 d = clamp(coarse + int2(x, y), -8, 8);
+                bool visited = false;
+                [loop] for (int k = 0; k < count; ++k) {
+                    if (all(offsets[k] == d)) {
+                        visited = true;
+                    }
+                }
+                if (visited) {
+                    continue;
+                }
+                float e = costAt(p, d, false, center, feature);
+                errors[count] = e;
+                offsets[count] = d;
+                ++count;
+                if (e < best) {
+                    best = e;
+                    motion = d;
+                }
+            }
+        }
+    }
+#else
     [loop] for (int y = -2; y <= 2; ++y) {
         [loop] for (int x = -2; x <= 2; ++x) {
             int2 d = clamp(coarse + int2(x, y), -8, 8);
@@ -90,8 +134,9 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
+#endif
     float next = 1e20;
-    [loop] for (int k = 0; k < 50; ++k) {
+    [loop] for (int k = 0; k < count; ++k) {
         int2 d = offsets[k] - motion;
         if (dot(d, d) >= 9) {
             next = min(next, errors[k]);
@@ -109,9 +154,13 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
     }
     float backError = 1e20;
     int2 back = 0;
+    count = 0;
     [loop] for (int y = -8; y <= 8; y += 4) {
         [loop] for (int x = -8; x <= 8; x += 4) {
             float e = costAt(target, int2(x, y), true, center, feature);
+            errors[count] = e;
+            offsets[count] = int2(x, y);
+            ++count;
             if (e < backError) {
                 backError = e;
                 back = int2(x, y);
@@ -119,6 +168,45 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
         }
     }
 #ifdef P0_PATCH_REVERSE_REFINE
+#if P0_PATCH_BASINS > 1
+    [unroll] for (int k = 0; k < 25; ++k) {
+        chosen[k] = false;
+    }
+    [loop] for (int basin = 0; basin < P0_PATCH_BASINS; ++basin) {
+        float lowest = 1e20;
+        int selected = 0;
+        [loop] for (int k = 0; k < 25; ++k) {
+            if (!chosen[k] && errors[k] < lowest) {
+                lowest = errors[k];
+                selected = k;
+            }
+        }
+        chosen[selected] = true;
+        int2 reverseCoarse = offsets[selected];
+        [loop] for (int y = -2; y <= 2; ++y) {
+            [loop] for (int x = -2; x <= 2; ++x) {
+                int2 d = clamp(reverseCoarse + int2(x, y), -8, 8);
+                bool visited = false;
+                [loop] for (int k = 0; k < count; ++k) {
+                    if (all(offsets[k] == d)) {
+                        visited = true;
+                    }
+                }
+                if (visited) {
+                    continue;
+                }
+                float e = costAt(target, d, true, center, feature);
+                errors[count] = e;
+                offsets[count] = d;
+                ++count;
+                if (e < backError) {
+                    backError = e;
+                    back = d;
+                }
+            }
+        }
+    }
+#else
     int2 reverseCoarse = back;
     [loop] for (int y = -2; y <= 2; ++y) {
         [loop] for (int x = -2; x <= 2; ++x) {
@@ -130,6 +218,7 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
+#endif
 #endif
     if (length(float2(back + motion)) > 2) {
         newMotion[id.xy] = 0;

@@ -18,12 +18,15 @@ Json p0GhostGpuTime(Render12 &renderer, ID3D12Resource *readback, const char *sc
                 {"cpu_creation_and_readback_included", false}, {"model_dispatch_included", false}};
 }
 
-void p0GhostMeasureProtection(Render12 &renderer, Network &net, int phase) {
+void p0GhostDrawProtection(Render12 &renderer, Network &net, int phase, bool measure) {
     auto &a = *renderer.data;
     com_ptr<ID3D12QueryHeap> queries;
     D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
-    check(a.d->CreateQueryHeap(&desc, IID_PPV_ARGS(queries.put())));
-    auto readback = a.buffer(16, D3D12_HEAP_TYPE_READBACK, dest);
+    Resource readback;
+    if (measure) {
+        check(a.d->CreateQueryHeap(&desc, IID_PPV_ARGS(queries.put())));
+        readback = a.buffer(16, D3D12_HEAP_TYPE_READBACK, dest);
+    }
     renderer.finish();
     a.begin();
     auto cmd = a.cmd.get();
@@ -41,16 +44,25 @@ void p0GhostMeasureProtection(Render12 &renderer, Network &net, int phase) {
     cmd->SetGraphicsRootDescriptorTable(4, a.srv(a.mask));
     cmd->SetGraphicsRootDescriptorTable(6, a.view(23));
     cmd->SetGraphicsRootDescriptorTable(7, a.view(24));
-    cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    if (measure) {
+        cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    }
     cmd->DrawInstanced(3, 1, 0, 0);
-    cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    if (measure) {
+        cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+    }
     a.transition(a.middle.res, target, common);
     a.transition(a.history, pixels, uav);
     a.transition(a.arena, pixels, uav);
-    cmd->ResolveQueryData(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback.get(), 0);
+    if (measure) {
+        cmd->ResolveQueryData(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, readback.get(), 0);
+    }
     a.submit();
     a.used[0] = a.used[1] = a.serial;
     a.wait(a.serial);
+    if (!measure) {
+        return;
+    }
     wchar_t output[32768]{};
     GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", output, 32768);
     std::ofstream report(fs::path(output) / "protection-timing.json");
@@ -58,4 +70,16 @@ void p0GhostMeasureProtection(Render12 &renderer, Network &net, int phase) {
     if (!report) {
         throw std::runtime_error("Cannot save P0 protection GPU timestamp");
     }
+}
+
+void p0GhostMeasureProtection(Render12 &renderer, Network &net, int phase) {
+    p0GhostDrawProtection(renderer, net, phase, true);
+}
+
+void p0GhostDrawBranches(Render12 &renderer, Network &net, int phase, const wchar_t *path) {
+    renderer.finish();
+    auto original = std::move(renderer.data->generate);
+    p0GhostInstallProtectionMode(renderer, path, true);
+    p0GhostDrawProtection(renderer, net, phase, false);
+    renderer.data->generate = std::move(original);
 }
