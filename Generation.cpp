@@ -292,6 +292,21 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == baseDirectLds2dKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseDirectLds2dKernel;
+                step.x = (p.w + 7) / 8;
+                step.y = (p.h + 3) / 4;
+                step.z = (p.count + 7) / 8;
+            } else if (mode == convolutionKernel) {
+                step.y = (p.h + 7) / 8;
+            }
+            return;
+        }
         if (step.candidate == baseDirectLdsKernel) {
             step.shader = mode;
             step.x = (p.w + 31) / 32;
@@ -447,7 +462,8 @@ void selectKernel(Network &net, int mode) {
             ++net.r3UnitNodes;
         } else if (step.shader != liteCo8Kernel && step.shader != liteSpatialKernel &&
                    step.shader != baseX8Kernel && step.shader != liteEnhancedKernel &&
-                   step.shader != liteDx12Kernel && step.shader != baseDirectLdsKernel) {
+                   step.shader != liteDx12Kernel && step.shader != baseDirectLdsKernel &&
+                   step.shader != baseDirectLds2dKernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -939,6 +955,7 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     int liteEnhanced = 0;
     int liteDx12 = 0;
     int baseDirectLds = 0;
+    int baseDirectLds2d = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
                    sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
@@ -991,6 +1008,21 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             liteSpatial = 1;
         }
     } else if (cfg.model == "fsfg-base") {
+        if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL") &&
+            sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            fileHash(path / "graph.json") == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            fileHash(path / "manifest.json") == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            // 二维 patch 独立于一维候选，仅此未达标组合准入。
+            baseDirectLds2d = 1;
+        }
         if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
             cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
             !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
@@ -1129,6 +1161,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             } else if (liteEnhanced == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
                 net.plan.back().candidate = liteEnhancedKernel;
+            } else if (baseDirectLds2d == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = baseDirectLds2dKernel;
             } else if (baseDirectLds == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
                 net.plan.back().candidate = baseDirectLdsKernel;
@@ -1644,6 +1679,14 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     // 等旧图权重全部生成后再附加新布局，旧段位置及原始字节保持不变。
     for (auto &step : net.plan) {
         if (step.candidate == baseDirectLdsKernel) {
+            auto &p = step.constants;
+            auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
+            auto [it, inserted] = directWeights.try_emplace(key);
+            if (inserted) {
+                it->second = packBaseDirectLds(weights, p.kernel, p.channels, p.count, p.offset, p.param);
+            }
+            step.constants.op = it->second;
+        } else if (step.candidate == baseDirectLds2dKernel) {
             auto &p = step.constants;
             auto key = std::array<int, 5>{p.kernel, p.channels, p.count, p.offset, p.param};
             auto [it, inserted] = directWeights.try_emplace(key);
