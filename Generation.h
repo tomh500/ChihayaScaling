@@ -39,6 +39,7 @@ inline int liteCo8Kernel = 24;
 inline int liteSpatialKernel = 25;
 inline int baseX8Kernel = 26;
 inline int liteEnhancedKernel = 27;
+inline int liteDx12Kernel = 28;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
     {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
@@ -49,6 +50,7 @@ inline constexpr GraphKernel graphKernels[] = {
     {"convolutionLiteCo8", IDR_GENERATION_LITE_CO8},
     {"convolutionLiteSpatial", IDR_GENERATION_LITE_SPATIAL},
     {"convolutionBaseX8", IDR_GENERATION_BASE_X8},
+    {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED},
     {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED}};
 struct Dispatch {
     int shader, x, y, z;

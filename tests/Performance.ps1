@@ -21,9 +21,16 @@ param(
     [switch]$LiteSpatialOrdinary,
     [switch]$BaseX8Ordinary,
     [switch]$LiteEnhancedOrdinary,
+    [switch]$LiteDx12Ordinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
+$Report = [IO.Path]::GetFullPath($Report)
+if (Test-Path -LiteralPath $Report) {
+    throw "Preserve the existing report; select a new path: $Report"
+}
+$reportDirectory = Split-Path -Parent $Report
+New-Item -ItemType Directory -Force -Path $reportDirectory | Out-Null
 . "$PSScriptRoot/Acceptance.ps1"
 if ($PerformanceStandard -eq 1 -and $PlusOptimizations) {
     throw 'PerformanceStandard 1 requires the ordinary run; use -ComparePlus'
@@ -85,6 +92,15 @@ if ($LiteEnhancedOrdinary) {
         $LiteSpatialOrdinary -or $BaseX8Ordinary -or
         $env:CHIHAYA_LITE_ENHANCED_SPATIAL -ne '1') {
         throw 'LiteEnhancedOrdinary requires only fsfg-lite ordinary DX11 Enhanced, Quick, and ENHANCED_SPATIAL=1'
+    }
+    $ComparePlus=$false
+}
+if ($LiteDx12Ordinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $LiteSpatialOrdinary -or $BaseX8Ordinary -or $LiteEnhancedOrdinary -or
+        $env:CHIHAYA_LITE_DX12_SPATIAL -ne '1') {
+        throw 'LiteDx12Ordinary requires only fsfg-lite ordinary DX12, Quick, and DX12_SPATIAL=1'
     }
     $ComparePlus=$false
 }
@@ -329,6 +345,10 @@ function Measure-Preview($exe,$name,$variant) {
                         }
                         if ($LiteEnhancedOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_enhanced_nodes -ne 17 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-lite'
+                        }
+                        if ($LiteDx12Ordinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_dx12_nodes -ne 17 -or
                                 $s.plus_optimizations -or $s.generation.model -ne 'fsfg-lite'
                         }
                         if ($LiteSpatialOrdinary -and $variant -eq 'base') {

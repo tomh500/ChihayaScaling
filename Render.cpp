@@ -2361,6 +2361,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     int nodes = 0;
                     int spatial = 0;
                     int enhanced = 0;
+                    int dx12 = 0;
                     for (const auto &step : net.plan) {
                         if (step.shader == liteCo8Kernel) {
                             ++nodes;
@@ -2371,10 +2372,14 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                         if (step.shader == liteEnhancedKernel) {
                             ++enhanced;
                         }
+                        if (step.shader == liteDx12Kernel) {
+                            ++dx12;
+                        }
                     }
                     report["generation"]["lite_co8_nodes"] = nodes;
                     report["generation"]["lite_spatial_nodes"] = spatial;
                     report["generation"]["lite_enhanced_nodes"] = enhanced;
+                    report["generation"]["lite_dx12_nodes"] = dx12;
                 }
                 if (net.model == "fsfg-base") {
                     int nodes = 0;
@@ -3600,6 +3605,8 @@ int testConvolutionCandidate(int mode) {
         model = "fsfg-base";
     } else if (mode == 3) {
         backend = "dx11-enhanced";
+    } else if (mode == 4) {
+        backend = "dx12";
     }
     Config c(Json{{"fg", true}, {"model", model}, {"renderer", backend},
                   {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
@@ -3627,12 +3634,18 @@ int testConvolutionCandidate(int mode) {
         expectedNodes = 17;
         option = L"CHIHAYA_LITE_ENHANCED_SPATIAL";
         name = "enhanced-spatial";
+    } else if (mode == 4) {
+        selected = liteDx12Kernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_DX12_SPATIAL";
+        name = "dx12-spatial";
     }
     // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
     if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0") ||
-        !SetEnvironmentVariableW(L"CHIHAYA_LITE_ENHANCED_SPATIAL", L"0")) {
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_ENHANCED_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX12_SPATIAL", L"0")) {
         throw std::runtime_error("Cannot isolate Lite candidate");
     }
     if (!SetEnvironmentVariableW(option, L"0")) {
