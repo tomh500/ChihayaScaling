@@ -227,11 +227,30 @@ void __cdecl onStatus(int state, HWND, int w, int h, int ow, int oh, bool, float
     }
 }
 
+// 每个子进程只承载一个会话。两次取快照之间的 1 -> 2 不能丢掉背景窗重排请求。
+bool backdropPending = false;
+void __cdecl onLsfg4DxgiStatus(int state, HWND, int w, int h, int ow, int oh, bool, float, int error) {
+    std::lock_guard lock(reportMutex);
+    Report next{state, w, h, ow, oh, error};
+    if (next == lastReport) {
+        return;
+    }
+    if (state == 1) {
+        backdropPending = true;
+    }
+    lastReport = next;
+    reportChanged.store(true, std::memory_order_release);
+}
+
 // 只有消息线程读取快照。读写双方都在锁内更新标志，避免清掉刚到的回调。
-void readReport(Report& snapshot) {
+void readReport(Report& snapshot, bool* arrange = nullptr) {
     if (reportChanged.load(std::memory_order_acquire)) {
         std::lock_guard lock(reportMutex);
         snapshot = lastReport;
+        if (arrange && backdropPending) {
+            *arrange = true;
+            backdropPending = false;
+        }
         reportChanged.store(false, std::memory_order_relaxed);
     }
 }
@@ -263,6 +282,7 @@ struct Channel {
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
     // 1/2: Activate；3/4: UnInit；5/6: FreeLibrary；7/8: COM 公寓关闭前后。
     std::atomic<int> shutdownStage{};
+    int resumeBackdrop{};
 };
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 
@@ -366,7 +386,17 @@ int hostSession(Channel& c) {
     auto refresh = entry<float(__cdecl*)()>(dll, "GetDwmRefreshRate");
     MSG pending{};
     PeekMessageW(&pending, nullptr, 0, 0, PM_NOREMOVE);
-    if (!init(onStatus)) {
+    auto callback = onStatus;
+    if (c.resumeBackdrop == 1) {
+        if (modern) {
+            if (nativeModel == 1) {
+                if (capture == 1) {
+                    callback = onLsfg4DxgiStatus;
+                }
+            }
+        }
+    }
+    if (!init(callback)) {
         return InitFailed;
     }
     struct Session {
@@ -459,6 +489,7 @@ int hostSession(Channel& c) {
             {
                 std::lock_guard lock(reportMutex);
                 lastReport = {};
+                backdropPending = false;
                 reportChanged.store(false, std::memory_order_relaxed);
             }
             if (!alive(hwnd, c.pid) || c.stop) {
@@ -476,7 +507,11 @@ int hostSession(Channel& c) {
             deadline = GetTickCount64() + 8000;
             c.state = 0;
         }
-        readReport(r);
+        if (callback == onLsfg4DxgiStatus) {
+            readReport(r, &arrangeBackdrop);
+        } else {
+            readReport(r);
+        }
         {
             if (r.error || (r.status < 0 && GetTickCount64() > deadline)) {
                 return InitFailed;
@@ -716,7 +751,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 c.model = 3;
             }
         }
-        if (cfg->implementationStandard == 103 || cfg->implementationStandard == 2147483647) {
+        if (cfg->implementationStandard == 103) {
             if (cfg->model == "lsfg") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;
@@ -725,6 +760,20 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 if (cfg->fg) {
                     c.dllLifetime = 1;
                     c.settingsDiagnostic = 1;
+                }
+            }
+        } else if (cfg->implementationStandard == 2147483647) {
+            if (cfg->model == "lsfg") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                }
+            } else if (cfg->model == "lsfg4") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                    c.settingsDiagnostic = 1;
+                    if (cfg->dxgi) {
+                        c.resumeBackdrop = 1;
+                    }
                 }
             }
         }
