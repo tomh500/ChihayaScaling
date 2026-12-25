@@ -111,6 +111,8 @@
     <ClCompile Include="Transfer.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Transfer.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="P0Ghost.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="P0GhostFlow.h"><Filter>头文件</Filter></ClInclude>
+    <None Include="P0GhostRender12.cpp" />
     <ClCompile Include="Monitor.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Ui.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Monitor.h"><Filter>头文件</Filter></ClInclude>

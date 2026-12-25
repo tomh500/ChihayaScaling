@@ -206,6 +206,85 @@ static std::vector<UINT> p0GhostRead(Render12 &renderer, int w, int h) {
     return pixels;
 }
 
+// 此头在 chihaya 命名空间内包含，声明留在独立公共头中。
+void p0GhostFlowSave(Render12 &renderer, const Network &net, const fs::path &output, int w, int h) {
+    if (!p0GhostFlowReader) {
+        throw std::runtime_error("P0 flow readback requires the independent diagnostic wrapper");
+    }
+    auto values = p0GhostFlowReader(renderer);
+    std::ofstream raw(output / "pair0-phase2-arena.f32", std::ios::binary);
+    raw.write(reinterpret_cast<const char *>(values.data()), std::streamsize(values.size() * sizeof(float)));
+    if (!raw) {
+        throw std::runtime_error("Cannot save P0 arena");
+    }
+    const auto &r = net.render;
+    auto at = [&](int base, float x, float y, int c) {
+        x = std::clamp(x, 0.f, float(r.iw - 1));
+        y = std::clamp(y, 0.f, float(r.ih - 1));
+        int x0 = int(x);
+        int y0 = int(y);
+        int x1 = std::min(x0 + 1, r.iw - 1);
+        int y1 = std::min(y0 + 1, r.ih - 1);
+        float fx = x - x0;
+        float fy = y - y0;
+        auto read = [&](int px, int py) {
+            return values.at(size_t(base + c * r.iw * r.ih + py * r.iw + px));
+        };
+        float a = read(x0, y0) * (1 - fx) + read(x1, y0) * fx;
+        float b = read(x0, y1) * (1 - fx) + read(x1, y1) * fx;
+        return a * (1 - fy) + b * fy;
+    };
+    Json rows = Json::array();
+    // 覆盖三处数字副影、中心标记及周围背景。phase2 t=.5，k=0，无固定点反查。
+    for (int y = 180; y <= 260; y += 4) {
+        for (int x = 480; x <= 816; x += 2) {
+            float px = (float(x) + .5f) / w * r.sx * .25f - .5f;
+            float py = (float(y) + .5f) / h * r.sy * .25f - .5f;
+            float qx = std::clamp(px, 4.f, float(r.iw - 5));
+            float qy = std::clamp(py, 4.f, float(r.ih - 5));
+            Json flow = Json::array();
+            Json logits = Json::array();
+            for (int c = 0; c < 4; ++c) {
+                flow.push_back(at(r.a, qx, qy, c));
+            }
+            float maximum = -1e20f;
+            for (int c = 0; c < r.channels; ++c) {
+                float z = at(r.b, qx, qy, c);
+                logits.push_back(z);
+                maximum = std::max(maximum, z);
+            }
+            Json shares = Json::array();
+            double sum = 0;
+            for (const auto &z : logits) {
+                sum += std::exp(z.get<double>() - maximum);
+            }
+            for (const auto &z : logits) {
+                shares.push_back(std::exp(z.get<double>() - maximum) / sum);
+            }
+            rows.push_back(Json{{"x", x}, {"y", y}, {"map_xy", {qx, qy}}, {"flow_internal_px", flow},
+                                {"a_source_xy", {x + flow[0].get<float>() * w / r.sx,
+                                                 y + flow[1].get<float>() * h / r.sy}},
+                                {"b_source_xy", {x + flow[2].get<float>() * w / r.sx,
+                                                 y + flow[3].get<float>() * h / r.sy}},
+                                {"visibility_logits", logits}, {"visibility_shares", shares}});
+        }
+    }
+    Json data{{"phase", 2}, {"factor", 4}, {"t", .5}, {"linear_phase", net.linear},
+              {"flow_base_float_index", r.a}, {"visibility_base_float_index", r.b},
+              {"residual_base_float_index", r.param}, {"flow_w", r.iw}, {"flow_h", r.ih},
+              {"visibility_channels", r.channels}, {"internal_w", r.sx}, {"internal_h", r.sy},
+              {"output_w", w}, {"output_h", h}, {"render_op", r.op},
+              {"arena_float_count", values.size()}, {"map_scale", .25},
+              {"flow_units", "internal input pixels; source displacement = flow * output/internal"},
+              {"arena_sha256", sha256(std::string_view(reinterpret_cast<const char *>(values.data()), values.size() * 4))},
+              {"rows", rows}};
+    std::ofstream report(output / "pair0-phase2-flow.json");
+    report << data.dump(2);
+    if (!report) {
+        throw std::runtime_error("Cannot save P0 flow metadata");
+    }
+}
+
 int p0GhostEvidence() {
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     wchar_t path[32768]{};
@@ -227,6 +306,12 @@ int p0GhostEvidence() {
     wchar_t asyncOption[4]{};
     DWORD asyncLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_ASYNC", asyncOption, 4);
     bool asynchronous = asyncLength == 1 && asyncOption[0] == L'1';
+    wchar_t flowOption[4]{};
+    DWORD flowLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_FLOW", flowOption, 4);
+    bool dumpFlow = flowLength == 1 && flowOption[0] == L'1';
+    if (dumpFlow && (fixture != 1 || asynchronous || !p0GhostFlowReader)) {
+        throw std::runtime_error("Flow evidence requires serial case1 and the diagnostic wrapper");
+    }
     if (asyncLength && !asynchronous && (asyncLength != 1 || asyncOption[0] != L'0')) {
         throw std::runtime_error("CHIHAYA_P0_GHOST_ASYNC must be 0 or 1");
     }
@@ -381,6 +466,9 @@ int p0GhostEvidence() {
                 double pair = 0;
                 double mid = 0;
                 renderer.generate(net, phase, 4, pair, mid, nullptr, false);
+                if (dumpFlow && n == 1 && phase == 2) {
+                    p0GhostFlowSave(renderer, net, output, w, h);
+                }
                 renderer.output(true, overlay, hwnd, true);
                 auto result = p0GhostRead(renderer, w, h);
                 Json metrics = p0GhostMetrics(result, w, previousX, x);

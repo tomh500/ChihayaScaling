@@ -9,6 +9,7 @@
 #include "Resource.h"
 #include "Generation.h"
 #include "Render12.h"
+#include "P0GhostFlow.h"
 #include "Overlay.h"
 #include "Transfer.h"
 #include "Monitor.h"
