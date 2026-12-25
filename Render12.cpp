@@ -10,8 +10,8 @@
 #include <d3d12.h>
 #include <d3d11on12.h>
 #include "Frayxel.h"
-#include "build/frayxel075-src/native/frayxel_rt_d3d11.h"
-#include "build/frayxel075-src/native/frayxel_rt_d3d12.h"
+#include "build/frayxel081-src/native/frayxel_rt_d3d11.h"
+#include "build/frayxel081-src/native/frayxel_rt_d3d12.h"
 #ifdef _WIN64
 static_assert(sizeof(FxRtInput11) == 80);
 static_assert(sizeof(FxRtInput12) == 96);
@@ -99,6 +99,9 @@ struct FrayxelDx : Frayxel {
         return L'0';
     }
     bool wantsTrial(const Config &c, int w, int h) const {
+        if (sdk == 81 || c.fxBalanced) {
+            return false;
+        }
         if (!c.plusOptimizations || c.renderer != "dx12" || factor != 2 || c.hdr || c.fxWide ||
             c.fxPixel || w < 64 || h < 64) {
             return false;
@@ -126,6 +129,9 @@ struct FrayxelDx : Frayxel {
     com_ptr<ID3D11ShaderResourceView> captureView[2];
     // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
     void selectInput(const Config &c, const Texture (&frames)[2]) {
+        if (sdk == 81 || c.fxBalanced) {
+            return;
+        }
         // Frayxel 的模型由两个标志编码，c.model 保存的是另一套插帧器的名称。
         std::string_view model = "standard";
         if (c.fxAi) {
@@ -227,6 +233,7 @@ struct FrayxelDx : Frayxel {
         }
     }
     void open(ID3D12Device *d, ID3D12CommandQueue *queue, const Config &c, int w, int h) {
+        sdk = sdkFor(c.implementationStandard);
         FxRtCaps caps{sizeof caps};
         uint32_t flags{};
         auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -234,8 +241,10 @@ struct FrayxelDx : Frayxel {
             rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
         if (!c.fx11) {
-            standardFine = frayxelStandardFineMode(c, d, root(), w, h);
-            performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            if (sdk == 75) {
+                standardFine = frayxelStandardFineMode(c, d, root(), w, h);
+                performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            }
             if (standardFine == 1 || performanceAnchor == 1) {
                 try {
                     if (performanceAnchor == 1) {
@@ -264,9 +273,13 @@ struct FrayxelDx : Frayxel {
                 // 保留标准搜索核，仅缩小光流网格，细线与遮挡边界需另验。
                 cfg.options |= FXRT_HALF_FLOW;
             }
-            Frayxel::check(api12.create(queue, &cfg, 0, &s12));
+            int rc = api12.create(queue, &cfg, 0, &s12);
+            if (retryStandard(rc, cfg, "Frayxel Balanced unsupported on DX12 GPU; falling back to Standard\n")) {
+                rc = api12.create(queue, &cfg, 0, &s12);
+            }
+            created(rc, cfg, s12);
             Frayxel::check(api12.queryFormat(s12, rgba, &flags));
-            if (api12.abiVersion == FXRT_ABI_V2) {
+            if (sdk == 75 && api12.abiVersion == FXRT_ABI_V2) {
                 standardRing = frayxelStandardRingMode(c, d, library, w, h);
             }
         } else {
@@ -281,7 +294,13 @@ struct FrayxelDx : Frayxel {
             std::vector<float> weights;
             if (c.fxAi) {
                 try {
-                    auto model = readDocument(root() / "models/frayxel/motion.json", 65536);
+                    auto path = sdkRoot() / "models/frayxel/motion.json";
+                    if (sdk == 81) {
+                        if (!frayxelFineFile(path, "4CE11857B4AD32590DD545B908399BB71D8D4AFAC4078461C24F98286959CA50")) {
+                            throw std::runtime_error("weight");
+                        }
+                    }
+                    auto model = readDocument(path, 65536);
                     auto &values = model.at("weights");
                     if (model.at("schema") != "frayxel-dis-midpoint-v1" || values.at("w").size() != 8) {
                         throw std::runtime_error("schema");
@@ -320,7 +339,11 @@ struct FrayxelDx : Frayxel {
                 // dev13 模型禁止 HALF_FLOW，保留 121 个参数并切换运动搜索核。
                 cfg.shaderVariant = FXRT_PERFORMANCE;
             }
-            Frayxel::check(api11.create(dev.get(), &cfg, &s11));
+            int rc = api11.create(dev.get(), &cfg, &s11);
+            if (retryStandard(rc, cfg, "Frayxel Balanced unsupported on DX11 GPU; falling back to Standard\n")) {
+                rc = api11.create(dev.get(), &cfg, &s11);
+            }
+            created(rc, cfg, s11);
             Frayxel::check(api11.queryFormat(s11, rgba, &flags));
             for (unsigned i = 0; i < factor; ++i) {
                 D3D11_RESOURCE_FLAGS bind{};
@@ -1062,7 +1085,7 @@ void Render12::prepareMode(const Config &cfg) {
     int ring = 0;
     int fine = 0;
     int performance = 0;
-    if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
+    if (a.fx && a.fx->sdk == 75 && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
         ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
         fine = frayxelStandardFineMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
         performance = frayxelPerformanceAnchorMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
@@ -1541,6 +1564,9 @@ uint64_t Render12::frayxelBytes() const {
         return fx.api12.imageBytes(fx.s12);
     }
     return 0;
+}
+bool Render12::frayxelBalancedActive() const {
+    return data->fx->balancedActive;
 }
 void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     auto &a = *data;

@@ -6,3 +6,7 @@ models/frayxel/motion.json. Version 0.7.5 is licensed under the MIT License.
 See LICENSE-Frayxel.txt for the license and the following link for the
 corresponding source code, build files and model:
 https://github.com/shiquc/Frayxel-Frame-Generation/tree/40be0bc8d3a07b5ec9baa494b97ce639125f2532
+
+The working draft uses a separate 0.8.1 runtime and motion model under
+frayxel081/ (MIT License, see frayxel081/LICENSE-Frayxel.txt).
+https://github.com/shiquc/Frayxel-Frame-Generation/tree/3a55c085edd488c5211131b61360f08f1499797d

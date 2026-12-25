@@ -8,7 +8,7 @@ VS 直接生成与 `build.bat msvc` 均通过 `RecordProduct` 复制两份 DX12 
 
 配置 `Fsr3Upscale` 和 `Fsr3Generate` 默认关闭，分别从属于 `SuperResolutionEnabled` 和 `Generate`。协议键为 `fsr3_upscale` 和 `fsr3_generate`，后者同时需要 `fg=true`。显式指定不支持的后端或 HDR 将报错。2 倍插帧不使用 FlyHigh 模型和调优缓存。
 
-`--fsr3-test` 和 `--fsr3-test-low` 分别选择高性能和节能显卡，离屏读回三种组合下的移动图案。`powershell -File tests/Smoke.ps1 -Configuration Release -Renderer dx12 -Model fsr3 -Fsr3Upscale` 用 WGC 测试启动、暂停、恢复、变更尺寸和停止。调试层可设 `CHIHAYA_DX12_DEBUG=1`。
+`--fsr3-test` 和 `--fsr3-test-low` 分别选择高性能和节能显卡，离屏读回三种组合下的移动图案。调试层可设 `CHIHAYA_DX12_DEBUG=1`。
 
 ## Nightly
 
@@ -62,11 +62,11 @@ Windows 原生程序使用 C++/WinRT 和 MSVC 版 vcpkg 依赖，未支持 MinGW
 
 Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
 
-Windows Vulkan 路径用 WGC 捕获后经 CPU 中转，GPU 插帧、缩放和呈现均使用 Vulkan。Frayxel 纯光流支持 RGBA16F 线性 scRGB 输入与输出，需要 `VK_EXT_swapchain_colorspace` 和相应显示表面格式；不支持时明确报告错误。FlyHigh Vulkan 的 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载仍待接入。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时。
+Windows Vulkan 路径用 WGC 捕获后经 CPU 中转，GPU 插帧、缩放和呈现均使用 Vulkan。Frayxel 纯光流支持 RGBA16F 线性 scRGB 输入与输出，需要 `VK_EXT_swapchain_colorspace` 和相应显示表面格式；不支持时明确报告错误。FlyHigh Vulkan 的 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载仍待接入。
 
 ### Frayxel 源码构建
 
-VS x64 的 `PrepareFrayxel` 目标调用 [PrepareFrayxel.ps1](PrepareFrayxel.ps1)。首次运行需要 Git、网络、可生成当前 VS 工程的 CMake 和 `dxc.exe`。脚本把 [官方 MIT 许可的 0.7.5 源码](https://github.com/shiquc/Frayxel-Frame-Generation/tree/40be0bc8d3a07b5ec9baa494b97ce639125f2532) 浅取到忽略目录 `build/frayxel075-src`，后续检查提交号和工作区状态，离线可复用。脚本只编译原项目的 `frayxel_gpu` 与 `frayxel_d3d12`，启用 Vulkan 时加上 `frayxel_vk`。构建目录为 `build/frayxel075-msvc` 或 `build/frayxel075-msvc-vk`，原 dev13 构建目录保留。产品的 EXE 由本项目自行编译，独立于对照测试用的 Rust 程序。ABI V2 的头与 DLL 必须同版，不能只替换旧 DLL。
+VS x64 的 `PrepareFrayxel` 目标通过 [PrepareFrayxel.ps1](PrepareFrayxel.ps1) 从官方 MIT 源码生成运行库。首次需要 Git、网络、支持当前 VS 生成器的 CMake 和 `dxc.exe`。正式标准保留 [0.7.5](https://github.com/shiquc/Frayxel-Frame-Generation/tree/40be0bc8d3a07b5ec9baa494b97ce639125f2532)，草案使用 [0.8.1](https://github.com/shiquc/Frayxel-Frame-Generation/tree/3a55c085edd488c5211131b61360f08f1499797d)，分别缓存到 `build/frayxel075-src` 和 `build/frayxel081-src`。两套源码只构建 D3D11、D3D12 和可选 Vulkan 库。草案独立置于 `frayxel081/`，初始化时按后端匹配 VS 构建生成的 `build/Frayxel081Hashes.h`，不能单独换 DLL。
 
 Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spirv`，实际会报 `SPIR-V CodeGen not available`。优先使用 `build/dxc/bin/x64/dxc.exe`，其次是 Vulkan SDK 的 `Bin/dxc.exe`。本轮验证使用微软的 [DXC v1.8.2505.1](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.8.2505.1)，压缩包 `dxc_2025_07_14.zip` 的 SHA-256 为 `9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4`，解压到 `build/dxc` 即可。DXC 只用于构建。
 
@@ -75,7 +75,7 @@ Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spi
 ### 主程序
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
-- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.0.2](https://github.com/tomh500/NinaUI/commit/000a61c72f664070fce165965b8802f3a80ef751)，同步重建头文件和静态库。
+- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.1.0 加下拉框逐项禁用支持](https://github.com/tomh500/NinaUI/commit/2d3eea932b0fbd5627a9bf2b2ba9ff69d322339a)，同步重建头文件和静态库。Windows 工程需要 `NINA_HAS_COMBO_ITEM_ENABLED`。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
 - 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/f1c4db41bcc291429d3142b73ff17f2dc55eb02a/models)。将原版模型目录及许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。ZIP 优先读取 `build/flyhigh/models`，其次读取输出目录下的 `models`。缺整个目录时只打缩放包并警告，模型不完整时中止打包。模型及其他第三方依赖均不提交。
@@ -113,15 +113,7 @@ Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spi
 
 在项目根目录的 PowerShell 中运行。GUI 子系统程序用进程退出码报告测试结果，0 表示通过。
 
-```powershell
-$exe = .\tests\Product.ps1
-foreach ($test in "--self-test", "--model-test", "--smoke") {
-    $p = Start-Process $exe -ArgumentList $test -PassThru -Wait
-    if ($p.ExitCode) { throw "$test failed $($p.ExitCode)" }
-}
-.\tests\Smoke.ps1 -Configuration Release -Model flyhighfg2s
-.\tests\Smoke.ps1 -Configuration Release -Desktop -Model flyhighfg2s
-```
+Windows 构建通过 Visual Studio 生成解决方案。使用生成目录 app 内的程序运行以下 C++ 测试入口。
 
 - `--self-test` 包含配置、热键、调度、历史记录和 WARP 上七种滤镜的输出检查。
 - `--model-test` 需要三套模型和硬件 GPU。检查静止与切镜判断、4× 插帧时三个中间帧的色块位置、实色区域和移动背景上的固定笔画。纯 DX11 的步长 1 卷积与增强版通用卷积使用相同输入，三个中间帧逐通道误差不得超过 1。
@@ -130,16 +122,7 @@ foreach ($test in "--self-test", "--model-test", "--smoke") {
 
 ## 原版行为对照
 
-在 PowerShell 7.4 或更高版本运行。Git 对象库需包含清单列出的两个上游提交，可分别用 `git fetch flyhigh` 和 `git fetch fluxscale` 获取。在独立目录展开 `git archive e22ec9a`，运行 `cargo build --locked --release`，将 `target/release/fluxscale-engine.exe` 和 `vendor/flyhigh/models` 置于同一目录。为参照程序保留 `vendor/frayxel` 的 DLL 和许可，并将 `motion.json` 放入 `models/frayxel`。脚本核对本轮引擎 SHA-256 后再运行。自行重建的二进制可能因工具链和源码路径不同导致哈希变化，核验来源并作为独立新轮次记录。
-
-```powershell
-$ref = ".\_work\reference-0.2.6-e22ec9a\FluxScale\fluxscale-engine.exe"
-$gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 ID
-.\tests\Parity.ps1 -ReferenceEngine $ref -Gpu $gpu `
-    -Capture wgc,dxgi,wgc-cpu,wgc-d3d12,wgc-full,dxgi-full,wgc-hdr,wgc-independent `
-    -Images -Motion -Scenes -Ui -RequireBase -Report .\_work\parity.json
-```
-
+以 `tests/Parity.json` 的提交与程序 SHA-256 为准。验证脚本仅在本地维护，以下列出历史对照口径。
 固定分母为 200。协议 20 项逐条比较两个引擎的 JSON，配置 30 项核对原版规则对应的预设、转换及拒绝样例。捕获 40 项检查实际路径、帧率、暂停、恢复、调整尺寸和退出。画面 40 项包含七种滤镜各五种图案和五种缩放方式。插帧 60 项包括固定倍率 9 项、动态场景及调度 48 项、光标位移 3 项。`-CursorWarp` 对照两个位置的可见指针边缘，仅覆盖裁边映射。UI 10 项按原版行为检查真实控件和引擎请求。单独通过自测不增加对照分数。
 
 `-Ui` 启动独立的窗口和临时配置，使用 `--ui-probe` 限定目标窗口，验证选窗、预设、显卡、HUD 区域、启停、暂停恢复、热键和重启后的自动绑定。测试会在拖选时短暂移动并恢复鼠标，检查 F23、F24 的系统注册，向测试主窗直接发送热键通知。已被占用的热键保持未测。
@@ -176,11 +159,11 @@ $gpu = "1002:13c0" # 替换为测试机上另一块显卡的厂商 ID 和设备 
 
 `Performance.ps1` 保留原始首轮 GPU 耗时比 `percent` 和 Plus 门槛。关闭 Plus 时，每条 DirectX 路径另采 `-PerformancePairs` 对，单独运行该脚本用 `-Pairs`。默认 5 对，最多 12 对。每对依次重启原版和候选进程，交替先后，使用同一显卡、WGC、720p 和 FG2s 2 倍插帧。每进程预热 3 秒后统计至少 15 秒。只把进程级统计量作为样本。GPU 指标取原版耗时中位数除以候选耗时中位数，输出 FPS 取候选均值除以原版均值。内部 `reportedDelayMs` 不代表玩家操作延迟。Vulkan 使用 GDI，单列诊断。
 
-`pairedRuns` 保留原始配对，`equivalence` 分别报告两项指标的几何均值比及双侧 90% 置信区间。对正值比取自然对数，以自由度 `n-1` 的 Student t 分布求均值区间后取指数。两项区间都完整落在含边界的 0.80 到 1.25 才判等效。整个区间高于 1.25 时单列 `superior`，低于 0.80 时为 `inferior`，跨界为 `inconclusive`。少于 5 对或无效数据均不能通过。此方法要求配对样本近似独立，测量时请关闭其他 GPU 负载。运行 `pwsh -File tests/Acceptance.Tests.ps1` 可复核边界，不需要显卡和参照程序。
+`pairedRuns` 保留原始配对，`equivalence` 分别报告两项指标的几何均值比及双侧 90% 置信区间。对正值比取自然对数，以自由度 `n-1` 的 Student t 分布求均值区间后取指数。两项区间都完整落在含边界的 0.80 到 1.25 才判等效。整个区间高于 1.25 时单列 `superior`，低于 0.80 时为 `inferior`，跨界为 `inconclusive`。少于 5 对或无效数据均不能通过。此方法要求配对样本近似独立，测量时请关闭其他 GPU 负载。
 
-日常跟进以 `-ComparePlusPerformance` 代替 `-ComparePlus`，在同轮对比开关性能并只用关闭状态执行完整行为对照。可附加 `-IncludeVulkan` 记录 Windows Vulkan 性能。`tests/Switch.ps1 -Renderer dx12 -Autotune` 另测连续切换、暂停、恢复、最小化、停止和重启，并记录私有内存、句柄、GDI 与 USER 对象。其余后端可换用 `dx11-enhanced`、`dx11` 和 `vulkan`，Vulkan 不支持 `-Autotune`。
+日常跟进以 `-ComparePlusPerformance` 代替 `-ComparePlus`，在同轮对比开关性能并只用关闭状态执行完整行为对照。可附加 `-IncludeVulkan` 记录 Windows Vulkan 性能。
 
-另跑 `./tests/Frayxel.ps1` 和 `./tests/Frayxel.ps1 -ReferenceEngine $ref`，分别检查本地和参照的 21 种插帧组合。仅 DirectX 的构建可传 `-Api dx12,dx11`。测试检查实际引擎、API、模型、倍率、运动开关、输出帧率和生成帧持续增长，未覆盖逐像素画质。该专项独立于固定的 200 项。若正式验收结束时上游或被测文件变化，脚本另存 `.invalid.json` 供排查并报错中止。
+Frayxel 专项独立于固定的 200 项，记录实际引擎、API、模型、倍率、运动开关、输出帧率和生成帧增长。
 
 需要核对 Windows 捕获停止后的异步回收时，可加 `-IdleSeconds 60`。最后一次停止后保持同一进程，每 5 秒增加一行资源采样。
 

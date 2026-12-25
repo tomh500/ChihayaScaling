@@ -57,9 +57,14 @@ if ($AllModels -eq 'true') {
         }
     }
 }
-if ($Vulkan -eq 'true') {$files['frayxel_vk.dll']=Join-Path $out 'frayxel_vk.dll'}
-foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','NOTICE-Frayxel.txt','models/frayxel/motion.json') {
-    $files[$file] = Join-Path $out $file
+$files['NOTICE-Frayxel.txt']=Join-Path $out 'NOTICE-Frayxel.txt'
+foreach ($prefix in '','frayxel081/') {
+    if ($Vulkan -eq 'true') {
+        $files["${prefix}frayxel_vk.dll"]=Join-Path $out "${prefix}frayxel_vk.dll"
+    }
+    foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','models/frayxel/motion.json') {
+        $files["$prefix$file"] = Join-Path $out "$prefix$file"
+    }
 }
 
 if (!$Output) {

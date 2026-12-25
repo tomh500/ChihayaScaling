@@ -17,7 +17,7 @@ fs::path gamePath(const fs::path& dir, std::wstring name, bool unique);
 void exportProfiles(const fs::path& path, const std::vector<fs::path>& files);
 void exportYaml(const fs::path& path, const Json& data);
 bool migrateProfiles(const fs::path& dir);
-fs::path restoreProfiles(const fs::path& dir, const fs::path& path);
+fs::path restoreProfiles(const fs::path& dir, const fs::path& path, int standard = defaultImplementationStandard());
 Json adapters();
 Json screens();
 std::string sha256(std::string_view);

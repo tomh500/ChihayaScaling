@@ -36,9 +36,9 @@ inline const LosslessFilter* lsFilter(int id) {
 
 // FluxScale UI schema 1 and engine protocol 1 have different names and units.
 Json settings(const Json& profile = Json::object());
-Json preset(Json profile, int index);
-Json request(const Json& profile);
 int defaultImplementationStandard();
+Json preset(Json profile, int index, int standard = defaultImplementationStandard());
+Json request(const Json& profile, int standard = defaultImplementationStandard());
 int readImplementationStandard(const Json& value, int fallback);
 Json standardSettings(const Json& profile, int standard);
 Json restoreStandardSettings(const Json& original, const Json& shown, const Json& edited);
@@ -62,6 +62,7 @@ struct Config {
     bool plusOptimizations;
     int implementationStandard;
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
+    bool fxBalanced=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }
     bool autotune, crosswind, vernier, nativeHdr, ladder, warmup, slicePair;
@@ -88,7 +89,7 @@ struct Config {
     float strength, ratio;
     explicit Config(const Json&);
     const char* scaleShader() const;
-    Json frayxelStats(int w, int h, uint64_t bytes) const;
+    Json frayxelStats(int w, int h, uint64_t bytes, bool balancedActive=false) const;
 };
 
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);

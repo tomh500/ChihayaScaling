@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: tomh500/NinaUI
-          ref: c3ba3b25490a24a89b15606bd607ea6c97f82335
+          ref: 2d3eea932b0fbd5627a9bf2b2ba9ff69d322339a
           path: build/NinaUI
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
           & $msbuild ChihayaScaling.slnx /m "/p:Configuration=$configuration" /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME /p:FsrEnabled=true "/p:Glslang=$env:VULKAN_SDK/tools/glslang/glslangValidator.exe"
       - name: Run self-tests
         run: |
-          $exe = ./tests/Product.ps1 -Configuration $env:BUILD_CONFIGURATION
+          $exe = (Resolve-Path "x64/$env:BUILD_CONFIGURATION/app/ChihayaScaling.exe").Path
           $p = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
           exit $p.ExitCode
       - uses: actions/checkout@v4
@@ -67,7 +67,7 @@ jobs:
           persist-credentials: false
       - name: Package portable build
         run: |
-          $exe = ./tests/Product.ps1 -Configuration $env:BUILD_CONFIGURATION
+          $exe = (Resolve-Path "x64/$env:BUILD_CONFIGURATION/app/ChihayaScaling.exe").Path
           if (!(Test-Path build/flyhigh/models/flyhighfg.bin)) { throw 'Missing FlyHigh models' }
           $vk = Test-Path (Join-Path (Split-Path $exe) 'frayxel_vk.dll')
           if (!$vk) { throw 'Missing Vulkan backend in the development package' }

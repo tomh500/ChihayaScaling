@@ -273,15 +273,7 @@
     <None Include="linux\CheckPermissions.cmake" />
     <None Include="linux\package.sh" />
     <None Include="linux\strings.tsv" />
-    <None Include="tests\Switch.ps1" />
-    <None Include="tests\Acceptance.ps1" />
-    <None Include="tests\Acceptance.Tests.ps1" />
-    <None Include="tests\Parity.ps1" />
     <None Include="tests\Parity.json" />
-    <None Include="tests\Ui.ps1" />
-    <None Include="tests\Performance.ps1" />
-    <None Include="tests\Smoke.ps1" />
-    <None Include="tests\Frayxel.ps1" />
     <None Include="LICENSE" />
     <None Include="ChihayaScaling-LICENSE.txt" />
     <None Include="NOTICE.txt" />
@@ -343,7 +335,6 @@
     <None Include="nina.cpp" />
     <None Include="tests\Lanczos.cpp" />
     <None Include="tests\Transfer.cpp" />
-    <None Include="tests\Verify.ps1" />
     <None Include="PrepareModels.ps1" />
     <None Include="NOTICE-Models.txt" />
     <ClCompile Include="Overlay.cpp" />

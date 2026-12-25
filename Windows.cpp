@@ -734,14 +734,22 @@ bool styleInput(ui::Widget &widget, bool dark) {
         SendMessageW(hwnd, WM_SETFONT, WPARAM(font), TRUE);
     }
     if (combo) {
-        fitComboDropdown(hwnd);
+        // 草案在 CBN_DROPDOWN 时按当前字体和选项测宽，切页时不遍历列表。
+        bool draft = GetPropW(GetParent(hwnd), L"ChihayaDraftUi") != nullptr;
+        if (!draft) {
+            fitComboDropdown(hwnd);
+        }
         DWORD_PTR flags = dark;
         if (widget.position().y < 110) {
             flags |= 2;
         }
-        SetWindowSubclass(hwnd, inputProc, 1, flags);
+        DWORD_PTR previous{};
+        bool styled = draft && GetWindowSubclass(hwnd, inputProc, 1, &previous);
+        if (!styled || previous != flags) {
+            SetWindowSubclass(hwnd, inputProc, 1, flags);
+        }
         COMBOBOXINFO ci{sizeof(ci)};
-        if (GetComboBoxInfo(hwnd, &ci)) {
+        if ((!styled || (previous & 1) != (flags & 1)) && GetComboBoxInfo(hwnd, &ci)) {
             auto theme = L"Explorer";
             if (dark) {
                 theme = L"DarkMode_Explorer";
@@ -831,7 +839,14 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
     }
     if (msg == WM_COMMAND && (HIWORD(w) == CBN_SETFOCUS || HIWORD(w) == CBN_KILLFOCUS || HIWORD(w) == EN_SETFOCUS ||
                               HIWORD(w) == EN_KILLFOCUS)) {
-        InvalidateRect(hwnd, nullptr, FALSE);
+        RECT rect{};
+        if (GetPropW(hwnd, L"ChihayaDraftUi") && l && GetWindowRect(reinterpret_cast<HWND>(l), &rect)) {
+            MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT *>(&rect), 2);
+            InflateRect(&rect, 3, 3);
+            InvalidateRect(hwnd, &rect, FALSE);
+        } else {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORSTATIC) {
         auto dc = reinterpret_cast<HDC>(w);
@@ -915,6 +930,7 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
         }
     }
     if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, L"ChihayaDraftUi");
         RemoveWindowSubclass(hwnd, formProc, id);
     }
     auto result = DefSubclassProc(hwnd, msg, w, l);
@@ -1020,6 +1036,33 @@ void resizeMain(ui::Window &parent, ui::Window &form, ui::Button &settings) {
                            DWORD_PTR(ui::native::handle(settings)))) {
         throw std::runtime_error("resize");
     }
+}
+void setDraftUi(ui::Window &form, int standard) {
+    HWND hwnd = handle(form);
+    if (standard == 2147483647) {
+        SetPropW(hwnd, L"ChihayaDraftUi", reinterpret_cast<HANDLE>(1));
+    } else {
+        RemovePropW(hwnd, L"ChihayaDraftUi");
+    }
+}
+// NinaUI 暂无批量显示接口。只在已显示的草案页面合并子控件切换，避免提前显示初始化中的窗口。
+void updatePage(ui::Window &form, const std::function<void()> &layout) {
+    auto h = handle(form);
+    if (!GetPropW(h, L"ChihayaDraftUi") || !IsWindowVisible(h)) {
+        layout();
+        return;
+    }
+    struct Resume {
+        HWND h;
+        ~Resume() {
+            if (IsWindow(h)) {
+                SendMessageW(h, WM_SETREDRAW, TRUE, 0);
+                RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+            }
+        }
+    } resume{h};
+    SendMessageW(h, WM_SETREDRAW, FALSE, 0);
+    layout();
 }
 void embedForm(ui::Window &parent, ui::Window &form, bool &dark, RegionEdit &edit) {
     auto child = handle(form);
@@ -1665,13 +1708,19 @@ std::pair<UINT, UINT> parseKey(std::string s) {
 }
 
 static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
-    if (msg == WM_HOTKEY && w >= 0x4651 && w <= 0x4653) {
+    if (msg == WM_HOTKEY && w >= 0x4651 && w <= 0x4654) {
         auto &keys = *reinterpret_cast<Hotkeys *>(data);
         unsigned bit = 1u << (w - 0x4651);
         if (keys.registered & bit) {
             if (bit == 1) {
                 // 消息到达时记录目标，防止定时器处理前切窗。
                 keys.foreground = foregroundTarget();
+            } else if (bit == 8) {
+                HWND foreground = GetForegroundWindow();
+                DWORD pid = 0;
+                GetWindowThreadProcessId(foreground, &pid);
+                keys.autoGrabExternal = pid != 0 && pid != GetCurrentProcessId();
+                keys.autoGrabForeground = foregroundTarget();
             }
             keys.pending |= bit;
             return 0;
@@ -1682,10 +1731,10 @@ static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     }
     return DefSubclassProc(hwnd, msg, w, l);
 }
-std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s) {
+std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard) {
     HWND hwnd = handle(win);
     auto clear = [&] {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (keys.registered & (1u << i)) {
                 UnregisterHotKey(hwnd, 0x4651 + i);
             }
@@ -1694,15 +1743,22 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s) {
     };
     clear();
     RemoveWindowSubclass(hwnd, hotkeyProc, 1);
-    if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true) {
+    bool autoGrab = false;
+    if (standard == 2147483647) {
+        autoGrab = s.value("AutoGrabEnabled", false);
+    }
+    if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true && !autoGrab) {
         return {};
     }
     if (!SetWindowSubclass(hwnd, hotkeyProc, 1, reinterpret_cast<DWORD_PTR>(&keys))) {
         return tr("disabled");
     }
     int count = 0;
-    for (auto prefix : {"Toggle", "Pause", "Osd"}) {
+    for (auto prefix : {"Toggle", "Pause", "Osd", "AutoGrab"}) {
         int id = 0x4651 + count++;
+        if (id == 0x4654 && !autoGrab) {
+            continue;
+        }
         if (s.at(std::string(prefix) + "Enabled") != true) {
             continue;
         }

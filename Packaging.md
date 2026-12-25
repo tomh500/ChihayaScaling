@@ -1,8 +1,8 @@
 # Windows 打包
 
-先用 `build.bat msvc` 编译，再双击 `package.bat`。
+在 Visual Studio 中打开 `ChihayaScaling.slnx`，选择 `Release | x64` 生成，然后双击 `package.bat`。该入口使用已经编译好的正式版，不重新编译。
 
-- base 的正式构建输出到 `x64/Release/app`，默认最新正式标准。
+- base 的正式构建输出到 `x64/Release/app`，默认执行发布者指定的正式标准。打包时核对所选软件版本、可用标准 ID 和程序默认值。包内允许有更新的草案，声明使用 Frayxel 0.8.1 的程序还须附带 `frayxel081/` 对应的运行库、模型和许可。
 - dev 构建使用 Debug，输出到 `x64/Debug/app`，默认最新工作草案。
 - 编译中间文件放对应目录的 `obj`，自动便携包放 `packages/portable`。
 - 交互打包会询问 Release 目录、程序版本、手动追加文件和 Nina Installer 路径。

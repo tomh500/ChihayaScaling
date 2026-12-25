@@ -1,13 +1,33 @@
 #pragma once
 #ifdef _WIN32
 #include "Settings.h"
-#include "build/frayxel075-src/native/frayxel_rt.h"
+#include "build/frayxel081-src/native/frayxel_rt.h"
+#include "build/Frayxel081Hashes.h"
+#include <fstream>
 #include <bit>
 #include <algorithm>
 #include <type_traits>
 #include <stdexcept>
 
 namespace chihaya {
+std::string sha256(std::string_view);
+inline bool frayxelFineFile(const fs::path &path, std::string_view expected) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+        return false;
+    }
+    auto size = input.tellg();
+    if (size <= 0 || size > 32 * 1024 * 1024) {
+        return false;
+    }
+    std::string bytes(size_t(size), '\0');
+    input.seekg(0);
+    if (!input.read(bytes.data(), std::streamsize(size))) {
+        return false;
+    }
+    return sha256(bytes) == expected;
+}
+
 static_assert(FX_MAX_OUTPUTS == 5);
 #ifdef _WIN64
 static_assert(sizeof(FxRtConfig) == 32);
@@ -16,6 +36,9 @@ static_assert(sizeof(FxRtConfig) == 32);
 struct Frayxel {
     static constexpr uint32_t legacyAbi = 0x00010000u;
     HMODULE library{};
+    int sdk = 0;
+    bool balancedRequested = false;
+    bool balancedActive = false;
     uint64_t id{};
     uint32_t factor{};
     bool adaptive = false;
@@ -39,8 +62,44 @@ struct Frayxel {
         }
         return fs::path(file).parent_path();
     }
+    static int sdkFor(int standard) {
+        if (standard == 100) {
+            return 75;
+        } else if (standard == 101) {
+            return 75;
+        } else if (standard == 102) {
+            return 75;
+        } else if (standard == 103) {
+            return 75;
+        } else if (standard == 2147483647) {
+            return 81;
+        }
+        throw std::runtime_error("engine.frayxelMode");
+    }
+    fs::path sdkRoot() const {
+        if (sdk == 75) {
+            return root();
+        } else if (sdk == 81) {
+            return root() / "frayxel081";
+        }
+        throw std::runtime_error("engine.frayxelLoad");
+    }
     void load(const wchar_t* file, const char* name, auto& api) {
-        library = LoadLibraryExW((root() / file).c_str(), nullptr,
+        auto path = sdkRoot() / file;
+        if (sdk == 81) {
+            std::string_view expected;
+            if (std::wstring_view(file) == L"frayxel_gpu.dll") {
+                expected = frayxel_gpu_081;
+            } else if (std::wstring_view(file) == L"frayxel_d3d12.dll") {
+                expected = frayxel_d3d12_081;
+            } else if (std::wstring_view(file) == L"frayxel_vk.dll") {
+                expected = frayxel_vk_081;
+            }
+            if (expected.empty() || !frayxelFineFile(path, expected)) {
+                throw std::runtime_error("engine.frayxelLoad");
+            }
+        }
+        library = LoadLibraryExW(path.c_str(), nullptr,
                                  LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         using GetApi = int32_t (*)(uint32_t, decltype(&api));
         if (!library) {
@@ -71,6 +130,12 @@ struct Frayxel {
     FxRtConfig options(const Config& c, const FxRtCaps& caps, int w, int h) {
         factor = c.factor;
         adaptive = c.adaptive;
+        if (sdk == 81) {
+            balancedRequested = c.fxBalanced;
+            if (balancedRequested && (c.fxAi || c.fxPerformance || c.fxPixel || factor < 2 || factor > 6)) {
+                throw std::runtime_error("engine.frayxelMode");
+            }
+        }
         if (adaptive && !(caps.flags & FXRT_CAP_PHASES)) {
             throw std::runtime_error("engine.frayxelMode");
         }
@@ -94,6 +159,11 @@ struct Frayxel {
             cfg.shaderVariant = FXRT_PERFORMANCE;
             cfg.options |= FXRT_HALF_FLOW;
         }
+        if (sdk == 81) {
+            if (balancedRequested) {
+                cfg.shaderVariant = FXRT_BALANCED;
+            }
+        }
         if (c.fxWide) {
             cfg.options |= FXRT_WIDE_MOTION;
         }
@@ -110,6 +180,21 @@ struct Frayxel {
             cfg.options |= FXRT_TIMING;
         }
         return cfg;
+    }
+    bool retryStandard(int code, FxRtConfig& cfg, const char* message) {
+        if (sdk == 81 && cfg.shaderVariant == FXRT_BALANCED && code == FXRT_UNSUPPORTED) {
+            cfg.shaderVariant = FXRT_STANDARD;
+            OutputDebugStringA(message);
+            return true;
+        }
+        return false;
+    }
+    void created(int code, const FxRtConfig& cfg, const void* stream) {
+        check(code);
+        if (!stream) {
+            throw std::runtime_error("engine.frayxelLoad");
+        }
+        balancedActive = sdk == 81 && cfg.shaderVariant == FXRT_BALANCED;
     }
     void input(auto& frame, double pts, bool reset) {
         frame.structSize = sizeof frame;

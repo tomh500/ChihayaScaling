@@ -1108,7 +1108,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"monitor_hz", hz},
                            {"target_fps", target}};
             if (c.frayxel) {
-                report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes());
+                report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes(), vk.frayxelBalancedActive());
             } else if (c.fg) {
                 report["generation"] = {{"model", net.model},          {"width", net.width},    {"height", net.height},
                                         {"anchor", c.anchor}, {"linear", net.linear},
@@ -2325,7 +2325,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                    {"mid_ms", meter.mid}};
             }
             if (c.frayxel) {
-                report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes());
+                report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes(),
+                                                      output12->frayxelBalancedActive());
                 report["generation"]["input_path"] = output12->frayxelInput();
             } else if (c.fsrGenerate) {
                 report["generation"] = {{"model", "fsr3"}, {"width", a.w}, {"height", a.h}, {"factor", 2}};

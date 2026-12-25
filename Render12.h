@@ -30,6 +30,7 @@ struct Render12 {
     const PhasePlan& frayxelPlan() const;
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
+    bool frayxelBalancedActive() const;
     const char* frayxelInput() const;
     void output(bool generated, Overlay&, HWND, bool);
 };

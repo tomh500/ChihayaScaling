@@ -3,6 +3,9 @@
 namespace chihaya {
 // Performance 的 13 tap 最终层候选独立选择，不复用 Standard 的 9 tap 分派。
 inline int frayxelPerformanceAnchorMode(const Config &c, ID3D12Device *d, const fs::path &root, int w, int h) {
+    if (c.fxBalanced) {
+        return 0;
+    }
     std::string_view model = "standard";
     if (c.fxAi) {
         model = "ai";

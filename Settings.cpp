@@ -96,7 +96,7 @@ Json settings(const Json &profile) {
                                        {"FluxModel", 0, 2},
                                        {"RifeModel", 0, 1},
                                        {"FxMode", 0, 5},
-                                       {"FxVersion", 0, 2},
+                                       {"FxVersion", 0, 3},
                                        {"FxBackend", 0, 2},
                                        {"Schema", 1, 1},
                                        {"Mode", 0, 4},
@@ -177,7 +177,7 @@ Json settings(const Json &profile) {
     return s;
 }
 
-Json preset(Json s, int index) {
+Json preset(Json s, int index, int standard) {
     s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key : {"Full",         "SuperResolutionEnabled",
@@ -208,6 +208,9 @@ Json preset(Json s, int index) {
     auto p = options[index];
     if (index == 0) {
         s.update({{"FrameEngine", 1}, {"FxMode", 0}, {"FxVersion", 0}});
+        if (standard == 2147483647) {
+            s["FxVersion"] = 3;
+        }
     } else if (index == 3) {
         s.update({{"FrameEngine", 4}, {"RifeModel", 0}});
     }
@@ -229,8 +232,11 @@ Json preset(Json s, int index) {
     return settings(s);
 }
 
-Json request(const Json &profile) {
+Json request(const Json &profile, int standard) {
     auto s = settings(profile);
+    if (standard != 2147483647 && s["FxVersion"] == 3) {
+        s["FxVersion"] = 0;
+    }
     // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
     bool fx = s["Generate"] == true && s["FrameEngine"] == 1 && s["Fsr3Generate"] != true;
     bool flux = s["FrameEngine"] == 3 && s["Fsr3Generate"] != true;
@@ -409,6 +415,10 @@ Json request(const Json &profile) {
     if (s["Generate"] == true && s["Fsr3Generate"] == true) {
         result["fsr3_generate"] = true;
     }
+    if (standard == 2147483647 && fx && s["FxVersion"] == 3) {
+        result["fx_balanced"] = true;
+        result["fx_pixel"] = false;
+    }
     return result;
 }
 
@@ -572,6 +582,9 @@ Json standardSettings(const Json& profile, int standard) {
             s[key] = 0;
         }
     } else if (standard == 101) {
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
         if (s["FluxModel"] > 1) {
             s["FluxModel"] = 0;
         }
@@ -583,11 +596,26 @@ Json standardSettings(const Json& profile, int standard) {
             s["NativeHdr"] = false;
         }
     } else if (standard == 102) {
-        // 0.1.2 已发布能力。
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
     } else if (standard == 103) {
-        // 0.1.3 冻结当前正式能力；实验候选仍只在草案入口显式启用。
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
     } else if (standard == 2147483647) {
-        // 最新草案只在独立实现入口选择新增算法。
+        // 草案默认值仅投影到编辑副本，旧配置和未知字段保留原样。
+        if (!s.contains("AutoGrabEnabled")) {
+            s["AutoGrabEnabled"] = false;
+        }
+        if (!s.contains("AutoGrabKey")) {
+            s["AutoGrabKey"] = "F11";
+        }
+        if (!s.contains("GpuPriorityLevel")) {
+            s["GpuPriorityLevel"] = 1;
+        }
+        require(s["AutoGrabEnabled"].is_boolean() && s["AutoGrabKey"].is_string());
+        require(between(s["GpuPriorityLevel"], 0, 1));
     }
     return s;
 }
@@ -820,12 +848,18 @@ Config::Config(const Json &j) {
         fx11 = j.value("fx_dx11", false);
         fxAi = j.value("fx_ai", false);
         fxPerformance = j.value("fx_performance", false);
+        if (implementationStandard == 2147483647) {
+            fxBalanced = j.value("fx_balanced", false);
+        } else if (j.value("fx_balanced", false)) {
+            throw std::runtime_error("engine.frayxelMode");
+        }
         fxWide = j.value("fx_wide", false);
         fxPixel = j.value("fx_pixel", false);
         if (adaptive) {
             factor = 6;
         }
-        if (pacer || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxPixel)) ||
+        if ((fxBalanced && (fxPerformance || fxAi || fxPixel)) ||
+            pacer || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxPixel)) ||
             (hdr && (fxAi || fxPixel || !nativeHdr)) ||
             (adaptive && (fxAi || fxPixel)) || (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
             throw std::runtime_error("engine.frayxelMode");
@@ -873,12 +907,14 @@ Config::Config(const Json &j) {
     }
 }
 
-Json Config::frayxelStats(int w, int h, uint64_t bytes) const {
+Json Config::frayxelStats(int w, int h, uint64_t bytes, bool balancedActive) const {
     const char *version = "Frayxel Standard";
     if (fxAi) {
         version = "Frayxel AI";
     } else if (fxPerformance) {
         version = "Frayxel Performance";
+    } else if (implementationStandard == 2147483647 && fxBalanced && balancedActive) {
+        version = "Frayxel Balanced";
     }
     auto api = renderer;
     Json imageBytes = bytes;
