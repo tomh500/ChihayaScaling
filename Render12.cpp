@@ -22,6 +22,7 @@ static_assert(sizeof(FxRtInput12) == 96);
 #include <cstring>
 #include <iostream>
 #include "FrayxelStandardRing.h"
+#include "FrayxelStandardFine.h"
 
 namespace chihaya {
 namespace {
@@ -85,6 +86,7 @@ struct FrayxelDx : Frayxel {
     bool midpoint4608{};
     bool trial{};
     int standardRing = 0;
+    int standardFine = 0;
     int standardSlot = 0;
     UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
@@ -230,7 +232,22 @@ struct FrayxelDx : Frayxel {
             rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
         if (!c.fx11) {
-            load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
+            standardFine = frayxelStandardFineMode(c, d, root(), w, h);
+            if (standardFine == 1) {
+                try {
+                    load(L"frayxel_standard_anchor.dll", "fxGetRealtimeApiD3D12", api12);
+                } catch (...) {
+                    if (library) {
+                        FreeLibrary(library);
+                        library = nullptr;
+                    }
+                    api12 = {};
+                    standardFine = 0;
+                }
+            }
+            if (standardFine == 0) {
+                load(L"frayxel_d3d12.dll", "fxGetRealtimeApiD3D12", api12);
+            }
             Frayxel::check(api12.getCaps(queue, &caps));
             auto cfg = options(c, caps, w, h);
             phaseFunction("fxRecordPhasesD3D12", recordPhases);
@@ -1035,10 +1052,13 @@ void Render12::prepareMode(const Config &cfg) {
     auto &a = *data;
     a.pendingFx.reset();
     int ring = 0;
+    int fine = 0;
     if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
         ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
+        fine = frayxelStandardFineMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
     }
-    if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) || a.fx->standardRing != ring)) {
+    if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) ||
+                 a.fx->standardRing != ring || a.fx->standardFine != fine)) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1460,6 +1480,9 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.standardFine == 1) {
+        return "standard-fine-anchor-converted-sync";
+    }
     if (fx.standardRing == 1) {
         return "standard-v2-three-slot-converted";
     }
@@ -1553,7 +1576,7 @@ void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     a.used[a.current] = a.serial;
 }
 
-int testFrayxelStandardRing() {
+int testFrayxelStandardRing(bool anchor) {
     int w = 1280;
     int h = 720;
     int count = 9;
@@ -1574,7 +1597,9 @@ int testFrayxelStandardRing() {
         std::cout << row.dump() << std::endl;
     };
     if (!SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD", nullptr) ||
-        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_V2", nullptr)) {
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_V2", nullptr) ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_ANCHOR", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_RING3", L"0")) {
         throw std::runtime_error("Cannot isolate Frayxel three-slot quality");
     }
     com_ptr<IDXGIFactory6> factory;
@@ -1605,6 +1630,7 @@ int testFrayxelStandardRing() {
     emit(Json{{"kind", "scope"}, {"model", "Frayxel Standard"}, {"renderer", "dx12"},
                {"api", "dx12"}, {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h},
                {"factor", 2}, {"plus_executed", false}, {"inputs_per_mode", count},
+               {"candidate", anchor},
                {"reset_index", 5}, {"max_byte_error_limit", 0},
                {"scope", "production input/record/readback, reset, finish and mode-drain; no performance verdict"}});
     for (int mode = 0; mode < 2; ++mode) {
@@ -1612,7 +1638,11 @@ int testFrayxelStandardRing() {
         if (mode == 1) {
             option = L"1";
         }
-        if (!SetEnvironmentVariableW(L"CHIHAYA_FRAY_STANDARD_RING3", option)) {
+        const wchar_t *key = L"CHIHAYA_FRAY_STANDARD_RING3";
+        if (anchor) {
+            key = L"CHIHAYA_FRAY_STANDARD_ANCHOR";
+        }
+        if (!SetEnvironmentVariableW(key, option)) {
             throw std::runtime_error("Cannot select Frayxel quality mode");
         }
         DXGI_SWAP_CHAIN_DESC1 desc{};
@@ -1621,9 +1651,18 @@ int testFrayxelStandardRing() {
         desc.Format = bgra;
         Render12 renderer(factory.get(), adapter.get(), dev.get(), nullptr, desc, w, h, c);
         auto &a = *renderer.data;
-        if (a.fx->standardRing != mode || a.fx->trial || a.fx->directInput || a.fx->queued) {
+        int expectedRing = mode;
+        int expectedFine = 0;
+        if (anchor) {
+            expectedRing = 0;
+            expectedFine = mode;
+        }
+        if (a.fx->standardRing != expectedRing || a.fx->standardFine != expectedFine ||
+            a.fx->trial || a.fx->directInput || a.fx->queued) {
             throw std::runtime_error("Frayxel quality did not isolate the requested three-slot path");
         }
+        emit(Json{{"kind", "dispatch"}, {"mode", mode}, {"fine_anchor", a.fx->standardFine},
+                   {"ring3", a.fx->standardRing}, {"input_path", renderer.frayxelInput()}});
         std::vector<Resource> copies(count);
         std::vector<UINT> input(w * h);
         UINT pitch = (UINT(w) * 4 + 255) & ~255u;
@@ -1632,6 +1671,13 @@ int testFrayxelStandardRing() {
                 for (int x = 0; x < w; ++x) {
                     UINT color = 0xff101010u;
                     int left = 96 + i * 8;
+                    if (anchor) {
+                        color = 0xff000000u | UINT((x * 3 + y * 5) % 96) * 0x010101u;
+                        left = 96;
+                        if (i >= 3) {
+                            left += (i - 2) * 13;
+                        }
+                    }
                     if (x >= left && x < left + 128 && y >= 200 && y < 456) {
                         UINT red = 160 + UINT(((x - left) * 17 + y * 31) % 96);
                         UINT green = UINT((x * 13 + y * 7) % 128);
@@ -1648,9 +1694,9 @@ int testFrayxelStandardRing() {
                 slot = 0;
             }
             slots[mode][i] = slot;
-            if (mode == 1 && slot != expectedSlots[i]) {
+            if (!anchor && mode == 1 && slot != expectedSlots[i]) {
                 valid = false;
-            } else if (mode == 0 && slot != 0) {
+            } else if ((anchor || mode == 0) && slot != 0) {
                 valid = false;
             }
             double pair = 0;
@@ -1663,7 +1709,7 @@ int testFrayxelStandardRing() {
             if (masks[mode][i] != expected) {
                 valid = false;
             }
-            if (mode == 1 && (a.fx->standardSlot != (slot + 1) % 3 || !a.fx->standardFences[slot])) {
+            if (!anchor && mode == 1 && (a.fx->standardSlot != (slot + 1) % 3 || !a.fx->standardFences[slot])) {
                 valid = false;
             }
             if (!masks[mode][i]) {
@@ -1702,7 +1748,7 @@ int testFrayxelStandardRing() {
             copies[i]->Unmap(0, nullptr);
         }
         if (mode == 1) {
-            // 先留下新槽工作，再验证 Plus 只做 prepare/drain，不执行 Plus 帧。
+            // 先留下队列工作，再验证 Plus 只做 prepare/drain，不执行 Plus 帧。
             ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
             renderer.input(nullptr);
             double pair = 0;
@@ -1717,10 +1763,13 @@ int testFrayxelStandardRing() {
                 }
             }
             renderer.switchMode();
-            bool plusStable = a.fx->standardRing == 0;
+            bool plusStable = a.fx->standardRing == 0 && a.fx->standardFine == 0;
             renderer.prepareMode(c);
             renderer.switchMode();
             bool restarted = a.fx->standardRing == 1 && a.fx->standardSlot == 0 && a.fx->id == 0;
+            if (anchor) {
+                restarted = a.fx->standardRing == 0 && a.fx->standardFine == 1 && a.fx->id == 0;
+            }
             ctx->UpdateSubresource(renderer.captureTarget(), 0, nullptr, input.data(), UINT(w * 4), 0);
             renderer.input(nullptr);
             unsigned mask = renderer.frayxel(362., true, pair, mid, 60.);

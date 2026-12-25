@@ -307,6 +307,7 @@
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
     <ClInclude Include="FrayxelStandardRing.h" />
+    <ClInclude Include="FrayxelStandardFine.h" />
     <None Include="ChihayaScaling.manifest" />
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />

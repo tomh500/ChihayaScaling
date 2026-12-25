@@ -18,6 +18,7 @@ param(
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
     [switch]$FrayStandardRingOrdinary,
+    [switch]$FrayStandardAnchorOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -55,6 +56,16 @@ if ($FrayStandardRingOrdinary) {
         $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '1' -or
         (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
         throw 'FrayStandardRingOrdinary requires Quick, ModelOnly, FrayxelStandard, dx12, RING3=1 and no old Standard experiments'
+    }
+    $ComparePlus=$false
+}
+if ($FrayStandardAnchorOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $FrayStandardRingOrdinary -or
+        $env:CHIHAYA_FRAY_STANDARD_ANCHOR -ne '1' -or
+        ($env:CHIHAYA_FRAY_STANDARD_RING3 -and $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '0') -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardAnchorOrdinary requires only Standard ordinary DX12 Quick, ANCHOR=1, RING3=0 and no old experiments'
     }
     $ComparePlus=$false
 }
@@ -281,6 +292,12 @@ function Measure-Preview($exe,$name,$variant) {
                         }
                         if ($FrayStandardRingOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-v2-three-slot-converted' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
+                        }
+                        if ($FrayStandardAnchorOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-fine-anchor-converted-sync' -or
                                 $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
                                 $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
                                 $s.plus_optimizations
