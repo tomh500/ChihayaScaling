@@ -107,29 +107,44 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     constexpr const char *locales[] = {"system", "en-US", "zh-CN", "zh-TW", "ja-JP"};
     int locale = 0;
     Json appSettings = Json::object();
+    bool preferencesValid = true;
     if (!dir.empty() && !smoke) {
         try {
             if (fs::exists(preferences)) {
                 auto data = readDocument(preferences, 262144);
                 if (data.is_object()) {
                     appSettings = std::move(data);
+                } else {
+                    preferencesValid = false;
                 }
                 for (int i = 1; i < std::size(locales); ++i) {
-                    if (appSettings.value("Language", "") == locales[i]) {
+                    if (appSettings.value("Language", Json(nullptr)) == locales[i]) {
                         locale = i;
                     }
                 }
             }
         } catch (const std::exception &) {
             // Keep the system language if the settings file cannot be decoded.
+            preferencesValid = false;
         }
     }
     bool alternateTerms = appSettings.value("AlternateTerms", Json(false)) == true;
-    // 正式版缺省使用最新正式标准，开发版缺省使用工作草案；已保存的选择优先。
-    int implementationStandard = readImplementationStandard(
-        appSettings.value("ImplementationStandard", Json(nullptr)), defaultImplementationStandard());
-    // 后续任何偏好保存都必须一并带上标准，防止第二次启动隐式改变选择。
-    appSettings["ImplementationStandard"] = implementationStandard;
+    // 旧配置首次迁移保留明确选择。跨版本只清除标准覆盖，不改游戏配置。
+    bool stampChanged = appSettings.value("LastOpenedVersion", Json(nullptr)) != CHI_PROGRAM_VERSION;
+    if (stampChanged && appSettings.contains("LastOpenedVersion")) {
+        appSettings.erase("ImplementationStandard");
+    }
+    int implementationStandard = defaultImplementationStandard();
+    if (appSettings.contains("ImplementationStandard")) {
+        int saved = readImplementationStandard(appSettings.at("ImplementationStandard"), -1);
+        if (saved >= 0) {
+            implementationStandard = saved;
+        } else {
+            appSettings.erase("ImplementationStandard");
+            stampChanged = true;
+        }
+    }
+    appSettings["LastOpenedVersion"] = CHI_PROGRAM_VERSION;
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
@@ -347,8 +362,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     terminology.hide();
     ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, tr("focusStart"));
     ui::CheckBox plus(form, tr("plusAcceleration"));
-    ui::ComboBox standard(form, choices({"standard010", "standard011", "standard012", "standard013", "standardPreview"}));
-    int standardIndex = 4;
+    auto standardLabels = [] {
+        return choices({"standard010", "standard011", "standard012", "standard013", "standard014", "standardPreview"});
+    };
+    ui::ComboBox standard(form, standardLabels());
+    ui::set_item_enabled(standard, 4, false);
+    int standardIndex = 5;
     if (implementationStandard == 100) {
         standardIndex = 0;
     } else if (implementationStandard == 101) {
@@ -2135,9 +2154,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto initial = appSettings.value("InitialRenderer", Json(nullptr));
     if (initial == "dx11" || initial == "dx11-enhanced") {
         initialRenderer = int(initial != "dx11");
+        if (stampChanged && !smoke && preferencesValid && !dir.empty()) {
+            savePreference("LastOpenedVersion", CHI_PROGRAM_VERSION);
+        }
     } else if (!smoke) {
         initialRenderer = int(supportsEnhancedRenderer());
-        savePreference("InitialRenderer", engines[initialRenderer]);
+        if (preferencesValid) {
+            savePreference("InitialRenderer", engines[initialRenderer]);
+        }
     }
     autoCrop.on_click([&] {
         if (!savePreference("AutoCrop", autoCrop.checked())) {
@@ -2161,8 +2185,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     trackInputSelection(standard);
     auto changeStandard = [&](int index) {
-        Json nextProfile = snapshotProfile(false);
-        int next = 2147483647;
+        int next = 0;
         if (index == 0) {
             next = 100;
         } else if (index == 1) {
@@ -2171,7 +2194,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             next = 102;
         } else if (index == 3) {
             next = 103;
+        } else if (index == 5) {
+            next = 2147483647;
+        } else {
+            // 104 仅占位，待指定发布提交后再冻结实现。
+            standard.value(standardIndex);
+            return;
         }
+        Json nextProfile = snapshotProfile(false);
         if ((next == 100 || next == 101) && (originalPriority || changingPriority.valid())) {
             standard.value(standardIndex);
             showInfo(tr("standardPriorityActive"));
@@ -2360,7 +2390,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(foreground, choices({"focusTarget"}));
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
-        replaceLabels(standard, choices({"standard010", "standard011", "standard012", "standard013", "standardPreview"}));
+        replaceLabels(standard, standardLabels());
+        ui::set_item_enabled(standard, 4, false);
         consistency.text(tr("consistencyReport"));
         performance.text(tr("performanceReport"));
         ui::set_tooltip(standard, tr("standardNextStart"));
@@ -4098,6 +4129,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     try {
         if (mode == L"--standards") {
             std::cout << Json{{"default", defaultImplementationStandard()},
+                              {"program_version", CHI_PROGRAM_VERSION},
                               {"latest_release", 103},
                               {"draft_frayxel", "0.8.1"},
                               {"standards", Json::array({
@@ -4105,6 +4137,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
                                   {{"id", 101}, {"release", "0.1.1"}, {"fluxscale", "0.2.8"}, {"available", false}},
                                   {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 103}, {"release", "0.1.3"}, {"fluxscale", "0.2.9"}, {"available", true}},
+                                  {{"id", 104}, {"release", "0.1.4"}, {"fluxscale", "0.2.10"}, {"available", false}},
                                   {{"id", 2147483647}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
                               })}}.dump() << std::endl;
             return 0;

@@ -19,6 +19,7 @@ static const Words japanese = {
     {"standard011", "ChihayaScaling 0.1.1 標準 (FluxScale 0.2.8)"},
     {"standard012", "ChihayaScaling 0.1.2 標準 (FluxScale 0.2.9)"},
     {"standard013", "ChihayaScaling 0.1.3 標準 (FluxScale 0.2.9)"},
+    {"standard014", "ChihayaScaling 0.1.4 標準 (FluxScale 0.2.10)"},
     {"standardPreview", "プレビュー - 最新 ChihayaScaling 作業草案 (FluxScale Latest)"},
     {"engine.standardUnavailable", "このバージョンでは過去の標準をまだ完全に復元していません。0.1.2、0.1.3 またはプレビューを選んでください。"},
     {"standardNextStart", "次のセッション開始時に適用"},

@@ -38,7 +38,7 @@ inline constexpr Translation dictionary[] = {
     {"standard013","ChihayaScaling 0.1.3 standard (FluxScale 0.2.9)","ChihayaScaling 0.1.3 标准 (FluxScale 0.2.9)"},
     {"standardPreview","Preview - Latest ChihayaScaling working draft (FluxScale Latest)",
      "预览 - 最新 ChihayaScaling 工作草案中的功能 (FluxScale Latest)"},
-    // {"standard014","ChihayaScaling 0.1.4 standard (FluxScale ...)","ChihayaScaling 0.1.4 标准 (FluxScale ...)"},
+    {"standard014","ChihayaScaling 0.1.4 standard (FluxScale 0.2.10)","ChihayaScaling 0.1.4 标准 (FluxScale 0.2.10)"},
     {"engine.standardUnavailable","This historical standard has not been restored in this build.",
      "此版本尚未恢复该历史标准的完整执行链，请选择 0.1.2、0.1.3 或预览标准。"},
     {"standardNextStart","Applies when the next session starts","下次启动会话时生效"},

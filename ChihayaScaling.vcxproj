@@ -95,6 +95,8 @@
     <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'==''">$(GitHead)</BuildRevision>
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
+    <ProgramVersion>$(BuildChannel)/$(ReleaseVersion)</ProgramVersion>
+    <ProgramVersion Condition="'$(BuildChannel)'!='Release' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">$(ProgramVersion)/$(BuildRevision)</ProgramVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Development' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">Dev $(ReleaseVersion)+$(BuildRevision.Substring(0,7))</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
@@ -123,7 +125,7 @@
       <PreprocessorDefinitions>PRODUCT_NAME=\"$(TargetName)\";PRODUCT_FILE=\"$(TargetName).exe\";DISPLAY_VERSION=\"$(DisplayVersion)\";RELEASE_VERSION=$(ReleaseVersion.Replace('.',',')),0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
     <ClCompile>
-      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";DISPLAY_VERSION="$(DisplayVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";DISPLAY_VERSION="$(DisplayVersion)";CHI_PROGRAM_VERSION="$(ProgramVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -376,7 +378,7 @@
     <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;PRIVACY.txt;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
-  <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(GITHUB_ACTIONS)'!='true'">
+  <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(BuildChannel)'=='Release' and '$(GITHUB_ACTIONS)'!='true'">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -Vulkan &quot;$(ChihayaVulkan)&quot; -FsrEnabled &quot;$(FsrEnabled)&quot; -AllModels &quot;$(AllModels)&quot;" />
   </Target>
   <ImportGroup Label="ExtensionTargets">
