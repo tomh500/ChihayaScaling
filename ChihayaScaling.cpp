@@ -309,6 +309,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button create(form, tr("newProfile")), license(form, tr("license"));
     ui::Button consistency(form, tr("consistencyReport")), performance(form, tr("performanceReport"));
     consistency.hide();
+    performance.hide();
     ui::Button reset(form, tr("reset")), importFile(form, tr("import"));
     ui::Button pause(form, tr("pause")), start(form, tr("start"));
     ui::ComboBox theme(form, choices({"system", "light", "dark"}));
@@ -853,7 +854,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         showReport(0);
     });
     std::function<void()> onBadge = [&] {
-        showReport(1);
+        showReport(0);
     };
     fs::path confirmDelete;
     auto resetDelete = [&] {
@@ -903,7 +904,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (aboutLayout) {
             return 322;
         }
-        return 176;
+        return 146;
     };
     auto appIconX = [&] {
         if (compactSettings()) {
@@ -924,7 +925,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (aboutLayout) {
             return 104;
         }
-        return 120;
+        return 88;
     };
     auto iconTop = [&] {
         if (compactSettings()) {
@@ -936,7 +937,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (aboutLayout) {
             return 114;
         }
-        return 132;
+        return 116;
     };
     auto toolbar = [&] {
         bool show = section != 6;
@@ -1235,8 +1236,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             };
             label(108, 78, 280, PRODUCT_NAME, 20);
             label(108, 112, 280, DISPLAY_VERSION, 14);
-            place(consistency, 410, 96, 138);
-            place(performance, 560, 96, 138);
             place(license, 710, 96, 138);
             label(left, 162, 360, tr("appearance"), 17);
             label(right, 162, 360, tr("startBehavior"), 17);
@@ -1260,54 +1259,41 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             label(left, 608, 824, tr(lsStatus), 13);
             bottom = 656;
         } else {
-            int dy = 0;
-            if (badge && !aboutLayout) {
-                dy = 64;
-            }
-            panel(left, 72, 152 + dy, nullptr, both);
+            panel(left, 72, 152, nullptr, both);
             int mid = iconTop() + iconSize() / 2;
             label(aboutX(), mid - 32, 280, PRODUCT_NAME, 22);
             label(aboutX(), mid + 9, 280, DISPLAY_VERSION, 17);
-            int licenseY = mid - 16;
-            if (dy) {
-                licenseY = 242;
-            }
+            int licenseY = 188;
             place(license, 654, licenseY, 178);
-            if (badge && aboutLayout) {
-                place(performance, 654, licenseY + 40, 178);
-            } else if (badge) {
-                place(performance, aboutX(), licenseY, 178);
-            } else {
-                place(performance, 454, licenseY, 178);
-            }
-            panel(left, 240 + dy, 236, "appearance");
-            panel(right, 240 + dy, 236, "startBehavior");
-            field(left, 292 + dy, "language", language);
-            field(left, 334 + dy, "theme", theme);
+            panel(left, 240, 192, "appearance");
+            panel(right, 240, 192, "startBehavior");
+            field(left, 282, "language", language);
+            field(left, 320, "theme", theme);
             if (chinese || activeLocale == Locale::ja) {
-                toggleRow(left, 376 + dy, terminology);
+                toggleRow(left, 358, terminology);
             }
-            toggleRow(right, 292 + dy, focusStart);
-            toggleRow(right, 334 + dy, autoCrop);
-            field(right, 376 + dy, "countdown", countdown, 108);
-            field(right, 418 + dy, "closeAction", closeAction, 204);
-            panel(left, 492 + dy, 152, "implementationStandard", both);
-            place(standard, 40, 544 + dy, 792);
+            toggleRow(right, 282, focusStart);
+            toggleRow(right, 320, autoCrop);
+            field(right, 358, "countdown", countdown, 108);
+            field(right, 396, "closeAction", closeAction, 204);
+            panel(left, 448, 92, nullptr, both);
+            label(40, 460, 148, tr("implementationStandardShort"), 16);
+            place(standard, 196, 458, 636);
             const char *standardStatus = "standardNextStart";
             if (implementationStandard == 100) {
                 standardStatus = "engine.standardUnavailable";
             } else if (implementationStandard == 101) {
                 standardStatus = "engine.standardUnavailable";
             }
-            label(40, 588 + dy, 792, tr(standardStatus), 13);
-            panel(left, 660 + dy, 114, nullptr, both);
-            label(40, 681 + dy, 720, plus.text(), 16);
-            place(plus, 784, 676 + dy, 48);
-            label(40, 718 + dy, 792, tr("algorithmHint"), 13);
-            panel(left, 790 + dy, 118, nullptr, both);
-            label(40, 811 + dy, 710, tr("lsSetting"), 16);
-            place(lsEnabled, 784, 806 + dy, 48);
-            label(40, 848 + dy, 792, tr(lsStatus), 13);
+            label(196, 502, 636, tr(standardStatus), 13);
+            panel(left, 556, 70, nullptr, both);
+            label(40, 568, 720, plus.text(), 16);
+            place(plus, 784, 562, 48);
+            label(40, 602, 792, tr("algorithmHint"), 13);
+            panel(left, 642, 70, nullptr, both);
+            label(40, 654, 710, tr("lsSetting"), 16);
+            place(lsEnabled, 784, 648, 48);
+            label(40, 688, 792, tr(lsStatus), 13);
         }
         // Include canvas-only descriptions in NinaUI's scroll range.
         ui::column(form, {ui::fixed(endOfPage, bottom + 16)}, {0, 0});
