@@ -46,6 +46,7 @@
     <None Include="PRIVACY.txt"><Filter>资源文件</Filter></None>
     <Image Include="ChihayaScaling.png"><Filter>资源文件</Filter></Image>
     <Image Include="ComparisonEmbedded.png"><Filter>资源文件</Filter></Image>
+    <Image Include="ConsistencyEmbedded.png"><Filter>资源文件</Filter></Image>
     <ClCompile Include="VulkanOutput.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="VulkanOutput.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="VulkanFilters.h"><Filter>头文件</Filter></ClInclude>

@@ -270,6 +270,7 @@
     <None Include="PRIVACY.txt" />
     <Image Include="ChihayaScaling.png" />
     <Image Include="ComparisonEmbedded.png" />
+    <Image Include="ConsistencyEmbedded.png" />
     <ClInclude Include="VulkanOutput.h" />
     <ClInclude Include="VulkanFilters.h" />
     <ClInclude Include="VulkanGraph.h" />
