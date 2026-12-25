@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled,
-      [string]$AllModels='false')
+      [string]$AllModels='false', [string]$Output)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
@@ -62,7 +62,12 @@ foreach ($file in 'frayxel_d3d12.dll','frayxel_gpu.dll','LICENSE-Frayxel.txt','N
     $files[$file] = Join-Path $out $file
 }
 
-$zip = Join-Path $out "$name-win-x64.zip"
+if (!$Output) {
+    $root = Split-Path -Parent $out
+    $Output = Join-Path $root "packages/portable/$name-win-x64.zip"
+}
+$zip = [IO.Path]::GetFullPath($Output)
+New-Item -ItemType Directory -Path (Split-Path -Parent $zip) -Force | Out-Null
 $temp = "$zip.$([guid]::NewGuid()).tmp"
 try {
     $archive = [IO.Compression.ZipFile]::Open($temp,'Create')

@@ -22,7 +22,9 @@ if not defined builder (
     echo Install Visual Studio with MSVC v145 and MSBuild. 1>&2
     exit /b 1
 )
-"%builder%" ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64 /nologo /verbosity:minimal
+set "configuration=Release"
+for /f "delims=" %%b in ('git branch --show-current') do if /i "%%b"=="dev" set "configuration=Debug"
+"%builder%" ChihayaScaling.slnx /m /p:Configuration=%configuration% /p:Platform=x64 /nologo /verbosity:minimal
 exit /b %errorlevel%
 
 :linux
