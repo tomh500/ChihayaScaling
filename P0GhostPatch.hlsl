@@ -118,6 +118,19 @@ void p0Match(uint3 id : SV_DispatchThreadID) {
             }
         }
     }
+#ifdef P0_PATCH_REVERSE_REFINE
+    int2 reverseCoarse = back;
+    [loop] for (int y = -2; y <= 2; ++y) {
+        [loop] for (int x = -2; x <= 2; ++x) {
+            int2 d = clamp(reverseCoarse + int2(x, y), -8, 8);
+            float e = costAt(target, d, true, center, feature);
+            if (e < backError) {
+                backError = e;
+                back = d;
+            }
+        }
+    }
+#endif
     if (length(float2(back + motion)) > 2) {
         newMotion[id.xy] = 0;
         return;

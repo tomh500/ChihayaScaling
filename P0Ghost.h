@@ -423,8 +423,8 @@ int p0GhostEvidence() {
     DWORD controlLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_CONTROL", controlOption, 4);
     int control = 0;
     if (controlLength) {
-        if (controlLength != 1 || controlOption[0] < L'0' || controlOption[0] > L'4' || fixture != 1 || asynchronous) {
-            throw std::runtime_error("P0 control must be 0..4 within serial case1");
+        if (controlLength != 1 || controlOption[0] < L'0' || controlOption[0] > L'5' || fixture != 1 || asynchronous) {
+            throw std::runtime_error("P0 control must be 0..5 within serial case1");
         }
         control = controlOption[0] - L'0';
     }
@@ -494,6 +494,8 @@ int p0GhostEvidence() {
     DWORD protectionLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PROTECTION", protectionPath, 32768);
     wchar_t patchOption[2]{};
     bool patchCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PATCH", patchOption, 2) == 1 && patchOption[0] == L'1';
+    wchar_t timingOption[2]{};
+    bool timingCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_TIMING", timingOption, 2) == 1 && timingOption[0] == L'1';
     if (protectionLength) {
         if (protectionLength >= 32768 || !p0GhostProtectionInstaller || fixture != 1 || asynchronous ||
             c.model != "flyhighfg2" || net.model != "FlyHighFG2" ||
@@ -505,6 +507,9 @@ int p0GhostEvidence() {
     }
     if (patchCandidate && (!protectionLength || !p0GhostPatchPreparer)) {
         throw std::runtime_error("GPU patch requires the explicit P0 protection configuration");
+    }
+    if (timingCandidate && (!patchCandidate || !p0GhostProtectionMeasure)) {
+        throw std::runtime_error("P0 GPU timing requires the explicit patch candidate");
     }
     auto input = image(d.get(), w, h);
     Overlay overlay;
@@ -555,6 +560,8 @@ int p0GhostEvidence() {
             if (control == 1 || control == 4) {
                 // 小幅真实前景运动，不能按同位结构错误锁住。
                 x = 640 + 4 * n;
+            } else if (control == 5) {
+                x = 640 + 3 * n;
             }
             if (asynchronous) {
                 ctx->UpdateSubresource(input.texture.get(), 0, nullptr, prepared[n].data(), w * 4, 0);
@@ -576,6 +583,8 @@ int p0GhostEvidence() {
             auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
             if (control == 4) {
                 pixels = p0GhostTexturedPixels(w, h, x, u, n);
+            } else if (control == 5) {
+                pixels = p0GhostTexturedPixels(w, h, x, u, n, nullptr, 2 * n);
             }
             if (control == 2 && n == 1) {
                 // 新遮挡边界，与原首pair远处遮挡杆不同。
@@ -638,14 +647,23 @@ int p0GhostEvidence() {
                 double pair = 0;
                 double mid = 0;
                 renderer.generate(net, phase, 4, pair, mid, nullptr, false);
+                if (timingCandidate && phase == 2) {
+                    p0GhostProtectionMeasure(renderer, net, phase);
+                }
                 if (dumpFlow && n == 1 && phase == 2) {
                     p0GhostFlowSave(renderer, net, output, w, h);
                 }
                 renderer.output(true, overlay, hwnd, true);
                 auto result = p0GhostRead(renderer, w, h);
-                if (control == 4) {
+                if (control == 4 || control == 5) {
                     std::vector<float> coverage;
-                    auto truth = p0GhostTexturedPixels(w, h, 640 + phase, 48 * phase, double(phase) / 4, &coverage);
+                    double cx = 640 + phase;
+                    double vertical = 0;
+                    if (control == 5) {
+                        cx = 640 + .75 * phase;
+                        vertical = .5 * phase;
+                    }
+                    auto truth = p0GhostTexturedPixels(w, h, cx, 48 * phase, double(phase) / 4, &coverage, vertical);
                     int maximum = 0;
                     int count = 0;
                     int outside = 0;

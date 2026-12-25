@@ -338,6 +338,7 @@
     <None Include="P0GhostPatch.hlsl" />
     <ClInclude Include="P0GhostPatch12.h" />
     <ClInclude Include="P0GhostTextured.h" />
+    <ClInclude Include="P0GhostTiming12.h" />
     <ClCompile Include="Monitor.cpp" />
     <ClInclude Include="Ui.h" />
     <ClInclude Include="Monitor.h" />

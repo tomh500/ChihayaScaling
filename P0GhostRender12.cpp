@@ -59,11 +59,13 @@ void p0GhostInstallProtection(Render12 &renderer, const wchar_t *path) {
     renderer.finish();
     a.generate = std::move(candidate);
 }
+#include "P0GhostTiming12.h"
 #include "P0GhostPatch12.h"
 int p0GhostRegisterFlow = [] {
     p0GhostFlowReader = p0GhostReadArena;
     p0GhostProtectionInstaller = p0GhostInstallProtection;
     p0GhostPatchPreparer = p0GhostPreparePatch;
+    p0GhostProtectionMeasure = p0GhostMeasureProtection;
     return 0;
 }();
 }

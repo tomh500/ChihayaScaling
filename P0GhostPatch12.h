@@ -2,6 +2,15 @@
 void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     auto &a = *renderer.data;
     renderer.finish();
+    wchar_t timingOption[2]{};
+    bool timingEnabled = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_TIMING", timingOption, 2) == 1 && timingOption[0] == L'1';
+    com_ptr<ID3D12QueryHeap> queries;
+    Resource timingReadback;
+    if (timingEnabled) {
+        D3D12_QUERY_HEAP_DESC desc{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 2, 0};
+        check(a.d->CreateQueryHeap(&desc, IID_PPV_ARGS(queries.put())));
+        timingReadback = a.buffer(16, D3D12_HEAP_TYPE_READBACK, dest);
+    }
     int qw = (a.w + 3) / 4;
     int qh = (a.h + 3) / 4;
     D3D12_DESCRIPTOR_RANGE ranges[] = {
@@ -25,10 +34,19 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     fs::path shader = fs::path(path).parent_path() / "P0GhostPatch.hlsl";
     wchar_t photometric[2]{};
     bool relativeCenter = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PHOTOMETRIC", photometric, 2) == 1 && photometric[0] == L'1';
-    const D3D_SHADER_MACRO macros[] = {{"P0_PATCH_RELATIVE_CENTER", "1"}, {nullptr, nullptr}};
-    const D3D_SHADER_MACRO *options = nullptr;
+    wchar_t reverseOption[2]{};
+    bool reverseRefine = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_REVERSE", reverseOption, 2) == 1 && reverseOption[0] == L'1';
+    std::vector<D3D_SHADER_MACRO> macros;
     if (relativeCenter) {
-        options = macros;
+        macros.push_back({"P0_PATCH_RELATIVE_CENTER", "1"});
+    }
+    if (reverseRefine) {
+        macros.push_back({"P0_PATCH_REVERSE_REFINE", "1"});
+    }
+    macros.push_back({nullptr, nullptr});
+    const D3D_SHADER_MACRO *options = nullptr;
+    if (relativeCenter || reverseRefine) {
+        options = macros.data();
     }
     for (int i = 0; i < 3; ++i) {
         com_ptr<ID3DBlob> blob;
@@ -110,6 +128,9 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
         a.cmd->SetComputeRoot32BitConstants(0, 8, values, 0);
         a.cmd->SetComputeRootDescriptorTable(1, gpu(stage * 5));
         a.cmd->SetComputeRootDescriptorTable(2, gpu(stage * 5 + 3));
+        if (timingEnabled && stage == 0) {
+            a.cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+        }
         int width = qw;
         int height = qh;
         if (stage == 6) {
@@ -121,6 +142,10 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
             a.barrier(images[stage % 2]);
             a.transition(images[stage % 2], uav, readState);
         }
+    }
+    if (timingEnabled) {
+        a.cmd->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+        a.cmd->ResolveQueryData(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, timingReadback.get(), 0);
     }
     a.transition(a.frame(1 - a.current).res, readState, common);
     a.transition(a.frame(a.current).res, readState, common);
@@ -135,6 +160,15 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     a.transition(images[2], D3D12_RESOURCE_STATE_COPY_SOURCE, pixels);
     a.submit();
     a.wait(a.serial);
+    if (timingEnabled) {
+        wchar_t output[32768]{};
+        GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", output, 32768);
+        std::ofstream report(fs::path(output) / "patch-timing.json");
+        report << p0GhostGpuTime(renderer, timingReadback.get(), "matcher, confidence spread and conservative upsample GPU dispatches").dump(2);
+        if (!report) {
+            throw std::runtime_error("Cannot save P0 matcher GPU timestamp");
+        }
+    }
     void *mapped = nullptr;
     check(readback->Map(0, nullptr, &mapped));
     std::vector<float> codes(size_t(a.w) * a.h);
@@ -165,6 +199,7 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     report << Json{{"w", a.w}, {"h", a.h}, {"source_grid_step", 4}, {"source_grid_offset", 1},
                    {"valid_pixels", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
                    {"photometric_relative_center", relativeCenter},
+                   {"reverse_refine", reverseRefine},
                    {"input_explicit_common_compute_common", true},
                    {"performance_measured", false}}.dump(2);
     if (!raw || !report) {

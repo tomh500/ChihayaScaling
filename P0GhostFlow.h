@@ -8,4 +8,6 @@ using P0GhostProtectionInstaller = void (*)(Render12 &, const wchar_t *);
 inline P0GhostProtectionInstaller p0GhostProtectionInstaller = nullptr;
 using P0GhostPatchPreparer = void (*)(Render12 &, const wchar_t *);
 inline P0GhostPatchPreparer p0GhostPatchPreparer = nullptr;
+using P0GhostProtectionMeasure = void (*)(Render12 &, Network &, int);
+inline P0GhostProtectionMeasure p0GhostProtectionMeasure = nullptr;
 }

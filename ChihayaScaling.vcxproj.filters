@@ -117,6 +117,7 @@
     <None Include="P0GhostPatch.hlsl" />
     <ClInclude Include="P0GhostPatch12.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="P0GhostTextured.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="P0GhostTiming12.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Monitor.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Ui.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Monitor.h"><Filter>头文件</Filter></ClInclude>
