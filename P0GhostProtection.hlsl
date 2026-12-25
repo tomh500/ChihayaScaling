@@ -98,17 +98,12 @@ float4 p0Generate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
 
 float3 p0PatchMotion(float2 uv) {
     int2 p = clamp(int2(uv * float2(width, height)), 0, int2(width - 1, height - 1));
-    int2 q = p / 4;
-    int code = int(round(protection[q]));
+    int code = int(round(protection[p]));
     if (code < 4096) {
         return 0;
     }
     int bits = code - 4096;
     float2 motion = float2((bits & 31) - 8, (bits >> 5) - 8);
-    int2 seed = pixel(q * 4 + 1);
-    if (length(first[p].rgb - first[seed].rgb) > .08) {
-        return 0;
-    }
     return float3(motion, 1);
 }
 
@@ -123,6 +118,28 @@ bool p0PatchAtB(float2 uv) {
             float3 checked = p0PatchMotion(a);
             if (checked.z > 0 && length(checked.xy - proposal.xy) < .5 &&
                 length(sampleFrame(first, a) - sampleFrame(second, uv)) < .08) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool p0PatchTouchesA(float2 uv) {
+    [loop] for (int y = -1; y <= 1; ++y) {
+        [loop] for (int x = -1; x <= 1; ++x) {
+            if (p0PatchMotion(uv + float2(x, y) * 2 / float2(width, height)).z > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool p0PatchTouchesB(float2 uv) {
+    [loop] for (int y = -1; y <= 1; ++y) {
+        [loop] for (int x = -1; x <= 1; ++x) {
+            if (p0PatchAtB(uv + float2(x, y) * 2 / float2(width, height))) {
                 return true;
             }
         }
@@ -165,8 +182,9 @@ float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Targ
     }
     float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / internal;
     float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / internal;
-    bool rejectA = length((a - uv) * size) > 16 && p0PatchMotion(a).z > 0;
-    bool rejectB = length((b - uv) * size) > 16 && p0PatchAtB(b);
+    // bicubic反查读到的2px足迹可能越过细轮廓，不能只检查中心像素。
+    bool rejectA = length((a - uv) * size) > 16 && p0PatchTouchesA(a);
+    bool rejectB = length((b - uv) * size) > 16 && p0PatchTouchesB(b);
     bool localA = p0PatchMotion(uv).z > 0;
     bool localB = p0PatchAtB(uv);
     if (!rejectA && !rejectB && !localA && !localB) {

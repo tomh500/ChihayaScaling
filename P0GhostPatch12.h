@@ -40,10 +40,14 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     Resource images[3];
     for (int i = 0; i < 3; ++i) {
         auto format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        int width = qw;
+        int height = qh;
         if (i == 2) {
             format = DXGI_FORMAT_R32_FLOAT;
+            width = a.w;
+            height = a.h;
         }
-        D3D12_RESOURCE_DESC texture{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(qw), UINT(qh), 1, 1,
+        D3D12_RESOURCE_DESC texture{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(width), UINT(height), 1, 1,
                                    format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
         D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
         check(a.d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, uav, nullptr,
@@ -96,7 +100,13 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
         a.cmd->SetComputeRoot32BitConstants(0, 8, values, 0);
         a.cmd->SetComputeRootDescriptorTable(1, gpu(stage * 5));
         a.cmd->SetComputeRootDescriptorTable(2, gpu(stage * 5 + 3));
-        a.cmd->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
+        int width = qw;
+        int height = qh;
+        if (stage == 6) {
+            width = a.w;
+            height = a.h;
+        }
+        a.cmd->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
         if (stage < 6) {
             a.barrier(images[stage % 2]);
             a.transition(images[stage % 2], uav, readState);
@@ -104,20 +114,20 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     }
     a.barrier(images[2]);
     a.transition(images[2], uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    UINT pitch = (UINT(qw * sizeof(float)) + 255) & ~255u;
-    auto readback = a.buffer(UINT64(pitch) * qh, D3D12_HEAP_TYPE_READBACK, dest);
+    UINT pitch = (UINT(a.w * sizeof(float)) + 255) & ~255u;
+    auto readback = a.buffer(UINT64(pitch) * a.h, D3D12_HEAP_TYPE_READBACK, dest);
     D3D12_TEXTURE_COPY_LOCATION from{images[2].get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION to{readback.get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-    to.PlacedFootprint.Footprint = {DXGI_FORMAT_R32_FLOAT, UINT(qw), UINT(qh), 1, pitch};
+    to.PlacedFootprint.Footprint = {DXGI_FORMAT_R32_FLOAT, UINT(a.w), UINT(a.h), 1, pitch};
     a.cmd->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     a.transition(images[2], D3D12_RESOURCE_STATE_COPY_SOURCE, pixels);
     a.submit();
     a.wait(a.serial);
     void *mapped = nullptr;
     check(readback->Map(0, nullptr, &mapped));
-    std::vector<float> codes(size_t(qw) * qh);
-    for (int y = 0; y < qh; ++y) {
-        std::memcpy(codes.data() + size_t(y) * qw, static_cast<const BYTE *>(mapped) + size_t(y) * pitch, qw * sizeof(float));
+    std::vector<float> codes(size_t(a.w) * a.h);
+    for (int y = 0; y < a.h; ++y) {
+        std::memcpy(codes.data() + size_t(y) * a.w, static_cast<const BYTE *>(mapped) + size_t(y) * pitch, a.w * sizeof(float));
     }
     D3D12_RANGE written{0, 0};
     readback->Unmap(0, &written);
@@ -140,13 +150,13 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
         ++valid;
     }
     std::ofstream report(fs::path(output) / "patch-motion.json");
-    report << Json{{"w", qw}, {"h", qh}, {"grid_step", 4}, {"grid_offset", 1},
-                   {"valid_cells", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
+    report << Json{{"w", a.w}, {"h", a.h}, {"source_grid_step", 4}, {"source_grid_offset", 1},
+                   {"valid_pixels", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
                    {"performance_measured", false}}.dump(2);
     if (!raw || !report) {
         throw std::runtime_error("Cannot save P0 GPU patch motion evidence");
     }
-    a.mask = Texture{std::move(images[2]), qw, qh, 7};
+    a.mask = Texture{std::move(images[2]), a.w, a.h, 7};
     a.d->CreateShaderResourceView(a.mask.res.get(), nullptr,
                                  {a.views->GetCPUDescriptorHandleForHeapStart().ptr + size_t(a.stride) * 7});
 }

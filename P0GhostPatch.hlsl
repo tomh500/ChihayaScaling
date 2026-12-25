@@ -155,10 +155,33 @@ void p0Spread(uint3 id : SV_DispatchThreadID) {
 
 [numthreads(8, 8, 1)]
 void p0Pack(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= qw || id.y >= qh) {
+    if (id.x >= w || id.y >= h) {
         return;
     }
-    float4 v = oldMotion[id.xy];
+    int2 p = int2(id.xy);
+    int2 base = p / 4;
+    float3 c = colorAt(p, false);
+    float4 v = 0;
+    float best = 1e20;
+    [loop] for (int y = -1; y <= 1; ++y) {
+        [loop] for (int x = -1; x <= 1; ++x) {
+            int2 q = clamp(base + int2(x, y), 0, int2(qw - 1, qh - 1));
+            float4 candidate = oldMotion[q];
+            if (candidate.w <= .008) {
+                continue;
+            }
+            int2 seed = q * 4 + 1;
+            if (length(c - colorAt(seed, false)) > .08 ||
+                length(c - colorAt(p + int2(candidate.xy), true)) > .08) {
+                continue;
+            }
+            float distance = dot(float2(seed - p), float2(seed - p));
+            if (distance < best) {
+                best = distance;
+                v = candidate;
+            }
+        }
+    }
     float code = 0;
     if (v.w > 0) {
         code = 4096 + round(v.x) + 8 + 32 * (round(v.y) + 8);
