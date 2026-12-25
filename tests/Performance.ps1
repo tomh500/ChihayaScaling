@@ -14,7 +14,7 @@ param(
     [ValidateSet(0,1)][int]$PerformanceStandard=0,
     [guid]$RoundId=[guid]::NewGuid(),
     [ValidateSet('flyhighfg','flyhighfg2','flyhighfg2s','FrayxelStandard','FrayxelPerformance','FrayxelAI',
-        'fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
+        'fsfg-base','fsfg-lite','fsfg-pro','rife-v4.22-lite','rife-v4.26')]
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
     [switch]$LiteCo8Ordinary,
