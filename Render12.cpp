@@ -20,6 +20,7 @@ static_assert(sizeof(FxRtInput12) == 96);
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
 #include <cstring>
+#include <iostream>
 #include "FrayxelStandardRing.h"
 
 namespace chihaya {
