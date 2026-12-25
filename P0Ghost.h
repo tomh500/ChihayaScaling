@@ -46,6 +46,8 @@ static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u, int fixture,
     return pixels;
 }
 
+#include "P0GhostTextured.h"
+
 static void p0GhostParameters(int scene, int n, int fixture, int &x, int &u) {
     x = 640;
     u = 0;
@@ -421,8 +423,8 @@ int p0GhostEvidence() {
     DWORD controlLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_CONTROL", controlOption, 4);
     int control = 0;
     if (controlLength) {
-        if (controlLength != 1 || controlOption[0] < L'0' || controlOption[0] > L'3' || fixture != 1 || asynchronous) {
-            throw std::runtime_error("P0 control must be 0..3 within serial case1");
+        if (controlLength != 1 || controlOption[0] < L'0' || controlOption[0] > L'4' || fixture != 1 || asynchronous) {
+            throw std::runtime_error("P0 control must be 0..4 within serial case1");
         }
         control = controlOption[0] - L'0';
     }
@@ -550,7 +552,7 @@ int p0GhostEvidence() {
             int x = 0;
             int u = 0;
             p0GhostParameters(scene, n, fixture, x, u);
-            if (control == 1) {
+            if (control == 1 || control == 4) {
                 // 小幅真实前景运动，不能按同位结构错误锁住。
                 x = 640 + 4 * n;
             }
@@ -572,6 +574,9 @@ int p0GhostEvidence() {
                 continue;
             }
             auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
+            if (control == 4) {
+                pixels = p0GhostTexturedPixels(w, h, x, u, n);
+            }
             if (control == 2 && n == 1) {
                 // 新遮挡边界，与原首pair远处遮挡杆不同。
                 for (int y = 200; y <= 240; ++y) {
@@ -638,6 +643,39 @@ int p0GhostEvidence() {
                 }
                 renderer.output(true, overlay, hwnd, true);
                 auto result = p0GhostRead(renderer, w, h);
+                if (control == 4) {
+                    std::vector<float> coverage;
+                    auto truth = p0GhostTexturedPixels(w, h, 640 + phase, 48 * phase, double(phase) / 4, &coverage);
+                    int maximum = 0;
+                    int count = 0;
+                    int outside = 0;
+                    double error = 0;
+                    for (size_t i = 0; i < result.size(); ++i) {
+                        if (coverage[i] == 1) {
+                            ++count;
+                            for (int c = 0; c < 3; ++c) {
+                                int a = int((truth[i] >> (8 * c)) & 255);
+                                int b = int((result[i] >> (8 * c)) & 255);
+                                int d = std::abs(a - b);
+                                error += d;
+                                maximum = std::max(maximum, d);
+                            }
+                        } else if (coverage[i] == 0) {
+                            int a = result[i] & 255;
+                            int b = (result[i] >> 8) & 255;
+                            int c = (result[i] >> 16) & 255;
+                            if (std::max({a, b, c}) - std::min({a, b, c}) > 1) {
+                                ++outside;
+                            }
+                        }
+                    }
+                    emit(Json{{"kind", "textured_truth"}, {"phase", phase}, {"aa_samples", 16},
+                              {"file", p0GhostSave(output, "truth-phase" + std::to_string(phase), truth, w, h)},
+                              {"fully_covered_pixels", count}, {"foreground_max_byte_error", maximum},
+                              {"foreground_mae_bytes", error / std::max(1, count * 3)},
+                              {"colored_pixels_outside_foreground", outside},
+                              {"background_quality_verdict", "not inferred from foreground metrics"}});
+                }
                 Json metrics = p0GhostMetrics(result, w, previousX, x);
                 std::string name = "scene" + std::to_string(scene) + "-pair" + std::to_string(n - 1) +
                                    "-phase" + std::to_string(phase);

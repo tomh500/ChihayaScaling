@@ -22,13 +22,19 @@ float support(float3 c, float3 v) {
     return exp(-dot(d, d) / (.08 * .08));
 }
 float costAt(int2 p, int2 d, bool reverse, float3 center, float feature[81]) {
+    float3 targetCenter = colorAt(p + d, !reverse);
+    float3 reference = center;
+#ifdef P0_PATCH_RELATIVE_CENTER
+    // 各自中心归一消除微光照偏置，绝对中心色差仍参与匹配置信度。
+    reference = targetCenter;
+#endif
     float error = 0;
     [loop] for (int k = 0; k < 81; ++k) {
         int2 q = p + int2(k % 9 - 4, k / 9 - 4);
-        error += abs(feature[k] - support(center, colorAt(q + d, !reverse)));
+        error += abs(feature[k] - support(reference, colorAt(q + d, !reverse)));
     }
     error /= 81;
-    error += dot(abs(center - colorAt(p + d, !reverse)), float3(1, 1, 1)) / 3;
+    error += dot(abs(center - targetCenter), float3(1, 1, 1)) / 3;
     return error;
 }
 

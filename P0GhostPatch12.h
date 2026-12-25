@@ -23,10 +23,17 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     Pipeline kernels[3];
     const char *names[] = {"p0Match", "p0Spread", "p0Pack"};
     fs::path shader = fs::path(path).parent_path() / "P0GhostPatch.hlsl";
+    wchar_t photometric[2]{};
+    bool relativeCenter = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PHOTOMETRIC", photometric, 2) == 1 && photometric[0] == L'1';
+    const D3D_SHADER_MACRO macros[] = {{"P0_PATCH_RELATIVE_CENTER", "1"}, {nullptr, nullptr}};
+    const D3D_SHADER_MACRO *options = nullptr;
+    if (relativeCenter) {
+        options = macros;
+    }
     for (int i = 0; i < 3; ++i) {
         com_ptr<ID3DBlob> blob;
         errors = nullptr;
-        auto hr = D3DCompileFromFile(shader.c_str(), nullptr, nullptr, names[i], "cs_5_0",
+        auto hr = D3DCompileFromFile(shader.c_str(), options, nullptr, names[i], "cs_5_0",
                                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.put(), errors.put());
         if (errors && FAILED(hr)) {
             fprintf(stderr, "%s\n", static_cast<const char *>(errors->GetBufferPointer()));
@@ -152,6 +159,7 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     std::ofstream report(fs::path(output) / "patch-motion.json");
     report << Json{{"w", a.w}, {"h", a.h}, {"source_grid_step", 4}, {"source_grid_offset", 1},
                    {"valid_pixels", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
+                   {"photometric_relative_center", relativeCenter},
                    {"performance_measured", false}}.dump(2);
     if (!raw || !report) {
         throw std::runtime_error("Cannot save P0 GPU patch motion evidence");
