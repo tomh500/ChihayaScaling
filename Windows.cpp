@@ -1025,6 +1025,36 @@ static LRESULT CALLBACK mainResizeProc(HWND h, UINT msg, WPARAM w, LPARAM l, UIN
         return result;
     }
     const auto flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    HWND form = reinterpret_cast<HWND>(id);
+    HWND settings = reinterpret_cast<HWND>(data);
+    if (GetPropW(form, L"ChihayaDraftUi")) {
+        auto place = [&](HWND child, int x, int y, int w, int height, bool resize) {
+            UINT childFlags = flags;
+            if (!resize) {
+                childFlags |= SWP_NOSIZE;
+            }
+            RECT current{};
+            if (GetWindowRect(child, &current)) {
+                MapWindowPoints(nullptr, h, reinterpret_cast<POINT *>(&current), 2);
+                if (current.left == x && current.top == y) {
+                    childFlags |= SWP_NOMOVE;
+                }
+                if (current.right - current.left == w && current.bottom - current.top == height) {
+                    childFlags |= SWP_NOSIZE;
+                }
+            }
+            if ((childFlags & (SWP_NOMOVE | SWP_NOSIZE)) == (SWP_NOMOVE | SWP_NOSIZE)) {
+                return;
+            }
+            SetWindowPos(child, nullptr, x, y, w, height, childFlags);
+        };
+        // 水平拖动时表单宽度固定，避免重复触发子窗尺寸和布局更新。
+        place(form, px(192) + (client.right - px(1080)) / 2, 0, px(888),
+              std::max(1, int(client.bottom) - px(40)), true);
+        place(settings, px(8), client.bottom - px(54), 0, 0, false);
+        InvalidateRect(h, nullptr, FALSE);
+        return result;
+    }
     SetWindowPos(reinterpret_cast<HWND>(id), nullptr, px(192) + (client.right - px(1080)) / 2, 0, px(888),
                  std::max(1, int(client.bottom) - px(40)), flags);
     SetWindowPos(reinterpret_cast<HWND>(data), nullptr, px(8), client.bottom - px(54), 0, 0, flags | SWP_NOSIZE);
