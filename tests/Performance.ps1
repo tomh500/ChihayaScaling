@@ -20,6 +20,7 @@ param(
     [switch]$LiteCo8Ordinary,
     [switch]$LiteSpatialOrdinary,
     [switch]$BaseX8Ordinary,
+    [switch]$LiteEnhancedOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -76,6 +77,15 @@ if ($BaseX8Ordinary) {
         throw 'BaseX8Ordinary requires Quick, ModelOnly, FsfgHeight 240, dx11 and BASE_DX11_X8_NORMAL=1'
     }
     $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($LiteEnhancedOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11-enhanced' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $LiteSpatialOrdinary -or $BaseX8Ordinary -or
+        $env:CHIHAYA_LITE_ENHANCED_SPATIAL -ne '1') {
+        throw 'LiteEnhancedOrdinary requires only fsfg-lite ordinary DX11 Enhanced, Quick, and ENHANCED_SPATIAL=1'
+    }
     $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
@@ -316,6 +326,10 @@ function Measure-Preview($exe,$name,$variant) {
                         if ($BaseX8Ordinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.base_x8_nodes -ne 26 -or
                                 $s.plus_optimizations -or $s.generation.model -ne 'fsfg-base'
+                        }
+                        if ($LiteEnhancedOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_enhanced_nodes -ne 17 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-lite'
                         }
                         if ($LiteSpatialOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or

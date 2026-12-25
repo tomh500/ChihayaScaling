@@ -2360,6 +2360,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (net.model == "fsfg-lite") {
                     int nodes = 0;
                     int spatial = 0;
+                    int enhanced = 0;
                     for (const auto &step : net.plan) {
                         if (step.shader == liteCo8Kernel) {
                             ++nodes;
@@ -2367,9 +2368,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                         if (step.shader == liteSpatialKernel) {
                             ++spatial;
                         }
+                        if (step.shader == liteEnhancedKernel) {
+                            ++enhanced;
+                        }
                     }
                     report["generation"]["lite_co8_nodes"] = nodes;
                     report["generation"]["lite_spatial_nodes"] = spatial;
+                    report["generation"]["lite_enhanced_nodes"] = enhanced;
                 }
                 if (net.model == "fsfg-base") {
                     int nodes = 0;
@@ -3590,10 +3595,13 @@ int testConvolutionCandidate(int mode) {
         throw std::runtime_error("Lite candidate requires the verified RTX 5070");
     }
     const char *model = "fsfg-lite";
+    const char *backend = "dx11";
     if (mode == 2) {
         model = "fsfg-base";
+    } else if (mode == 3) {
+        backend = "dx11-enhanced";
     }
-    Config c(Json{{"fg", true}, {"model", model}, {"renderer", "dx11"},
+    Config c(Json{{"fg", true}, {"model", model}, {"renderer", backend},
                   {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
                   {"static_hud", true}, {"anchor", "contours"}, {"contrail", "off"},
                   {"pin", true}, {"autotune", false}, {"adaptive", false},
@@ -3614,11 +3622,17 @@ int testConvolutionCandidate(int mode) {
         expectedNodes = 26;
         option = L"CHIHAYA_BASE_DX11_X8_NORMAL";
         name = "base-x8";
+    } else if (mode == 3) {
+        selected = liteEnhancedKernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_ENHANCED_SPATIAL";
+        name = "enhanced-spatial";
     }
     // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
     if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0") ||
-        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0")) {
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_ENHANCED_SPATIAL", L"0")) {
         throw std::runtime_error("Cannot isolate Lite candidate");
     }
     if (!SetEnvironmentVariableW(option, L"0")) {
@@ -3641,7 +3655,7 @@ int testConvolutionCandidate(int mode) {
             ++nodes;
         }
     }
-    emit(Json{{"kind", "scope"}, {"model", c.model}, {"renderer", "dx11"},
+    emit(Json{{"kind", "scope"}, {"model", c.model}, {"renderer", c.renderer},
                {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
                {"internal_w", candidate.width}, {"internal_h", candidate.height},
                {"weight_hash", candidate.weightHash}, {"plus", false},

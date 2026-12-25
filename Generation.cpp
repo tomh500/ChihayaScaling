@@ -291,6 +291,17 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == liteEnhancedKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 3) / 4;
+            step.z = (p.count + 3) / 4;
+            if (mode == convolutionKernel) {
+                step.shader = liteEnhancedKernel;
+                step.z = p.count / 8;
+            }
+            return;
+        }
         if (step.candidate == baseX8Kernel) {
             step.shader = mode;
             step.x = (p.w + 31) / 32;
@@ -406,7 +417,7 @@ void selectKernel(Network &net, int mode) {
         } else if (step.shader == r3UnitKernel) {
             ++net.r3UnitNodes;
         } else if (step.shader != liteCo8Kernel && step.shader != liteSpatialKernel &&
-                   step.shader != baseX8Kernel) {
+                   step.shader != baseX8Kernel && step.shader != liteEnhancedKernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -895,9 +906,22 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     int liteCo8 = 0;
     int liteSpatial = 0;
     int baseX8 = 0;
+    int liteEnhanced = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
                    sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488";
+        if (!cfg.plusOptimizations && !litePair && cfg.implementationStandard == 2147483647 &&
+            cfg.renderer == "dx11-enhanced" && cfg.factor == 2 && !cfg.autotune &&
+            !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            cfg.staticHud && cfg.anchor == "contours" && experiment(L"CHIHAYA_LITE_ENHANCED_SPATIAL") &&
+            sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            fileHash(path / "graph.json") == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            fileHash(path / "manifest.json") == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            // 单独核实 Enhanced 组合，不扩展已达标 DX11 的准入或重用其管线。
+            liteEnhanced = 1;
+        }
         if (!cfg.plusOptimizations && !litePair &&
             cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11" &&
             cfg.factor == 2 && !cfg.autotune && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
@@ -1040,7 +1064,10 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         } else if (shader == convolutionKernel) {
             args.count = out.c;
             net.plan.push_back({shader, (out.w + 31) / 32, (out.h + 7) / 8, (out.c + 3) / 4, {}, args});
-            if (baseX8 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+            if (liteEnhanced == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                out.w % 2 == 0 && out.h % 2 == 0 && out.c % 8 == 0 && args.param == 0) {
+                net.plan.back().candidate = liteEnhancedKernel;
+            } else if (baseX8 == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.c % 4 == 0 && args.slope >= 0) {
                 net.plan.back().candidate = baseX8Kernel;
             } else if (liteSpatial == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
