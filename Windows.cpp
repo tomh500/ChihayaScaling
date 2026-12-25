@@ -1232,7 +1232,7 @@ bool showBadge(ui::Window &win, bool visible, int layout, int offset, bool dark,
     if (layout) {
         return aboutImage(win, visible, IDR_QUALIFICATION, 134, 114 - offset, 104, 104, dark, &action);
     }
-    return aboutImage(win, visible, IDR_QUALIFICATION, 667, 80 - offset, 152, 152, dark, &action);
+    return aboutImage(win, visible, IDR_QUALIFICATION, 689, 80 - offset, 108, 108, dark, &action);
 }
 // DWM excludes the invisible resize border, matching WGC's physical pixel origin.
 std::optional<CropRect> detectClient(HWND hwnd, int w, int h) {
