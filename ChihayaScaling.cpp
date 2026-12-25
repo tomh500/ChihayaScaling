@@ -3776,6 +3776,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--quality-lite-dx12") {
             return testConvolutionCandidate(4);
         }
+        if (mode == L"--quality-base-direct-lds") {
+            return testConvolutionCandidate(5);
+        }
         if (mode == L"--quality-rife426-scene") {
             return testRife426Quality(1);
         }
@@ -3791,7 +3794,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         return mainWindow(mode == L"--smoke");
     } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
-        if (mode == L"--quality-lite-dx12" || mode == L"--quality-lite-enhanced" || mode == L"--quality-base-x8" ||
+        if (mode == L"--quality-base-direct-lds" || mode == L"--quality-lite-dx12" ||
+            mode == L"--quality-lite-enhanced" || mode == L"--quality-base-x8" ||
             mode == L"--quality-lite-spatial" || mode == L"--quality-lite-co8" ||
             mode == L"--quality-rife426" || mode == L"--quality-rife426-scene" ||
             mode == L"--quality-rife426-scene-rounding") {

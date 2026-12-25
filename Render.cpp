@@ -2383,12 +2383,17 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
                 if (net.model == "fsfg-base") {
                     int nodes = 0;
+                    int direct = 0;
                     for (const auto &step : net.plan) {
                         if (step.shader == baseX8Kernel) {
                             ++nodes;
                         }
+                        if (step.shader == baseDirectLdsKernel) {
+                            ++direct;
+                        }
                     }
                     report["generation"]["base_x8_nodes"] = nodes;
+                    report["generation"]["base_direct_lds_nodes"] = direct;
                 }
                 if (net.renderMode > 0) {
                     report["generation"]["render_mode"] = net.renderMode;
@@ -3601,7 +3606,7 @@ int testConvolutionCandidate(int mode) {
     }
     const char *model = "fsfg-lite";
     const char *backend = "dx11";
-    if (mode == 2) {
+    if (mode == 2 || mode == 5) {
         model = "fsfg-base";
     } else if (mode == 3) {
         backend = "dx11-enhanced";
@@ -3639,13 +3644,19 @@ int testConvolutionCandidate(int mode) {
         expectedNodes = 17;
         option = L"CHIHAYA_LITE_DX12_SPATIAL";
         name = "dx12-spatial";
+    } else if (mode == 5) {
+        selected = baseDirectLdsKernel;
+        expectedNodes = 26;
+        option = L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL";
+        name = "base-direct-lds";
     }
     // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
     if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_X8_NORMAL", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_LITE_ENHANCED_SPATIAL", L"0") ||
-        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX12_SPATIAL", L"0")) {
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX12_SPATIAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL", L"0")) {
         throw std::runtime_error("Cannot isolate Lite candidate");
     }
     if (!SetEnvironmentVariableW(option, L"0")) {
@@ -3672,11 +3683,31 @@ int testConvolutionCandidate(int mode) {
                {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
                {"internal_w", candidate.width}, {"internal_h", candidate.height},
                {"weight_hash", candidate.weightHash}, {"plus", false},
+               {"stable_weight_hash", stable.weightHash},
                {"candidate", name}, {"stable_candidate_nodes", oldNodes}, {"candidate_nodes", nodes},
                {"max_abs_limit", 0.00001}, {"models_executed", Json::array({c.model})},
                {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
+    int differentWeights = stable.weightHash != candidate.weightHash;
+    if (mode == 5) {
+        // 新 pack 只附加重排副本，canonical hash 必然变化；原始三文件仍由准入逐项核验。
+        if (!SetEnvironmentVariableW(option, L"0")) {
+            throw std::runtime_error("Cannot select original Base weights");
+        }
+        auto original = loadNetwork(nullptr, w, h, c, &gpu);
+        if (!SetEnvironmentVariableW(option, L"1")) {
+            throw std::runtime_error("Cannot select packed Base weights");
+        }
+        auto packed = loadNetwork(nullptr, w, h, c, &gpu);
+        differentWeights = packed.rawWeights.size() <= original.rawWeights.size();
+        if (!differentWeights) {
+            differentWeights = std::memcmp(original.rawWeights.data(), packed.rawWeights.data(),
+                                            original.rawWeights.size() * sizeof(float)) != 0;
+        }
+        emit(Json{{"kind", "pack-prefix"}, {"original_floats", original.rawWeights.size()},
+                  {"packed_floats", packed.rawWeights.size()}, {"original_unchanged", !differentWeights}});
+    }
     if (oldNodes != 0 || nodes != expectedNodes || stable.plan.size() != candidate.plan.size() ||
-        stable.weightHash != candidate.weightHash) {
+        differentWeights) {
         throw std::runtime_error("Lite candidate did not select the exact changed nodes");
     }
     auto a = image(d.get(), w, h);

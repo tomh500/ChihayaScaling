@@ -93,6 +93,8 @@
     <None Include="GenerationLiteSpatial.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationBaseCandidate.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationLiteEnhanced.hlsl"><Filter>源文件</Filter></None>
+    <None Include="GenerationBaseDirectLds.hlsl"><Filter>源文件</Filter></None>
+    <ClInclude Include="GenerationBaseDirectLds.h"><Filter>头文件</Filter></ClInclude>
     <None Include="nina.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Lanczos.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Transfer.cpp"><Filter>源文件</Filter></None>
