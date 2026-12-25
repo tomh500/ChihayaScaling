@@ -604,6 +604,14 @@ int hostSession(Channel& c) {
     }
     // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
     // 只在本子进程中泵消息，等待有上限，父进程仍保留超时回收。
+    if (wgcReports && started && c.stop) {
+        // 停止可能跳过本轮 readReport。按已收到的最新状态决定是否再切换输出。
+        readReport(previous);
+        if (previous.error) {
+            return InitFailed;
+        }
+        r = previous;
+    }
     if (started && c.stop && alive(hwnd, c.pid) && previous.status == 2) {
         c.shutdownStage = 1;
         activate(hwnd);
