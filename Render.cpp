@@ -1895,6 +1895,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         }
         double slept = 0;
         int before = generated;
+        bool missedMid = false;
+        bool probeMid = false;
         bool drain = staged && havePair && recovery.direct(surface, age, dt, dropped);
         surface = 0;
         // FlyHigh 有帧对时需要先判切镜，Frayxel 独立插帧时只对真实帧执行一次重建。
@@ -1940,6 +1942,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                         if (ms > 0.9 && ms < 90) {
                             if (pacingMode) {
                                 even.observeDisplay(ms);
+                                even.refresh(arrival, cadence.decoded);
                                 displayMs = even.tick;
                                 if (even.previousTick > 0 && std::abs(even.previousTick / displayMs - 1.) > 0.1) {
                                     guard.resetTiming();
@@ -1966,6 +1969,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 factor = 1;
                 if (!changed || even.grid) {
                     factor = autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
+                    if (pacingMode && even.probeDue(arrival, factor, cadence.budgetMs(), std::min(hz, target))) {
+                        probeMid = true;
+                        factor = 2;
+                    }
                 }
                 if (displayMs > 0 && c.halfFast) {
                     double ticks = cadence.budgetMs() / displayMs;
@@ -2003,6 +2010,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                             factor = 1;
                         }
                     }
+                }
+                if (pacingMode) {
+                    factor = std::max(1, factor - even.penalty - even.strainPenalty);
                 }
                 pacedFactor = factor;
             } else if (c.adaptive) {
@@ -2076,20 +2086,32 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     }
                 }
                 if (!available) {
+                    if (even.delayTarget > even.delay + 1.) {
+                        even.exemptUntil = std::max(even.exemptUntil, arrival + even.delay + 2 * cadence.decoded);
+                    }
                     factor = 1;
                 }
             }
-            bool sample = factor > 1 && pairSamples++ % 5 == 0;
+            bool sample = factor > 1 && (probeMid || pairSamples++ % 5 == 0);
             for (int i = 1; i < factor; ++i) {
                 double due = interval * i * spread / factor;
                 if (even.grid && i > 1 && slots[i] < milliseconds()) {
+                    if (slots[i] > 0) {
+                        missedMid = true;
+                    }
                     continue;
                 }
                 double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
                 if (!even.grid && i > 1 && work > interval * i / factor) {
+                    if (pacingMode) {
+                        missedMid = true;
+                    }
                     continue;
                 }
                 if (!even.grid && work + age > period * 1.1) {
+                    if (pacingMode && generated > before) {
+                        missedMid = true;
+                    }
                     if (generated == before) {
                         ++guard.bypassed;
                     }
@@ -2125,6 +2147,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (even.grid) {
                     double wait = milliseconds();
                     if (wait >= endAt) {
+                        missedMid = true;
                         break;
                     }
                     if (!slots[i]) {
@@ -2132,11 +2155,22 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     }
                     waitMs(timer.get(), slots[i] - wait);
                     slept += milliseconds() - wait;
-                    if (inactive() || stop.stop_requested() || milliseconds() >= endAt) {
+                    if (inactive() || stop.stop_requested()) {
+                        break;
+                    }
+                    if (milliseconds() >= endAt) {
+                        missedMid = true;
                         break;
                     }
                 }
                 present(middle);
+                if (pacingMode) {
+                    if (probeMid) {
+                        even.probeSubmitted(previousSubmit);
+                    }
+                    even.control(previousSubmit, presentTimes.back(), missedMid);
+                    missedMid = false;
+                }
                 if (i == 1 && net.pairSlices > 1) {
                     ++pairsSliced;
                 }
@@ -2170,6 +2204,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
             }
             present(a);
+            if (pacingMode) {
+                even.control(previousSubmit, presentTimes.back(), missedMid);
+            }
         }
         // 主动等待与实际工作分开统计。只捕获时没有渲染工作。
         double cost = 0;
@@ -2444,6 +2481,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     report["pacer"]["dispatch"] = pacingMode;
                     report["pacer"]["even_grid"] = even.grid;
                     report["pacer"]["delay_ms"] = even.delay;
+                    report["pacer"]["penalty"] = even.penalty;
+                    report["pacer"]["strain_penalty"] = even.strainPenalty;
                 }
             }
             if (c.frayxel) {

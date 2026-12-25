@@ -1161,6 +1161,92 @@ int autoFactor(double period, double displayMs, double limitHz, double pair, dou
     }
     return factor;
 }
+// 同步宿主以一次 Present 的阻塞时间近似显示服务时间，排除主动等待及源帧间隔。
+void EvenPacer::control(double now, double service, bool missed) {
+    if (lastControl < 0) {
+        lastPenalty = now;
+    } else {
+        double k = std::exp((lastControl - now) / 300.);
+        pressure *= k;
+        strain *= k;
+    }
+    lastControl = now;
+    if (tick > 0 && service > 1.5 * tick) {
+        stallLoad = stallLoad * std::exp((lastStall - now) / 2000.) + 1.;
+        lastStall = now;
+    }
+    // 同一次呈现前过期的多个已排定相位只记一次。漏采、未排入网格的相位均不计。
+    bool stalled = now - lastStall < 20 && (stallLoad < 4 || now < hostUntil);
+    if (missed && now >= exemptUntil && !stalled) {
+        pressure += 1.;
+    }
+    if (tick > 0 && service > 1.7 * tick) {
+        strain += 2. * service / 300.;
+        lastStrain = now;
+    }
+    if (strain > 1.2) {
+        strainPenalty = 1;
+    }
+    if (strainPenalty && now - lastStrain >= 500) {
+        strainPenalty = 0;
+        strain = 0;
+    }
+    if (penalty && now - lastPenalty > 2000 && stallLoad >= std::max(0.7 * stallAtPenalty, 2.)) {
+        penalty = 0;
+        pressure = 0;
+        lastPenalty = now;
+        hostUntil = now + 30000;
+    }
+    if (pressure > 1.2 && penalty < 3 && now - lastPenalty > 500) {
+        int step = 1;
+        if (pressure > 3) {
+            step = 2;
+        }
+        penalty = std::min(3, penalty + step);
+        lastPenalty = now;
+        penaltyTick = tick;
+        pressure = 0;
+        stallAtPenalty = stallLoad;
+    } else if (penalty && pressure < 0.15 && now - lastPenalty > 6000) {
+        --penalty;
+        lastPenalty = now;
+    }
+}
+
+void EvenPacer::refresh(double now, double pairMs) {
+    if (!grid || !(tick > 0)) {
+        return;
+    }
+    // 同步网格每次按当前 tick 排期。降频前的旧网格还可能留下一个将来的时隙。
+    bool tooFast = previousTick > 0 && tick > 1.05 * previousTick;
+    if (tooFast) {
+        next = 0;
+        exemptUntil = std::max(exemptUntil, now + delay + 2 * pairMs);
+    }
+    if (tooFast || (penalty && std::abs(penaltyTick / tick - 1.) > 0.1)) {
+        penalty = 0;
+        pressure = 0;
+    }
+}
+
+bool EvenPacer::probeDue(double now, int factor, double period, double limitHz) {
+    if (factor > 1 || !probeAt) {
+        probeGap = 2500;
+        probeAt = now + probeGap;
+        return false;
+    }
+    if (grid || penalty || strainPenalty || now < probeAt) {
+        return false;
+    }
+    // 只探测计算耗时造成的拒绝，保持显示容量和帧率上限。
+    return autoFactor(period, tick, limitHz, 0, 0) >= 2;
+}
+
+void EvenPacer::probeSubmitted(double now) {
+    probeGap = std::min(20000., 2 * probeGap);
+    probeAt = now + probeGap;
+}
+
 void EvenPacer::observeDisplay(double ms) {
     previousTick = tick;
     if (!(ms > 0.9 && ms < 90)) {
@@ -1208,6 +1294,7 @@ bool EvenPacer::vote(const Cadence& source, int factor, double limit, double hz)
         votes = 0;
         grid = want;
         stamp = late = delay = next = 0;
+        delayTarget = 0;
         waits.clear();
         return true;
     }
@@ -1246,12 +1333,12 @@ bool EvenPacer::advance(double now, double dt, bool pair, double work) {
         std::copy(waits.begin(), waits.end(), sorted);
         size_t k = size_t(std::round((waits.size() - 1) * 0.95));
         std::nth_element(sorted, sorted + k, sorted + waits.size());
-        double target = std::min(35., sorted[k] + work);
+        delayTarget = std::min(35., sorted[k] + work);
         double rise = 0.25;
-        if (target - delay > 6) {
+        if (delayTarget - delay > 6) {
             rise = 1.;
         }
-        delay += std::clamp(target - delay, -0.25, rise);
+        delay += std::clamp(delayTarget - delay, -0.25, rise);
     }
     return stepped && pair;
 }

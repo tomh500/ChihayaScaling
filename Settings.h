@@ -202,6 +202,15 @@ struct EvenPacer {
     double tick = 0, previousTick = 0, pendingTick = 0;
     int slowTicks = 0, votes = 0;
     bool grid = false;
+    int penalty = 0, strainPenalty = 0;
+    double pressure = 0, strain = 0, stallLoad = 0, stallAtPenalty = 0;
+    double lastControl = -1, lastPenalty = 0, lastStall = -100, lastStrain = 0;
+    double exemptUntil = 0, hostUntil = 0, penaltyTick = 0, delayTarget = 0;
+    double probeAt = 0, probeGap = 2500;
+    bool probeDue(double now, int factor, double period, double limitHz);
+    void probeSubmitted(double now);
+    void control(double now, double service, bool missed);
+    void refresh(double now, double pairMs);
     void observeDisplay(double ms);
     bool vote(const Cadence& source, int factor, double limit, double hz);
     bool advance(double now, double dt, bool pair, double work);
