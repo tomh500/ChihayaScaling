@@ -195,6 +195,18 @@ struct Cadence {
     double budgetMs() const;
 };
 int autoFactor(double period, double displayMs, double limitHz, double pair, double mid);
+// FlyHigh 75edb9a。只由草案的同步 Pacer 会话持有，时刻和时长均为毫秒。
+struct EvenPacer {
+    std::deque<double> waits;
+    double stamp = 0, late = 0, delay = 0, next = 0;
+    double tick = 0, previousTick = 0, pendingTick = 0;
+    int slowTicks = 0, votes = 0;
+    bool grid = false;
+    void observeDisplay(double ms);
+    bool vote(const Cadence& source, int factor, double limit, double hz);
+    bool advance(double now, double dt, bool pair, double work);
+    double slot(double start, double step);
+};
 std::pair<int, int> motionSize(int w, int h, bool fast, int internal);
 std::vector<unsigned char> protectionMask(const Json& regions, int w, int h);
 // Render guard, matching FluxScale engine/render/guard.rs.

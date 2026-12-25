@@ -44,6 +44,65 @@ void check(HRESULT hr, const char *error = "engine.gpuError") {
     }
 }
 
+static bool pacerFile(const fs::path &path, std::string_view expected) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+        return false;
+    }
+    auto size = input.tellg();
+    if (size <= 0 || size > 64 * 1024 * 1024) {
+        return false;
+    }
+    std::string bytes(size_t(size), '\0');
+    input.seekg(0);
+    return input.read(bytes.data(), std::streamsize(size)) && sha256(bytes) == expected;
+}
+
+// 只在建图时核对随包文件，FSFG 的训练步数由建图代码核对。
+static int draftPacer(const Config &c, const Network &net) {
+    if (c.implementationStandard != 2147483647 || !c.fg || !c.pacer || c.captureOnly ||
+        c.frayxel || c.fsrGenerate || c.model != net.model) {
+        return 0;
+    }
+    wchar_t exe[32768];
+    DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!n || n >= 32768) {
+        return 0;
+    }
+    auto path = fs::path(exe).parent_path() / "models" / net.model;
+    int model = 0;
+    if (net.model == "fsfg-lite") {
+        if (pacerFile(path / "motion.bin", "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488") &&
+            pacerFile(path / "graph.json", "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F") &&
+            pacerFile(path / "manifest.json", "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161")) {
+            model = 1;
+        }
+    } else if (net.model == "fsfg-base") {
+        if (pacerFile(path / "motion.bin", "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C") &&
+            pacerFile(path / "graph.json", "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835") &&
+            pacerFile(path / "manifest.json", "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E")) {
+            model = 2;
+        }
+    } else if (net.model == "fsfg-pro") {
+        if (pacerFile(path / "motion.bin", "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16") &&
+            pacerFile(path / "graph.json", "D79AC2B424E6A6C33C2076C3E06EAAF9528B461C9B3266DA038584F4FCBC342F") &&
+            pacerFile(path / "manifest.json", "F5412D6D37DFFA81B7D0FEA8C95B8902A756A8A40B5C74FA9D7E5EA25A59C17A")) {
+            model = 3;
+        }
+    }
+    if (!model) {
+        return 0;
+    }
+    if (c.renderer == "dx11") {
+        return 10 + model;
+    } else if (c.renderer == "dx11-enhanced") {
+        return 20 + model;
+    } else if (c.renderer == "dx12") {
+        return 30 + model;
+    }
+    return 0;
+}
+
 // Three timestamps separate motion estimation from the first generated frame.
 // Query results arrive later. Never stall capture for timing data.
 struct FrameTime {
@@ -1654,6 +1713,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     auto start = Clock::now(), focus = start, observe = start, lastFrame = start;
     auto timer = frameTimer();
     Cadence cadence;
+    int pacingMode = draftPacer(c, net);
+    EvenPacer even;
     double displayMs = 0, lastArrival = 0, lastPointer = 0;
     DXGI_FRAME_STATISTICS previousStats{};
     const bool direct = native && c.fg && !c.frayxel && !cross && !c.dxgi && !c.hdr && !c.pacer;
@@ -1708,6 +1769,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 output12->commitModel();
             }
             net = std::move(*pendingGraph);
+            pacingMode = draftPacer(next, net);
+            even = {};
             pendingGraph.reset();
             havePair = false;
             meter = {};
@@ -1764,6 +1827,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             }
             paused = false;
             resumeAfter = milliseconds();
+            even = {};
             resetHistory();
             havePair = false;
             previousSubmit = 0;
@@ -1846,23 +1910,40 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         previousSkipped = skipped;
         double arrival = milliseconds();
         double age = std::max(0., arrival - cap.pts);
-        if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
+        bool missing = pacingMode && havePair && dropped > 0 && dt >= 1 && dt <= 150;
+        if (missing) {
+            // 漏采只中断图像历史，时钟仍走完整时间跨度。
+            resetHistory();
+            havePair = false;
+            guard.resetTiming();
+        } else if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
             if (havePair) {
                 resetHistory();
             }
             havePair = false;
             guard.resetTiming();
             budget.credit = 0;
-            cadence = {};
+            if (!even.grid) {
+                cadence = {};
+                displayMs = 0;
+            } else {
+                displayMs = even.tick;
+            }
             pastHalf = 0;
             previousStats = {};
-            displayMs = 0;
         }
         double tolerance = 1.;
         if (!c.responsive) {
             tolerance = 1.4;
         }
         double period = guard.sample(dt, dropped) * tolerance;
+        double captureStep = dt;
+        if (c.arrival) {
+            captureStep = arrival - lastArrival;
+        }
+        if (even.grid && !havePair) {
+            even.advance(arrival, captureStep, false, 0);
+        }
         double slept = 0;
         int before = generated;
         bool drain = staged && havePair && recovery.direct(surface, age, dt, dropped);
@@ -1895,20 +1976,27 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 factor = recovery.limit(factor);
             }
             if (c.pacer) {
-                double captureDt = dt;
-                if (c.arrival) {
-                    captureDt = arrival - lastArrival;
-                }
-                bool changed = cadence.push(captureDt / (1. + dropped), arrival - lastArrival);
+                bool changed = cadence.push(captureStep / (1. + dropped), arrival - lastArrival);
                 // Use refresh counts, since two presents may span many display ticks.
                 DXGI_FRAME_STATISTICS stats{};
-                if (chain && SUCCEEDED(chain->GetFrameStatistics(&stats))) {
+                HRESULT statsResult = E_FAIL;
+                if (chain) {
+                    statsResult = chain->GetFrameStatistics(&stats);
+                }
+                if (SUCCEEDED(statsResult)) {
                     auto ticks = stats.SyncQPCTime.QuadPart - previousStats.SyncQPCTime.QuadPart;
                     if (previousStats.SyncQPCTime.QuadPart && ticks > 0 &&
                         stats.SyncRefreshCount > previousStats.SyncRefreshCount) {
                         double ms = milliseconds(ticks) / (stats.SyncRefreshCount - previousStats.SyncRefreshCount);
                         if (ms > 0.9 && ms < 90) {
-                            if (displayMs) {
+                            if (pacingMode) {
+                                even.observeDisplay(ms);
+                                displayMs = even.tick;
+                                if (even.previousTick > 0 && std::abs(even.previousTick / displayMs - 1.) > 0.1) {
+                                    guard.resetTiming();
+                                    pastHalf = 0;
+                                }
+                            } else if (displayMs) {
                                 displayMs = displayMs * 0.8 + ms * 0.2;
                             } else {
                                 displayMs = ms;
@@ -1918,9 +2006,16 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     previousStats = stats;
                 } else {
                     previousStats = {};
+                    if (pacingMode && FAILED(statsResult)) {
+                        // 不支持统计时沿用原估计，只有设备确实丢失才交回 worker 重建。
+                        if (statsResult == DXGI_ERROR_DEVICE_REMOVED || statsResult == DXGI_ERROR_DEVICE_RESET ||
+                            statsResult == DXGI_ERROR_DEVICE_HUNG) {
+                            throw std::runtime_error("engine.lost");
+                        }
+                    }
                 }
                 factor = 1;
-                if (!changed) {
+                if (!changed || even.grid) {
                     factor = autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
                 }
                 if (displayMs > 0 && c.halfFast) {
@@ -1943,6 +2038,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     }
                     if (meter.pair > refresh) {
                         net.pairSlices = 2;
+                    }
+                }
+                if (pacingMode && c.evenSource) {
+                    if (even.vote(cadence, factor, target, hz)) {
+                        guard.resetTiming();
+                    }
+                    if (even.grid) {
+                        double mid = meter.mid;
+                        if (!(mid > 0)) {
+                            mid = 3;
+                        }
+                        double work = meter.pair + mid;
+                        if (!even.advance(arrival, captureStep, true, work)) {
+                            factor = 1;
+                        }
                     }
                 }
                 pacedFactor = factor;
@@ -1995,14 +2105,42 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (c.autoSpread) {
                 spread = std::clamp(1. - (age + meter.mid) / interval, .5, 1.);
             }
+            double endAt = even.stamp + even.delay;
+            double slots[4]{};
+            if (even.grid && factor > 1) {
+                // 本机相位是固定的 i / factor。先排除过期时隙，仍须用第一相位建立后续相位的帧对。
+                double mid = meter.mid;
+                if (!(mid > 0)) {
+                    mid = 3;
+                }
+                double ready = milliseconds() + meter.pair + mid;
+                int available = 0;
+                for (int i = 1; i < factor; ++i) {
+                    double startAt = endAt - captureStep * (factor - i) / factor;
+                    double at = even.slot(startAt, even.tick);
+                    if (at >= endAt) {
+                        break;
+                    }
+                    if (at >= ready) {
+                        slots[i] = at;
+                        ++available;
+                    }
+                }
+                if (!available) {
+                    factor = 1;
+                }
+            }
             bool sample = factor > 1 && pairSamples++ % 5 == 0;
             for (int i = 1; i < factor; ++i) {
                 double due = interval * i * spread / factor;
-                double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
-                if (i > 1 && work > interval * i / factor) {
+                if (even.grid && i > 1 && slots[i] < milliseconds()) {
                     continue;
                 }
-                if (work + age > period * 1.1) {
+                double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
+                if (!even.grid && i > 1 && work > interval * i / factor) {
+                    continue;
+                }
+                if (!even.grid && work + age > period * 1.1) {
                     if (generated == before) {
                         ++guard.bypassed;
                     }
@@ -2035,11 +2173,28 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (inactive() || stop.stop_requested()) {
                     break;
                 }
+                if (even.grid) {
+                    double wait = milliseconds();
+                    if (wait >= endAt) {
+                        break;
+                    }
+                    if (!slots[i]) {
+                        continue;
+                    }
+                    waitMs(timer.get(), slots[i] - wait);
+                    slept += milliseconds() - wait;
+                    if (inactive() || stop.stop_requested() || milliseconds() >= endAt) {
+                        break;
+                    }
+                }
                 present(middle);
                 if (i == 1 && net.pairSlices > 1) {
                     ++pairsSliced;
                 }
                 ++generated;
+                if (even.grid) {
+                    continue;
+                }
                 // Space phases within the source interval without accumulating delay.
                 if (c.responsive) {
                     due -= age;
@@ -2054,6 +2209,17 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             continue;
         }
         if (!c.captureOnly && presentReal) {
+            if (pacingMode) {
+                pacedFactor = generated - before + 1;
+            }
+            if (even.grid && generated > before) {
+                double wait = milliseconds();
+                waitMs(timer.get(), even.stamp + even.delay - wait);
+                slept += milliseconds() - wait;
+                if (inactive() || stop.stop_requested()) {
+                    continue;
+                }
+            }
             present(a);
         }
         // 主动等待与实际工作分开统计。只捕获时没有渲染工作。
@@ -2134,6 +2300,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 int old = std::exchange(motion.internal, nextSize);
                 try {
                     loadGraph();
+                    pacingMode = draftPacer(motion, net);
+                    even = {};
                     ++adjustments;
                 } catch (...) {
                     motion.internal = old;
@@ -2323,6 +2491,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                    {"source_ms", cadence.budgetMs()},
                                    {"pair_ms", meter.pair},
                                    {"mid_ms", meter.mid}};
+                if (pacingMode) {
+                    report["pacer"]["dispatch"] = pacingMode;
+                    report["pacer"]["even_grid"] = even.grid;
+                    report["pacer"]["delay_ms"] = even.delay;
+                }
             }
             if (c.frayxel) {
                 report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes(),

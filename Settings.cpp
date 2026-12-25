@@ -1161,6 +1161,114 @@ int autoFactor(double period, double displayMs, double limitHz, double pair, dou
     }
     return factor;
 }
+void EvenPacer::observeDisplay(double ms) {
+    previousTick = tick;
+    if (!(ms > 0.9 && ms < 90)) {
+        return;
+    }
+    if (tick > 0 && ms > tick * 1.1) {
+        // 孤立长回调不改变刷新率，连续三个相近慢样本才换档。
+        if (std::abs(ms - pendingTick) > 0.1 * ms) {
+            slowTicks = 0;
+        }
+        pendingTick = ms;
+        if (++slowTicks < 3) {
+            return;
+        }
+    }
+    slowTicks = 0;
+    if (tick == 0 || std::abs(tick / ms - 1.) > 0.1) {
+        tick = ms;
+        next = 0;
+    } else {
+        tick += (ms - tick) * 0.2;
+    }
+}
+
+bool EvenPacer::vote(const Cadence& source, int factor, double limit, double hz) {
+    int moving = 0, off = 0;
+    for (double dt : source.samples) {
+        if (dt > 0.5 && dt < 100) {
+            ++moving;
+            if (std::abs(dt - source.decoded) > tick + 0.05 * source.decoded) {
+                ++off;
+            }
+        }
+    }
+    bool eligible = tick > 0 && limit + 0.5 >= hz;
+    bool generating = grid || (factor >= 2 && source.decoded >= 2 * tick);
+    bool want = eligible && generating && moving >= 8 && off * 4 >= moving;
+    int needed = 4;
+    if (grid && eligible && generating) {
+        needed = 960;
+    }
+    if (want == grid) {
+        votes = 0;
+    } else if (++votes >= needed) {
+        votes = 0;
+        grid = want;
+        stamp = late = delay = next = 0;
+        waits.clear();
+        return true;
+    }
+    return false;
+}
+
+bool EvenPacer::advance(double now, double dt, bool pair, double work) {
+    // 时钟领先时一起平移等待样本。长停顿重新锚定时扣除平均迟到量，避免重复加延迟。
+    double t = stamp + dt;
+    bool stepped = stamp > 0 && dt > 0.5 && now - t >= -50 && now - t < 250;
+    double back = 0;
+    if (stepped) {
+        back = std::max(0., t - now);
+        t -= back;
+        if (back > 0) {
+            for (double& wait : waits) {
+                wait += back;
+            }
+        }
+        if (pair && dt < 500) {
+            waits.push_back(now - stamp + back);
+            if (waits.size() > 128) {
+                waits.pop_front();
+            }
+        }
+    } else {
+        t = std::max(now - late, stamp);
+        next = 0;
+    }
+    late = 0.95 * (late + back) + 0.05 * (now - t);
+    stamp = t;
+    // FluxScale 5805815 的低延迟配置上限为 35 ms，先限制时钟修正，再跟踪 P95。
+    delay = std::min(35., delay + back);
+    if (waits.size() >= 8 && pair) {
+        double sorted[128];
+        std::copy(waits.begin(), waits.end(), sorted);
+        size_t k = size_t(std::round((waits.size() - 1) * 0.95));
+        std::nth_element(sorted, sorted + k, sorted + waits.size());
+        double target = std::min(35., sorted[k] + work);
+        double rise = 0.25;
+        if (target - delay > 6) {
+            rise = 1.;
+        }
+        delay += std::clamp(target - delay, -0.25, rise);
+    }
+    return stepped && pair;
+}
+
+double EvenPacer::slot(double start, double step) {
+    if (next == 0) {
+        next = start;
+    }
+    double behind = start - next;
+    if (behind > step * 0.001) {
+        next += std::ceil(behind / step - 0.001) * step;
+    }
+    double due = std::max(next, start);
+    next += step;
+    return due;
+}
+
 std::pair<int, int> motionSize(int w, int h, bool fast, int internal) {
     double scale;
     if (!internal && fast && std::max(w, h) > 960) {
