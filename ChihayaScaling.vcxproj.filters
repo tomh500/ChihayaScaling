@@ -90,6 +90,7 @@
     <None Include="Generation.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationPlus.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationLiteCo8.hlsl"><Filter>源文件</Filter></None>
+    <None Include="GenerationLiteSpatial.hlsl"><Filter>源文件</Filter></None>
     <None Include="nina.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Lanczos.cpp"><Filter>源文件</Filter></None>
     <None Include="tests\Transfer.cpp"><Filter>源文件</Filter></None>

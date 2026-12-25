@@ -2359,12 +2359,17 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"linear", net.linear}};
                 if (net.model == "fsfg-lite") {
                     int nodes = 0;
+                    int spatial = 0;
                     for (const auto &step : net.plan) {
                         if (step.shader == liteCo8Kernel) {
                             ++nodes;
                         }
+                        if (step.shader == liteSpatialKernel) {
+                            ++spatial;
+                        }
                     }
                     report["generation"]["lite_co8_nodes"] = nodes;
+                    report["generation"]["lite_spatial_nodes"] = spatial;
                 }
                 if (net.renderMode > 0) {
                     report["generation"]["render_mode"] = net.renderMode;
@@ -3544,7 +3549,7 @@ static Json rife426QualityMaps(ID3D11Device *d, ID3D11DeviceContext *ctx, const 
                  {"scope", "final flow and three mask groups only; not all hidden activations"}};
 }
 
-int testLiteCo8Quality() {
+int testLiteCo8Quality(int spatial) {
     int w = 1280;
     int h = 720;
     wchar_t directory[32768]{};
@@ -3581,24 +3586,38 @@ int testLiteCo8Quality() {
                   {"autotune", false}, {"adaptive", false}, {"hdr", false}, {"native_hdr", false}});
     c.implementationStandard = 2147483647;
     c.plusOptimizations = false;
-    // 两图只差新候选开关；不进入任何已达标 Plus 或其他模型。
-    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0")) {
+    int selected = liteCo8Kernel;
+    int expectedNodes = 6;
+    const wchar_t *option = L"CHIHAYA_LITE_DX11_CO8";
+    const char *name = "co8";
+    if (spatial == 1) {
+        selected = liteSpatialKernel;
+        expectedNodes = 17;
+        option = L"CHIHAYA_LITE_DX11_SPATIAL";
+        name = "spatial";
+    }
+    // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
+    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_SPATIAL", L"0")) {
+        throw std::runtime_error("Cannot isolate Lite candidate");
+    }
+    if (!SetEnvironmentVariableW(option, L"0")) {
         throw std::runtime_error("Cannot select stable Lite control");
     }
     auto stable = loadNetwork(d.get(), w, h, c, &gpu);
-    if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"1")) {
+    if (!SetEnvironmentVariableW(option, L"1")) {
         throw std::runtime_error("Cannot select Lite candidate");
     }
     auto candidate = loadNetwork(d.get(), w, h, c, &gpu);
     int nodes = 0;
     int oldNodes = 0;
     for (const auto &step : stable.plan) {
-        if (step.shader == liteCo8Kernel) {
+        if (step.shader == selected) {
             ++oldNodes;
         }
     }
     for (const auto &step : candidate.plan) {
-        if (step.shader == liteCo8Kernel) {
+        if (step.shader == selected) {
             ++nodes;
         }
     }
@@ -3606,12 +3625,12 @@ int testLiteCo8Quality() {
                {"gpu", utf8(gpu.Description)}, {"w", w}, {"h", h}, {"factor", 2},
                {"internal_w", candidate.width}, {"internal_h", candidate.height},
                {"weight_hash", candidate.weightHash}, {"plus", false},
-               {"stable_co8_nodes", oldNodes}, {"candidate_co8_nodes", nodes},
+               {"candidate", name}, {"stable_candidate_nodes", oldNodes}, {"candidate_nodes", nodes},
                {"max_abs_limit", 0.00001}, {"models_executed", Json::array({"fsfg-lite"})},
                {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
-    if (oldNodes != 0 || nodes != 6 || stable.plan.size() != candidate.plan.size() ||
+    if (oldNodes != 0 || nodes != expectedNodes || stable.plan.size() != candidate.plan.size() ||
         stable.weightHash != candidate.weightHash) {
-        throw std::runtime_error("Lite candidate did not select exactly six changed nodes");
+        throw std::runtime_error("Lite candidate did not select the exact changed nodes");
     }
     auto a = image(d.get(), w, h);
     auto b = image(d.get(), w, h);

@@ -36,6 +36,7 @@ inline constexpr int fg2PackPlusKernel = 21;
 inline constexpr int fg2PackTwoNormalKernel = 22;
 inline constexpr int fg2PackTwoPlusKernel = 23;
 inline int liteCo8Kernel = 24;
+inline int liteSpatialKernel = 25;
 inline constexpr GraphKernel graphKernels[] = {
     {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
     {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
@@ -43,7 +44,8 @@ inline constexpr GraphKernel graphKernels[] = {
     {"convolutionR3Row4", IDR_GENERATION_PLUS}, {"convolutionR3Unit"}, {"r3Refine", IDR_GENERATION_PLUS},
     {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"},
     {"packFg2Normal"}, {"packFg2Plus"}, {"packFg2TwoNormal"}, {"packFg2TwoPlus"},
-    {"convolutionLiteCo8", IDR_GENERATION_LITE_CO8}};
+    {"convolutionLiteCo8", IDR_GENERATION_LITE_CO8},
+    {"convolutionLiteSpatial", IDR_GENERATION_LITE_SPATIAL}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;

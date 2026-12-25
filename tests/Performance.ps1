@@ -18,6 +18,7 @@ param(
     [string]$Model='flyhighfg2s',
     [switch]$ModelOnly,
     [switch]$LiteCo8Ordinary,
+    [switch]$LiteSpatialOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -56,6 +57,14 @@ if ($LiteCo8Ordinary) {
         throw 'LiteCo8Ordinary requires Quick, ModelOnly, fsfg-lite, dx11 and CHIHAYA_LITE_DX11_CO8=1'
     }
     # 该候选只改普通模式。Plus 已有合格结果，不进入本轮队列。
+    $ComparePlus=$false
+}
+if ($LiteSpatialOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx11' -or $Model -ne 'fsfg-lite' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or
+        $env:CHIHAYA_LITE_DX11_SPATIAL -ne '1' -or $env:CHIHAYA_LITE_DX11_CO8 -eq '1') {
+        throw 'LiteSpatialOrdinary requires Quick, ModelOnly, fsfg-lite, dx11, SPATIAL=1 and CO8 disabled'
+    }
     $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
@@ -282,6 +291,10 @@ function Measure-Preview($exe,$name,$variant) {
                         if ($LiteCo8Ordinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_co8_nodes -le 0 -or
                                 $null -eq $s.generation.lite_co8_nodes -or $s.plus_optimizations
+                        }
+                        if ($LiteSpatialOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or
+                                $s.generation.lite_co8_nodes -ne 0 -or $s.plus_optimizations
                         }
                         if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
                             $variant -in 'base','plus') {
