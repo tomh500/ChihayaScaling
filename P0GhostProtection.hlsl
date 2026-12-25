@@ -107,7 +107,7 @@ float3 p0PatchMotion(float2 uv) {
     return float3(motion, 1);
 }
 
-bool p0PatchAtB(float2 uv) {
+float3 p0PatchAtB(float2 uv) {
     [loop] for (int y = -2; y <= 2; ++y) {
         [loop] for (int x = -2; x <= 2; ++x) {
             float3 proposal = p0PatchMotion(uv + float2(x, y) * 4 / float2(width, height));
@@ -118,33 +118,35 @@ bool p0PatchAtB(float2 uv) {
             float3 checked = p0PatchMotion(a);
             if (checked.z > 0 && length(checked.xy - proposal.xy) < .5 &&
                 length(sampleFrame(first, a) - sampleFrame(second, uv)) < .08) {
-                return true;
+                return checked;
             }
         }
     }
-    return false;
+    return 0;
 }
 
-bool p0PatchTouchesA(float2 uv) {
+float3 p0PatchTouchesA(float2 uv) {
     [loop] for (int y = -1; y <= 1; ++y) {
         [loop] for (int x = -1; x <= 1; ++x) {
-            if (p0PatchMotion(uv + float2(x, y) * 2 / float2(width, height)).z > 0) {
-                return true;
+            float3 proposal = p0PatchMotion(uv + float2(x, y) * 2 / float2(width, height));
+            if (proposal.z > 0) {
+                return proposal;
             }
         }
     }
-    return false;
+    return 0;
 }
 
-bool p0PatchTouchesB(float2 uv) {
+float3 p0PatchTouchesB(float2 uv) {
     [loop] for (int y = -1; y <= 1; ++y) {
         [loop] for (int x = -1; x <= 1; ++x) {
-            if (p0PatchAtB(uv + float2(x, y) * 2 / float2(width, height))) {
-                return true;
+            float3 proposal = p0PatchAtB(uv + float2(x, y) * 2 / float2(width, height));
+            if (proposal.z > 0) {
+                return proposal;
             }
         }
     }
-    return false;
+    return 0;
 }
 
 float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
@@ -182,11 +184,13 @@ float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Targ
     }
     float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / internal;
     float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / internal;
-    // bicubic反查读到的2px足迹可能越过细轮廓，不能只检查中心像素。
-    bool rejectA = length((a - uv) * size) > 16 && p0PatchTouchesA(a);
-    bool rejectB = length((b - uv) * size) > 16 && p0PatchTouchesB(b);
+    // 反查足迹命中跟踪域后，将源位置沿其轨迹投回当前相位，再检验位置一致性。
+    float3 trackedA = p0PatchTouchesA(a);
+    float3 trackedB = p0PatchTouchesB(b);
+    bool rejectA = trackedA.z > 0 && length((a - uv) * size + t * trackedA.xy) > 2;
+    bool rejectB = trackedB.z > 0 && length((b - uv) * size - (1 - t) * trackedB.xy) > 2;
     bool localA = p0PatchMotion(uv).z > 0;
-    bool localB = p0PatchAtB(uv);
+    bool localB = p0PatchAtB(uv).z > 0;
     if (!rejectA && !rejectB && !localA && !localB) {
         return generate(pos, uv);
     }
