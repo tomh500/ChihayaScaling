@@ -21,8 +21,10 @@
     <None Include="build.bat"><Filter>构建</Filter></None>
     <None Include="build.sh"><Filter>构建</Filter></None>
     <None Include="BuildForLinux.sh"><Filter>构建</Filter></None>
-    <None Include="VulkanShaders.ps1"><Filter>构建</Filter></None>
     <None Include="Package.ps1"><Filter>构建</Filter></None>
+    <None Include="PackageRelease.ps1"><Filter>构建</Filter></None>
+    <None Include="package.bat"><Filter>构建</Filter></None>
+    <None Include="Packaging.md"><Filter>构建</Filter></None>
     <None Include="PrepareFrayxel.ps1"><Filter>构建</Filter></None>
     <None Include="NOTICE-Frayxel.txt"><Filter>资源文件</Filter></None>
     <ClInclude Include="Frayxel.h"><Filter>头文件</Filter></ClInclude>
