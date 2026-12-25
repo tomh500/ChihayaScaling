@@ -3990,6 +3990,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             observed = std::move(active);
         });
     }
+    int iconDate = 0;
     auto timer = ui::start_timer(100, [&, sample = 0, nextThemeCheck = ULONGLONG(0)]() mutable {
         if (!win.valid() || picking) {
             return;
@@ -4023,18 +4024,25 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 form.redraw();
             }
         }
-        if (!themeIndex) {
-            if (implementationStandard == 2147483647) {
-                auto now = GetTickCount64();
-                if (now >= nextThemeCheck) {
-                    nextThemeCheck = now + 1000;
-                    if (dark != ui::dark_theme()) {
-                        applyTheme(0);
+        if (implementationStandard == 2147483647) {
+            auto now = GetTickCount64();
+            if (now >= nextThemeCheck) {
+                nextThemeCheck = now + 1000;
+                if (!themeIndex && dark != ui::dark_theme()) {
+                    applyTheme(0);
+                }
+                if (section == 6) {
+                    SYSTEMTIME day{};
+                    GetLocalTime(&day);
+                    int date = 100 * day.wMonth + day.wDay;
+                    if (date != iconDate) {
+                        iconDate = date;
+                        showAppIcon(form, true, appIconX(), iconY, iconSize(), dark);
                     }
                 }
-            } else if (dark != ui::dark_theme()) {
-                applyTheme(0);
             }
+        } else if (!themeIndex && dark != ui::dark_theme()) {
+            applyTheme(0);
         }
         if (editor) {
             hotkeys.pending = 0;

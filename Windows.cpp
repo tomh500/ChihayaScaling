@@ -1138,6 +1138,12 @@ static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     }
     return DefSubclassProc(h, msg, wp, lp);
 }
+static constexpr bool christmasDay(int month, int day) {
+    return month == 12 && (day == 24 || day == 25);
+}
+static_assert(!christmasDay(12, 23) && christmasDay(12, 24) && christmasDay(12, 25) &&
+              !christmasDay(12, 26) && !christmasDay(1, 1) && !christmasDay(1, 2));
+
 // NinaUI 的 Canvas 暂无内存位图入口。TODO: 自封装画布支持后迁移节日覆盖层。
 static void holidayHat(BYTE *data, int side) {
     if (!graphicsReady()) {
@@ -1192,7 +1198,7 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
     if (app && GetPropW(parent, L"ChihayaDraftUi")) {
         SYSTEMTIME day{};
         GetLocalTime(&day);
-        holiday = (day.wMonth == 12 && day.wDay >= 24) || (day.wMonth == 1 && day.wDay <= 2);
+        holiday = christmasDay(day.wMonth, day.wDay);
         if (holiday) {
             styleKey |= 2 + 4 * LONG_PTR(activeLocale.load());
         }
