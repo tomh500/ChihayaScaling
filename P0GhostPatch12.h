@@ -91,6 +91,9 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     a.cmd->SetDescriptorHeaps(1, &shaderHeap);
     a.cmd->SetComputeRootSignature(root.get());
     auto readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    // 此P0入口使用COMMON共享输入。原隐式提升合法，此处显式包住计算读取便于核验。
+    a.transition(a.frame(1 - a.current).res, common, readState);
+    a.transition(a.frame(a.current).res, common, readState);
     for (int stage = 0; stage < stages; ++stage) {
         int values[] = {a.w, a.h, qw, qh, 1, 0, 0, 0};
         int kernel = 0;
@@ -119,6 +122,8 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
             a.transition(images[stage % 2], uav, readState);
         }
     }
+    a.transition(a.frame(1 - a.current).res, readState, common);
+    a.transition(a.frame(a.current).res, readState, common);
     a.barrier(images[2]);
     a.transition(images[2], uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
     UINT pitch = (UINT(a.w * sizeof(float)) + 255) & ~255u;
@@ -160,6 +165,7 @@ void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
     report << Json{{"w", a.w}, {"h", a.h}, {"source_grid_step", 4}, {"source_grid_offset", 1},
                    {"valid_pixels", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
                    {"photometric_relative_center", relativeCenter},
+                   {"input_explicit_common_compute_common", true},
                    {"performance_measured", false}}.dump(2);
     if (!raw || !report) {
         throw std::runtime_error("Cannot save P0 GPU patch motion evidence");
