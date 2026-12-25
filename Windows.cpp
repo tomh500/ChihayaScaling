@@ -1861,6 +1861,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
         return tr("disabled");
     }
     int count = 0;
+    std::set<std::pair<UINT, UINT>> combinations;
     for (auto prefix : {"Toggle", "Pause", "Osd", "AutoGrab"}) {
         int id = 0x4651 + count++;
         if (id == 0x4654 && !autoGrab) {
@@ -1870,8 +1871,21 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
             continue;
         }
         auto text = s.at(std::string(prefix) + "Key").get<std::string>();
-        auto [mods, key] = parseKey(text);
-        if (!key || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {
+        auto input = text;
+        if (standard == 2147483647) {
+            // 上游会裁掉每个组合片段两端的空白字符。
+            for (char &c : input) {
+                if (c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
+                    c = ' ';
+                }
+            }
+        }
+        auto [mods, key] = parseKey(input);
+        bool duplicate = false;
+        if (standard == 2147483647 && key) {
+            duplicate = !combinations.emplace(mods, key).second;
+        }
+        if (!key || duplicate || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {
             clear();
             auto reason = "invalid";
             if (key) {
