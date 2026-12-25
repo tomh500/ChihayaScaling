@@ -1,5 +1,5 @@
-// Replace the placeholder with the published Store URL to unlock this route.
-const storeURL = "https://apps.microsoft.com/detail/PRODUCT_ID";
+// Published Microsoft Store route.
+const storeURL = "https://apps.microsoft.com/detail/9N91D5NSW2T8?hl=zh-cn&gl=CN&ocid=pdpshare";
 const store = document.querySelector("#store");
 if (!storeURL.includes("PRODUCT_ID")) {
   store.href = storeURL;
