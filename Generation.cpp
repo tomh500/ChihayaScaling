@@ -926,6 +926,10 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
     if (draft) {
         net.draftFsfg = draftFsfgMode(cfg, raw, graphHash, manifestHash);
+        if (net.draftFsfg && cfg.fast && cfg.staticHud && !cfg.nativeHdr &&
+            experiment(L"CHIHAYA_FSFG_HUD_BITS")) {
+            net.hudWords = 7 * ((width + 31) / 32) * height;
+        }
     }
     int fg2Render = 0;
     if (cfg.model == "flyhighfg2") {
@@ -1704,12 +1708,19 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     }
     if (d && cfg.staticHud) {
         UINT cells = width * height + ((width + 7) / 8) * ((height + 7) / 8);
-        auto state = buffer(d, cells * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+        auto state = buffer(d, (cells + net.hudWords) * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
         check(d->CreateUnorderedAccessView(state.get(), nullptr, net.history.put()));
         check(d->CreateShaderResourceView(state.get(), nullptr, net.ages.put()));
-        auto cs = shader("detectHud");
+        const char *detect = "detectHud", *lock = "lockHud";
+        if (net.hudWords) {
+            detect = "fsfgChanges";
+            lock = "fsfgLock";
+            auto cs = shader("fsfgAges");
+            check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.ageHud.put()));
+        }
+        auto cs = shader(detect);
         check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detectHud.put()));
-        cs = shader("lockHud");
+        cs = shader(lock);
         check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.lockHud.put()));
         com_ptr<ID3D11DeviceContext> ctx;
         d->GetImmediateContext(ctx.put());
@@ -1947,6 +1958,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     }
     net.streamBytes = net.arenaBytes + weights.size() * sizeof(float) +
                       uint64_t(width) * height * (pixelBytes + !cfg.regions.empty());
+    net.streamBytes += net.hudWords * 4;
     if (!d) {
         render.offset = !cfg.regions.empty();
         return net;
@@ -2235,10 +2247,16 @@ void detectHud(ID3D11DeviceContext *ctx, const Network &net, int w, int h) {
     ctx->CSSetConstantBuffers(0, 1, &params);
     auto state = net.history.get();
     ctx->CSSetUnorderedAccessViews(1, 1, &state, nullptr);
-    for (auto cs : {net.detectHud.get(), net.lockHud.get()}) {
-        ctx->CSSetShader(cs, nullptr, 0);
+    ctx->CSSetShader(net.detectHud.get(), nullptr, 0);
+    if (net.hudWords) {
+        ctx->Dispatch((w + 31) / 32, (h + 7) / 8, 1);
+        ctx->CSSetShader(net.ageHud.get(), nullptr, 0);
+        ctx->Dispatch((w + 255) / 256, (h + 7) / 8, 1);
+    } else {
         ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     }
+    ctx->CSSetShader(net.lockHud.get(), nullptr, 0);
+    ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     state = nullptr;
     ctx->CSSetUnorderedAccessViews(1, 1, &state, nullptr);
 }

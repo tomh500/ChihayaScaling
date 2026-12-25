@@ -418,7 +418,7 @@ struct Render12::Data {
     com_ptr<ID3D12RootSignature> graph, blit;
     com_ptr<ID3DBlob> vs;
     Pipeline scale, alternate, rcas, pack, unpack, overlay, generate, kernels[std::size(graphKernels)], detector[4],
-        hud[2];
+        hud[2], bits[3];
     Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
     Resource weights, arena, history, stats, zeros, readback, coefficients;
     Resource nextWeights, nextArena;
@@ -991,6 +991,11 @@ void Render12::prepareModel(Network &net) {
         if (c.staticHud) {
             a.hud[0] = a.compute("detectHud");
             a.hud[1] = a.compute("lockHud");
+            if (net.hudWords) {
+                a.bits[0] = a.compute("fsfgChanges");
+                a.bits[1] = a.compute("fsfgAges");
+                a.bits[2] = a.compute("fsfgLock");
+            }
         }
         if (c.scene) {
             const char *steps[] = {"compare", "cells", "movement", "summarize"};
@@ -1006,7 +1011,7 @@ void Render12::prepareModel(Network &net) {
         }
         UINT cells = 1;
         if (c.staticHud) {
-            cells = a.w * a.h + ((a.w + 7) / 8) * ((a.h + 7) / 8);
+            cells = a.w * a.h + ((a.w + 7) / 8) * ((a.h + 7) / 8) + net.hudWords;
         }
         a.history = a.buffer(cells * 4, D3D12_HEAP_TYPE_DEFAULT, uav, true);
         a.zeros = a.upload(std::vector<UINT>(std::max(10u, cells)).data(), std::max(10u, cells) * 4);
@@ -1022,6 +1027,11 @@ void Render12::prepareModel(Network &net) {
     auto weights = a.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, dest);
     auto upload = a.upload(net.rawWeights.data(), bytes);
     a.wait(a.serial);
+    // 已运行的会话复用历史缓冲，热切换不能扩大它。
+    if (net.hudWords && !a.bits[0]) {
+        net.streamBytes -= net.hudWords * 4;
+        net.hudWords = 0;
+    }
     a.begin();
     if (!a.mask.res) {
         if (c.regions.empty()) {
@@ -1333,10 +1343,18 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
         }
         cmd->SetComputeRoot32BitConstants(0, 20, &net.render, 0);
         cmd->SetComputeRootDescriptorTable(9, a.view(26));
-        for (auto &pipeline : a.hud) {
+        auto dispatch = [&](Pipeline &pipeline, int cols) {
             cmd->SetPipelineState(pipeline.get());
-            cmd->Dispatch((a.w + 7) / 8, (a.h + 7) / 8, 1);
+            cmd->Dispatch((a.w + cols - 1) / cols, (a.h + 7) / 8, 1);
             a.barrier(a.history);
+        };
+        if (net.hudWords) {
+            dispatch(a.bits[0], 32);
+            dispatch(a.bits[1], 256);
+            dispatch(a.bits[2], 8);
+        } else {
+            dispatch(a.hud[0], 8);
+            dispatch(a.hud[1], 8);
         }
     }
     size_t begin = 0;

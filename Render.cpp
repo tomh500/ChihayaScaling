@@ -2565,6 +2565,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"linear", net.linear}};
                 if (net.draftFsfg && c.implementationStandard == 2147483647 && c.model == net.model) {
                     report["generation"]["dropped"] = c.droppedOptions;
+                    if (net.hudWords) {
+                        report["generation"]["hud_bitplane_bytes"] = net.hudWords * 4;
+                    }
                     report["gpu_timing_valid"] = meter.timing.valid;
                     report["gpu_timing_invalid"] = meter.timing.invalid;
                     if (!meter.extra) {

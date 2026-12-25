@@ -1018,6 +1018,139 @@ void lockHud(uint3 tid:SV_DispatchThreadID,uint3 group:SV_GroupID,uint li:SV_Gro
         if(hudState[i]&255u)hudState[i]|=1024u;
     }
 }
+#ifndef CHI_SPIRV
+// 草案 FSFG。原有像素和分块锁之后依次放变化、细节、三位年龄及两位运动证据。
+uint hudPlanes() {
+    return width * height + ((uint(width) + 7u) >> 3) * ((uint(height) + 7u) >> 3);
+}
+groupshared uint changeRow[8], detailRow[8];
+[numthreads(32, 8, 1)]
+void fsfgChanges(uint3 tid : SV_DispatchThreadID, uint3 lid : SV_GroupThreadID) {
+    uint y = lid.y;
+    if (lid.x == 0) {
+        changeRow[y] = 0;
+        detailRow[y] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x < uint(width) && tid.y < uint(height)) {
+        uint bit = 1u << lid.x;
+        if (changed(tid.xy)) {
+            InterlockedOr(changeRow[y], bit);
+        } else if (hasDetail(tid.xy)) {
+            InterlockedOr(detailRow[y], bit);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lid.x == 0 && tid.y < uint(height)) {
+        uint w = (uint(width) + 31u) >> 5;
+        uint i = hudPlanes() + tid.y * w + tid.x / 32;
+        hudState[i] = changeRow[y];
+        hudState[i + w * height] = detailRow[y];
+    }
+}
+// 在左右边界重复同一像素，最后一字不满 32 位时也必须延拓。
+uint fsfgWord(int x, int y) {
+    int n = (uint(width) + 31u) >> 5;
+    uint i = hudPlanes() + clamp(y, 0, height - 1) * n;
+    if (x < 0) {
+        return 0u - (hudState[i] & 1u);
+    }
+    uint v = hudState[i + min(x, n - 1)];
+    if (x < n - 1) {
+        return v;
+    }
+    uint end = (width - 1) & 31;
+    uint edge = 0u - ((v >> end) & 1u);
+    if (x >= n) {
+        return edge;
+    }
+    return v | (edge << end);
+}
+uint fsfgAround(int x, int y, uint r) {
+    uint m = fsfgWord(x, y);
+    uint a = fsfgWord(x - 1, y);
+    uint b = fsfgWord(x + 1, y);
+    if (r == 32) {
+        return a | m | b;
+    }
+    return m | (m << r) | (a >> (32 - r)) | (m >> r) | (b << (32 - r));
+}
+groupshared uint standing[32];
+[numthreads(8, 8, 1)]
+void fsfgAges(uint3 tid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint li : SV_GroupIndex) {
+    if (li < 32) {
+        standing[li] = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    int x = tid.x, y = tid.y, w = (uint(width) + 31u) >> 5;
+    if (x < w && y < height) {
+        uint n = w * height;
+        uint i = hudPlanes() + y * w + x;
+        uint live = hudState[i + n];
+        uint moved = 0;
+        [loop]
+        for (int j = 0; j < 5; ++j) {
+            int r = 1;
+            if (j > 0) {
+                r = 2 << j;
+            }
+            moved |= fsfgAround(x, y, r) | fsfgAround(x, y - r, r) | fsfgAround(x, y + r, r);
+        }
+        // 三位并行加一，计到四次后饱和。变化或失去细节时清零。
+        uint a = hudState[i + 2 * n], b = hudState[i + 3 * n], c = hudState[i + 4 * n];
+        hudState[i + 2 * n] = ~a & ~c & live;
+        hudState[i + 3 * n] = (a ^ b) & live;
+        hudState[i + 4 * n] = (c | (a & b)) & live;
+        uint one = hudState[i + 5 * n];
+        uint two = (hudState[i + 6 * n] | (one & moved)) & live;
+        hudState[i + 5 * n] = (one ^ moved) & ~two & live;
+        hudState[i + 6 * n] = two;
+        for (uint k = 0; k < 4; ++k) {
+            InterlockedAdd(standing[(li % 8) * 4 + k], countbits((two >> (8 * k)) & 255u));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint tx = group.x * 32 + li, tw = (uint(width) + 7u) >> 3;
+    if (li < 32 && tx < tw) {
+        uint j = width * height + group.y * tw + tx;
+        int delta = -2;
+        if (standing[li] >= 12) {
+            delta = 1;
+        }
+        hudState[j] = clamp(int(hudState[j]) + delta, 0, 7);
+    }
+}
+// 还原 protect 所需的格式，像素着色器不读取临时位平面。
+[numthreads(8, 8, 1)]
+void fsfgLock(uint3 tid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint li : SV_GroupIndex) {
+    if (li == 0) {
+        nearLock = 0;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    int2 tile = int2(group.xy) + int2(li % 7, li / 7) - 3;
+    int2 size = (uint2(width, height) + 7u) >> 3;
+    if (li < 49 && all(tile >= 0) && all(tile < size)) {
+        if (hudState[width * height + tile.y * size.x + tile.x] >= 4) {
+            InterlockedOr(nearLock, 1);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x < uint(width) && tid.y < uint(height)) {
+        uint w = (uint(width) + 31u) >> 5, n = w * height;
+        uint i = hudPlanes() + tid.y * w + tid.x / 32, bit = tid.x % 32;
+        uint v = 0;
+        for (uint k = 0; k < 3; ++k) {
+            v |= ((hudState[i + (k + 2) * n] >> bit) & 1u) << k;
+        }
+        if (v && nearLock) {
+            v |= 1024u;
+        }
+        v |= ((hudState[i + 5 * n] >> bit) & 1u) << 8;
+        v |= ((hudState[i + 6 * n] >> bit) & 1u) << 9;
+        hudState[tid.y * width + tid.x] = v;
+    }
+}
+#endif
 #endif
 // 绑定输出常量缓冲区后，op 存放渲染选项。
 float protect(int2 p) {

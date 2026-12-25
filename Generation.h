@@ -90,6 +90,7 @@ struct FsfgTiming {
 struct Network {
     std::string weightHash;
     int draftFsfg = 0;
+    UINT hudWords = 0;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;
@@ -98,7 +99,7 @@ struct Network {
     int pairSlices = 1;
     std::string model;
     int width = 0, height = 0, passes = 0;
-    com_ptr<ID3D11ComputeShader> detectHud, lockHud;
+    com_ptr<ID3D11ComputeShader> detectHud, lockHud, ageHud;
     com_ptr<ID3D11UnorderedAccessView> history;
     com_ptr<ID3D11ShaderResourceView> ages;
     com_ptr<ID3D11ComputeShader> detector[4];
