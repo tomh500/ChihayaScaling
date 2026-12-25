@@ -24,6 +24,9 @@ param(
     [switch]$LiteDx12Ordinary,
     [switch]$BaseDirectLdsOrdinary,
     [switch]$BaseDirectLds2dOrdinary,
+    [switch]$FrayStandardRingOrdinary,
+    [switch]$FrayStandardAnchorOrdinary,
+    [switch]$FrayPerformanceAnchorOrdinary,
     [ValidateSet('dx12','dx11-enhanced','dx11','vulkan')][string]$Renderer='dx12'
 )
 $ErrorActionPreference="Stop"
@@ -129,6 +132,35 @@ if ($BaseDirectLds2dOrdinary) {
         throw 'BaseDirectLds2dOrdinary requires only ordinary Base DX11, FsfgHeight 240, DIRECT_LDS_2D_NORMAL=1 with 1D/X8 disabled'
     }
     $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($FrayStandardRingOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '1' -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardRingOrdinary requires Quick, ModelOnly, FrayxelStandard, dx12, RING3=1 and no old Standard experiments'
+    }
+    $ComparePlus=$false
+}
+if ($FrayStandardAnchorOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelStandard' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $FrayStandardRingOrdinary -or
+        $env:CHIHAYA_FRAY_STANDARD_ANCHOR -ne '1' -or
+        ($env:CHIHAYA_FRAY_STANDARD_RING3 -and $env:CHIHAYA_FRAY_STANDARD_RING3 -ne '0') -or
+        (Test-Path Env:CHIHAYA_FRAY_STANDARD) -or (Test-Path Env:CHIHAYA_FRAY_STANDARD_V2)) {
+        throw 'FrayStandardAnchorOrdinary requires only Standard ordinary DX12 Quick, ANCHOR=1, RING3=0 and no old experiments'
+    }
+    $ComparePlus=$false
+}
+if ($FrayPerformanceAnchorOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'FrayxelPerformance' -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or
+        $FrayStandardRingOrdinary -or $FrayStandardAnchorOrdinary -or
+        $env:CHIHAYA_FRAY_PERFORMANCE_ANCHOR -ne '1' -or
+        (Test-Path Env:CHIHAYA_FRAY_PERFORMANCE)) {
+        throw 'FrayPerformanceAnchorOrdinary requires only Performance ordinary DX12 Quick, PERFORMANCE_ANCHOR=1 and no old Performance experiment'
+    }
     $ComparePlus=$false
 }
 $Model=$Model.ToLowerInvariant()
@@ -391,6 +423,24 @@ function Measure-Preview($exe,$name,$variant) {
                         if ($LiteSpatialOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or
                                 $s.generation.lite_co8_nodes -ne 0 -or $s.plus_optimizations
+                        }
+                        if ($FrayStandardRingOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-v2-three-slot-converted' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
+                        }
+                        if ($FrayStandardAnchorOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-fine-anchor-converted-sync' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
+                        }
+                        if ($FrayPerformanceAnchorOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'performance-sparse-anchor-converted-sync' -or
+                                $s.generation.api -ne 'dx12' -or $s.generation.width -ne 1280 -or
+                                $s.generation.height -ne 720 -or $s.generation.factor -ne 2 -or
+                                $s.plus_optimizations
                         }
                         if ($ModelOnly -and $Model -eq 'fsfg-pro' -and $name -in 'dx11','dx11-enhanced','dx12' -and
                             $variant -in 'base','plus') {

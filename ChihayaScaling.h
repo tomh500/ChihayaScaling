@@ -75,6 +75,7 @@ int testRenderer();
 int samplePreview();
 int testModels();
 int testConvolutionCandidate(int mode = 0);
+int testFrayxelStandardRing(bool anchor = false, bool performance = false);
 int testRife426Quality(int sceneOnly = 0);
 int testFsr3(bool lowPower);
 int testCore();
