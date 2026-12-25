@@ -1,0 +1,311 @@
+// 仅 --p0-ghost-evidence 进入。包含在 Render.cpp 的 chihaya 命名空间末尾，
+// 复用真实图与公开 DX12 输入/输出接口，不改变产品会话或模型的默认路径。
+static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u) {
+    std::vector<UINT> pixels(size_t(w) * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int v = 32;
+            if (((x + u) / 16 + y / 16) % 2) {
+                v = 96;
+            }
+            UINT rgb = UINT(v) * 0x010101;
+            if (x >= cx - 20 && x <= cx + 20 && y >= 236 && y <= 420) {
+                rgb = 0x404890;
+            }
+            int dx = x - cx;
+            int dy = y - 220;
+            int r = dx * dx + dy * dy;
+            if (r <= 196) {
+                rgb = 0;
+            }
+            if (r <= 144) {
+                rgb = 0xf0d220;
+            }
+            pixels[size_t(y) * w + x] = rgb | 0xff000000;
+        }
+    }
+    return pixels;
+}
+
+static Json p0GhostSave(const fs::path &dir, const std::string &name, const std::vector<UINT> &p, int w, int h) {
+    std::ofstream raw(dir / (name + ".bgra"), std::ios::binary);
+    raw.write(reinterpret_cast<const char *>(p.data()), std::streamsize(p.size() * 4));
+    std::ofstream ppm(dir / (name + ".ppm"), std::ios::binary);
+    ppm << "P6\n" << w << ' ' << h << "\n255\n";
+    for (auto rgb : p) {
+        char c[3] = {char(rgb >> 16), char(rgb >> 8), char(rgb)};
+        ppm.write(c, 3);
+    }
+    if (!raw || !ppm) {
+        throw std::runtime_error("Cannot save P0 evidence");
+    }
+    return {{"raw", name + ".bgra"}, {"image", name + ".ppm"},
+            {"sha256", sha256(std::string_view(reinterpret_cast<const char *>(p.data()), p.size() * 4))}};
+}
+
+static Json p0GhostMetrics(const std::vector<UINT> &p, int w, int a, int b) {
+    std::vector<double> columns(w);
+    double mass = 0;
+    double outside = 0;
+    double moment = 0;
+    for (int y = 180; y <= 250; ++y) {
+        for (int x = 0; x < w; ++x) {
+            UINT rgb = p[size_t(y) * w + x];
+            int r = (rgb >> 16) & 255;
+            int g = (rgb >> 8) & 255;
+            int blue = rgb & 255;
+            double v = std::max(0, std::min(r, g) - blue);
+            mass += v;
+            moment += x * v;
+            columns[x] += v;
+            bool inside = false;
+            for (int cx : {a, b}) {
+                int dx = x - cx;
+                int dy = y - 220;
+                if (dx * dx + dy * dy <= 225) {
+                    inside = true;
+                }
+            }
+            if (!inside) {
+                outside += v;
+            }
+        }
+    }
+    Json centroid = nullptr;
+    Json fraction = nullptr;
+    if (mass > 0) {
+        centroid = moment / mass;
+        fraction = outside / mass;
+    }
+    return {{"yellow_mass", mass}, {"centroid_x", centroid}, {"outside_mass", outside},
+            {"outside_fraction", fraction}, {"columns", columns},
+            {"support", Json::array({a, b})}, {"support_radius", 15}};
+}
+
+static std::vector<UINT> p0GhostRead(Render12 &renderer, int w, int h) {
+    renderer.finish();
+    auto swap = renderer.chain.as<IDXGISwapChain3>();
+    com_ptr<ID3D12Resource> source;
+    check(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), __uuidof(ID3D12Resource), source.put_void()));
+    com_ptr<ID3D12Device> d;
+    check(source->GetDevice(__uuidof(ID3D12Device), d.put_void()));
+    auto desc = source->GetDesc();
+    if (desc.Width != UINT64(w) || desc.Height != UINT(h) || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+        throw std::runtime_error("Unexpected P0 backbuffer layout");
+    }
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
+    UINT64 bytes = 0;
+    d->GetCopyableFootprints(&desc, 0, 1, 0, &layout, nullptr, nullptr, &bytes);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC buffer{};
+    buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    buffer.Width = bytes;
+    buffer.Height = 1;
+    buffer.DepthOrArraySize = 1;
+    buffer.MipLevels = 1;
+    buffer.SampleDesc.Count = 1;
+    buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    com_ptr<ID3D12Resource> readback;
+    check(d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     nullptr, __uuidof(ID3D12Resource), readback.put_void()));
+    D3D12_COMMAND_QUEUE_DESC q{};
+    q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    com_ptr<ID3D12CommandQueue> queue;
+    check(d->CreateCommandQueue(&q, __uuidof(ID3D12CommandQueue), queue.put_void()));
+    com_ptr<ID3D12CommandAllocator> allocator;
+    check(d->CreateCommandAllocator(q.Type, __uuidof(ID3D12CommandAllocator), allocator.put_void()));
+    com_ptr<ID3D12GraphicsCommandList> cmd;
+    check(d->CreateCommandList(0, q.Type, allocator.get(), nullptr, __uuidof(ID3D12GraphicsCommandList), cmd.put_void()));
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = source.get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    cmd->ResourceBarrier(1, &barrier);
+    D3D12_TEXTURE_COPY_LOCATION from{};
+    from.pResource = source.get();
+    from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_TEXTURE_COPY_LOCATION to{};
+    to.pResource = readback.get();
+    to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    to.PlacedFootprint = layout;
+    cmd->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+    cmd->ResourceBarrier(1, &barrier);
+    check(cmd->Close());
+    ID3D12CommandList *lists[] = {cmd.get()};
+    queue->ExecuteCommandLists(1, lists);
+    com_ptr<ID3D12Fence> fence;
+    check(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), fence.put_void()));
+    winrt::handle event(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!event) {
+        throw std::runtime_error("Cannot create P0 readback event");
+    }
+    check(queue->Signal(fence.get(), 1));
+    check(fence->SetEventOnCompletion(1, event.get()));
+    if (WaitForSingleObject(event.get(), 10000) != WAIT_OBJECT_0) {
+        throw std::runtime_error("P0 readback timeout");
+    }
+    void *mapped = nullptr;
+    D3D12_RANGE range{0, size_t(bytes)};
+    check(readback->Map(0, &range, &mapped));
+    std::vector<UINT> pixels(size_t(w) * h);
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(pixels.data() + size_t(y) * w,
+                    static_cast<const BYTE *>(mapped) + layout.Offset + size_t(y) * layout.Footprint.RowPitch, w * 4);
+    }
+    D3D12_RANGE written{0, 0};
+    readback->Unmap(0, &written);
+    return pixels;
+}
+
+int p0GhostEvidence() {
+    SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
+    wchar_t path[32768]{};
+    DWORD length = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", path, 32768);
+    if (!length || length >= 32768) {
+        throw std::runtime_error("CHIHAYA_P0_GHOST_DIR must name a new directory");
+    }
+    fs::path output(path);
+    if (fs::exists(output)) {
+        throw std::runtime_error("P0 evidence directory must be new");
+    }
+    fs::create_directories(output);
+    std::ofstream report(output / "results.jsonl");
+    auto emit = [&](Json row) {
+        report << row.dump() << '\n';
+        report.flush();
+        std::cout << row.dump() << std::endl;
+        if (!report) {
+            throw std::runtime_error("Cannot write P0 report");
+        }
+    };
+    int w = 1280;
+    int h = 720;
+    ui::Application app;
+    ui::Window window("P0 digital evidence", {w, h});
+    HWND hwnd = static_cast<HWND>(ui::native::handle(window));
+    com_ptr<IDXGIFactory2> factory;
+    check(CreateDXGIFactory1(__uuidof(IDXGIFactory2), factory.put_void()));
+    com_ptr<IDXGIAdapter1> adapter;
+    check(factory->EnumAdapters1(0, adapter.put()));
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter->GetDesc1(&gpu));
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                           nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    Json request{{"fg", true}, {"model", "flyhighfg2"}, {"renderer", "dx12"}, {"factor", 4},
+                 {"implementation_standard", 2147483647}, {"plus_optimizations", false}, {"fast", false},
+                 {"fast_render", false}, {"linear", false}, {"static_hud", false}, {"anchor", "contours"},
+                 {"pin", true}, {"contrail", "off"}, {"scene", false}, {"internal", 0},
+                 {"filter", 1}, {"sharp", false}, {"ratio", 1}, {"osd", 0}, {"independent", false},
+                 {"autotune", false}, {"pacer", false}};
+    Config c(request);
+    auto net = loadNetwork(nullptr, w, h, c, &gpu);
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = w;
+    desc.Height = h;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    Render12 renderer(factory.get(), adapter.get(), d.get(), hwnd, desc, w, h, c);
+    renderer.model(net);
+    auto input = image(d.get(), w, h);
+    Overlay overlay;
+    emit(Json{{"kind", "scope"}, {"request", request}, {"effective_anchor", c.anchor},
+              {"gpu", utf8(gpu.Description)}, {"weight_hash", net.weightHash},
+              {"render_op", net.render.op}, {"internal_w", net.width}, {"internal_h", net.height},
+              {"performance_measured", false}, {"capture_used", false}, {"phone_used", false}});
+    int generated = 0;
+    bool stop = false;
+    for (int scene = 0; scene < 3 && !stop; ++scene) {
+        renderer.finish();
+        renderer.reset();
+        net.previousPair = false;
+        int count = 2;
+        if (scene == 2) {
+            count = 8;
+        }
+        int previousX = 640;
+        for (int n = 0; n < count && !stop; ++n) {
+            int x = 640;
+            int u = 0;
+            if (scene == 1) {
+                x += 16 * n;
+                u = 16 * n;
+            } else if (scene == 2) {
+                u = 8 * n;
+                if (n >= 6) {
+                    x += 16 * (n - 5);
+                    u = 40 - 8 * (n - 5);
+                }
+            }
+            auto pixels = p0GhostPixels(w, h, x, u);
+            std::string prefix = "scene" + std::to_string(scene) + "-source" + std::to_string(n);
+            emit(Json{{"kind", "source"}, {"scene", scene}, {"source", n}, {"x", x}, {"background", u},
+                      {"file", p0GhostSave(output, prefix, pixels, w, h)},
+                      {"metrics", p0GhostMetrics(pixels, w, x, x)}});
+            ctx->UpdateSubresource(input.texture.get(), 0, nullptr, pixels.data(), w * 4, 0);
+            renderer.input(input.texture.get());
+            // 先核验真实跨 API 输入与 1:1 输出，避免把上传或读回错误误算成模型多影。
+            renderer.output(false, overlay, hwnd, true);
+            auto uploaded = p0GhostRead(renderer, w, h);
+            int maximum = 0;
+            for (size_t i = 0; i < pixels.size(); ++i) {
+                for (int k = 0; k < 4; ++k) {
+                    int expected = (pixels[i] >> (8 * k)) & 255;
+                    int actual = (uploaded[i] >> (8 * k)) & 255;
+                    maximum = std::max(maximum, std::abs(expected - actual));
+                }
+            }
+            emit(Json{{"kind", "uploaded"}, {"scene", scene}, {"source", n}, {"max_byte_error", maximum},
+                      {"file", p0GhostSave(output, prefix + "-uploaded", uploaded, w, h)}});
+            if (maximum > 1) {
+                stop = true;
+                emit(Json{{"kind", "early_stop"}, {"scene", scene}, {"source", n},
+                          {"reason", "input bridge or 1:1 output mismatch; no following model generation"}});
+                break;
+            }
+            if (n == 0) {
+                continue;
+            }
+            bool suspect = false;
+            for (int phase = 1; phase < 4; ++phase) {
+                double pair = 0;
+                double mid = 0;
+                renderer.generate(net, phase, 4, pair, mid, nullptr, false);
+                renderer.output(true, overlay, hwnd, true);
+                auto result = p0GhostRead(renderer, w, h);
+                Json metrics = p0GhostMetrics(result, w, previousX, x);
+                std::string name = "scene" + std::to_string(scene) + "-pair" + std::to_string(n - 1) +
+                                   "-phase" + std::to_string(phase);
+                bool anomaly = metrics["yellow_mass"].get<double>() <= 0;
+                if (!metrics["outside_fraction"].is_null() && metrics["outside_fraction"].get<double>() > .1) {
+                    anomaly = true;
+                }
+                suspect = suspect || anomaly;
+                emit(Json{{"kind", "generated"}, {"scene", scene}, {"a", n - 1}, {"b", n},
+                          {"phase", phase}, {"factor", 4}, {"metrics", metrics},
+                          {"file", p0GhostSave(output, name, result, w, h)}, {"diagnostic_anomaly", anomaly}});
+                ++generated;
+            }
+            net.previousPair = true;
+            previousX = x;
+            if (suspect) {
+                stop = true;
+                emit(Json{{"kind", "early_stop"}, {"scene", scene}, {"pair", n - 1},
+                          {"reason", "yellow support anomaly; inspect saved inputs and outputs"}});
+            }
+        }
+    }
+    renderer.finish();
+    emit(Json{{"kind", "summary"}, {"generated_images", generated}, {"early_stop", stop},
+              {"model", "flyhighfg2"}, {"factor", 4}, {"backend", "dx12"},
+              {"synthetic_only", true}, {"performance_measured", false}, {"user_issue_fixed", false}});
+    return 0;
+}

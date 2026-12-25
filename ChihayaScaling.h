@@ -79,5 +79,6 @@ int testFrayxelStandardRing(bool anchor = false, bool performance = false);
 int testRife426Quality(int sceneOnly = 0);
 int testFsr3(bool lowPower);
 int testCore();
+int p0GhostEvidence();
 int settingsProbe();
 } // namespace chihaya

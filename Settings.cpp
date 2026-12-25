@@ -793,18 +793,6 @@ Config::Config(const Json &j) {
     }
     scene = j.value("scene", true);
     captureOnly = j.value("capture_only", false) && !fg && !full && !dxgi;
-    // 宿主捕获候选必须显式选择；锁定的三个模型保持原捕获路径。
-    if (implementationStandard == 2147483647 && j.value("capture_continuity_candidate", false)) {
-        if (fg && model == "flyhighfg") {
-            captureContinuity = 0;
-        } else if (fg && model == "flyhighfg2") {
-            captureContinuity = 0;
-        } else if (fg && model == "flyhighfg2s") {
-            captureContinuity = 0;
-        } else {
-            captureContinuity = 1;
-        }
-    }
     cursor = j.value("cursor", false);
     show = j.value("show", true);
     nosync = j.value("nosync", false);

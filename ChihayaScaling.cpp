@@ -3758,6 +3758,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--self-test") {
             return testCore();
         }
+        if (mode == L"--p0-ghost-evidence") {
+            return p0GhostEvidence();
+        }
         if (mode == L"--quality-rife426") {
             return testRife426Quality();
         }
@@ -3825,6 +3828,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             fprintf(stderr, "%s\n", e.what());
         }
         if (mode == L"--smoke" || mode == L"--self-test" || mode == L"--model-test" ||
+            mode == L"--p0-ghost-evidence" ||
             mode.starts_with(L"--fsr3-test")) {
             fprintf(stderr, "%s\n", e.what());
         }
