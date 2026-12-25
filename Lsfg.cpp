@@ -256,6 +256,8 @@ struct Channel {
     int scaling{}, subtype{}, sharpness{};
     int dllLifetime{};
     int settingsDiagnostic{};
+    char settingsLog[1024]{};
+    std::atomic<bool> settingsReady{};
     float target{}, ratio{};
     bool supports4{}, fast{}, adaptive{}, clip{}, nosync{}, vrr{}, hdr{}, dxgi{}, followRefresh{};
     bool fill{};
@@ -266,17 +268,20 @@ struct Channel {
 };
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
 
-// 仅记录预览 LSFG4 首次实际调用的数值，不把会话计数误当作画质证据。
-void reportLsfg4Settings(int& diagnostic, int model, int capture, int mode, int sync, int factor, int flow,
+// 仅记录显式启用诊断的预览模型首次实际调用，不把会话计数误当作画质证据。
+void reportLsfg4Settings(Channel& channel, int model, int capture, int mode, int sync, int factor, int flow,
                         int queue, int latency, bool fast, bool hdr, bool vrr, bool clip, int fit,
                         float scale, float target) noexcept {
-    if (diagnostic != 1) {
+    if (channel.settingsDiagnostic != 1) {
         return;
     }
-    diagnostic = 2;
+    channel.settingsDiagnostic = 2;
     try {
         Json j = Json::object();
         j["event"] = "lsfg4_sdk_settings";
+        if (channel.model == 2) {
+            j["event"] = "lsfg31_sdk_settings";
+        }
         j["native_model"] = model;
         j["capture_api"] = capture;
         j["mode"] = mode;
@@ -292,9 +297,21 @@ void reportLsfg4Settings(int& diagnostic, int model, int capture, int mode, int 
         j["fit"] = fit;
         j["scale"] = scale;
         j["target"] = target;
-        fprintf(stderr, "%s\n", j.dump().c_str());
+        auto text = j.dump();
+        if (text.size() < std::size(channel.settingsLog)) {
+            memcpy(channel.settingsLog, text.c_str(), text.size() + 1);
+            channel.settingsReady.store(true, std::memory_order_release);
+        }
     } catch (...) {
         // 可选诊断失败不能改变已启动 SDK 会话的行为。
+    }
+}
+
+// 子进程只继承匿名映射，不继承协议管道。一次实参诊断由父进程输出，避免丢失或管道泄漏。
+void forwardSettings(Channel& channel) noexcept {
+    if (channel.settingsReady.exchange(false, std::memory_order_acquire)) {
+        fprintf(stderr, "%s\n", channel.settingsLog);
+        fflush(stderr);
     }
 }
 
@@ -452,7 +469,7 @@ int hostSession(Channel& c) {
             apply(ratio > 0, fit, c.scaling, c.subtype, scale, false, c.sharpness, false, nativeModel, c.fast, mode,
                   float(c.factor), target, c.flowScale, c.clip, false, false, false, sync, c.latency, c.vrr, c.hdr,
                   capture, c.queue, c.osd && !hidden, 0, 0, 0, 0, 0, 0, false, 0);
-            reportLsfg4Settings(c.settingsDiagnostic, nativeModel, capture, mode, sync, c.factor, c.flowScale,
+            reportLsfg4Settings(c, nativeModel, capture, mode, sync, c.factor, c.flowScale,
                                c.queue, c.latency, c.fast, c.hdr, c.vrr, c.clip, fit, scale, target);
         }
         if (!started) {
@@ -720,6 +737,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             if (cfg->model == "lsfg") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;
+                    c.settingsDiagnostic = 1;
                 }
             } else if (cfg->model == "lsfg4") {
                 if (cfg->fg) {
@@ -772,6 +790,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
     int64_t lastGpu = -1, lastFrames = -1;
     bool pausing = false;
     while (WaitForSingleObject(child.get(), 25) == WAIT_TIMEOUT) {
+        forwardSettings(c);
         if (!c.stop && (stop.stop_requested() || (host && host->pause))) {
             pausing = !stop.stop_requested();
             c.stop = true;
@@ -846,6 +865,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         publish(*host, std::move(sample));
     }
     DWORD code{};
+    forwardSettings(c);
     // An unexpected process exit can have the same exit code as a successful probe.
     if (!GetExitCodeProcess(child.get(), &code) || code >= std::size(messages) || c.result != int(code)) {
         fprintf(stderr, "LSFG worker exit: code=0x%08lX result=%d shutdown_stage=%d\n",
