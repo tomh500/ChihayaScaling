@@ -24,11 +24,9 @@ std::vector<float> p0GhostReadArena(Render12 &renderer) {
     copy->Unmap(0, &written);
     return values;
 }
-struct P0GhostRegisterFlow {
-    P0GhostRegisterFlow() {
-        p0GhostFlowReader = p0GhostReadArena;
-    }
-};
-P0GhostRegisterFlow p0GhostRegisterFlow;
+int p0GhostRegisterFlow = [] {
+    p0GhostFlowReader = p0GhostReadArena;
+    return 0;
+}();
 }
 }
