@@ -852,7 +852,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         showReport(0);
     });
     std::function<void()> onBadge = [&] {
-        showLicenses(true);
+        showReport(1);
     };
     fs::path confirmDelete;
     auto resetDelete = [&] {
@@ -883,9 +883,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     bool badge = false;
     auto compactSettings = [&] {
         int layout = 0;
-        if (implementationStandard == 103) {
+        // 保留紧凑布局实现，正式版和预览恢复用户原有的信息卡片与徽标。
+        int compactLayout = 0;
+        if (compactLayout && implementationStandard == 103) {
             layout = 1;
-        } else if (implementationStandard == 2147483647) {
+        } else if (compactLayout && implementationStandard == 2147483647) {
             layout = 1;
         }
         return layout;
@@ -1270,6 +1272,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 licenseY = 242;
             }
             place(license, 654, licenseY, 178);
+            if (badge && aboutLayout) {
+                place(performance, 654, licenseY + 40, 178);
+            } else if (badge) {
+                place(performance, aboutX(), licenseY, 178);
+            } else {
+                place(performance, 454, licenseY, 178);
+            }
             panel(left, 240 + dy, 236, "appearance");
             panel(right, 240 + dy, 236, "startBehavior");
             field(left, 292 + dy, "language", language);
@@ -1309,7 +1318,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         editHud.active = show == 4 && !running && !useLsfg() && !useLsScale();
         resetDelete();
         form.scroll_to(0);
-        badge = showBadge(form, show == 6 && !probePid && !compactSettings(), aboutLayout, 0, dark, onBadge);
+        badge = showBadge(form, show == 6 && !compactSettings(), aboutLayout, 0, dark, onBadge);
         iconY = iconTop();
         showAppIcon(form, show == 6, appIconX(), iconY, iconSize(), dark);
         layout();
@@ -2052,7 +2061,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         implementationStandard = next;
         standardIndex = index;
         if (section == 6) {
-            badge = showBadge(form, !probePid && !compactSettings(), aboutLayout, form.scroll_offset(), dark, onBadge);
+            badge = showBadge(form, !compactSettings(), aboutLayout, form.scroll_offset(), dark, onBadge);
         }
         apply(nextProfile);
         if (implementationStandard == 100) {

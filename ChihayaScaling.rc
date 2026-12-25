@@ -17,6 +17,7 @@ IDR_SCENE RCDATA "Scene.hlsl"
 IDR_FSR_MOTION RCDATA "FsrMotion.hlsl"
 IDR_COMPARISON RCDATA "ComparisonEmbedded.png"
 IDR_CONSISTENCY RCDATA "ConsistencyEmbedded.png"
+IDR_QUALIFICATION RCDATA "QualificationEmbedded.jpg"
 IDR_AVATAR RCDATA "ChihayaScaling.png"
 
 VS_VERSION_INFO VERSIONINFO
