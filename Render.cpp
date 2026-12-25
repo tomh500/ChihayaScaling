@@ -2405,6 +2405,15 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     report["generation"]["base_direct_lds_2d_nodes"] = direct2d;
                     report["generation"]["base_direct_lds_rows_nodes"] = rows;
                 }
+                if (net.model == "fsfg-pro") {
+                    int nodes = 0;
+                    for (const auto &step : net.plan) {
+                        if (step.shader == proDirectLds2dKernel) {
+                            ++nodes;
+                        }
+                    }
+                    report["generation"]["pro_direct_lds_2d_nodes"] = nodes;
+                }
                 if (net.renderMode > 0) {
                     report["generation"]["render_mode"] = net.renderMode;
                     if (net.renderMode == 1) {
@@ -3622,6 +3631,9 @@ int testConvolutionCandidate(int mode) {
         backend = "dx11-enhanced";
     } else if (mode == 4) {
         backend = "dx12";
+    } else if (mode == 8) {
+        model = "fsfg-pro";
+        backend = "dx12";
     }
     Config c(Json{{"fg", true}, {"model", model}, {"renderer", backend},
                   {"internal", 240}, {"factor", 2}, {"fast", true}, {"linear", true},
@@ -3669,6 +3681,11 @@ int testConvolutionCandidate(int mode) {
         expectedNodes = 26;
         option = L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL";
         name = "base-direct-lds-rows";
+    } else if (mode == 8) {
+        selected = proDirectLds2dKernel;
+        expectedNodes = 30;
+        option = L"CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL";
+        name = "pro-direct-lds-2d";
     }
     // 两图只差当次新候选；另一候选固定关闭，不进入已达标 Plus 或其他模型。
     if (!SetEnvironmentVariableW(L"CHIHAYA_LITE_DX11_CO8", L"0") ||
@@ -3678,7 +3695,11 @@ int testConvolutionCandidate(int mode) {
         !SetEnvironmentVariableW(L"CHIHAYA_LITE_DX12_SPATIAL", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL", L"0") ||
         !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL", L"0") ||
-        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL", L"0")) {
+        !SetEnvironmentVariableW(L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_TILE", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_PLUS", L"0") ||
+        !SetEnvironmentVariableW(L"CHIHAYA_PRO_720P_FLOW", L"0")) {
         throw std::runtime_error("Cannot isolate Lite candidate");
     }
     if (!SetEnvironmentVariableW(option, L"0")) {
@@ -3710,7 +3731,7 @@ int testConvolutionCandidate(int mode) {
                {"max_abs_limit", 0.00001}, {"models_executed", Json::array({c.model})},
                {"scope", "three synthetic midpoints; no player-experience or performance verdict"}});
     int differentWeights = stable.weightHash != candidate.weightHash;
-    if (mode == 5 || mode == 6 || mode == 7) {
+    if (mode == 5 || mode == 6 || mode == 7 || mode == 8) {
         // 新 pack 只附加重排副本，canonical hash 必然变化；原始三文件仍由准入逐项核验。
         if (!SetEnvironmentVariableW(option, L"0")) {
             throw std::runtime_error("Cannot select original Base weights");

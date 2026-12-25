@@ -25,6 +25,7 @@ param(
     [switch]$BaseDirectLdsOrdinary,
     [switch]$BaseDirectLds2dOrdinary,
     [switch]$BaseDirectLdsRowsOrdinary,
+    [switch]$ProDirectLds2dOrdinary,
     [switch]$FrayStandardRingOrdinary,
     [switch]$FrayStandardAnchorOrdinary,
     [switch]$FrayPerformanceAnchorOrdinary,
@@ -147,6 +148,19 @@ if ($BaseDirectLdsRowsOrdinary) {
         throw 'BaseDirectLdsRowsOrdinary requires only ordinary Base DX11, FsfgHeight 240, ROWS_NORMAL=1 with older candidates disabled'
     }
     $Model='fsfg-base'
+    $ComparePlus=$false
+}
+if ($ProDirectLds2dOrdinary) {
+    if (!$ModelOnly -or $Renderer -ne 'dx12' -or $Model -ne 'fsfg-pro' -or $FsfgHeight -or
+        $PlusOptimizations -or $BasedCandidate -or !$Quick -or $LiteCo8Ordinary -or $LiteSpatialOrdinary -or
+        $BaseX8Ordinary -or $LiteEnhancedOrdinary -or $LiteDx12Ordinary -or
+        $BaseDirectLdsOrdinary -or $BaseDirectLds2dOrdinary -or $BaseDirectLdsRowsOrdinary -or
+        $FrayStandardRingOrdinary -or $FrayStandardAnchorOrdinary -or $FrayPerformanceAnchorOrdinary -or
+        $env:CHIHAYA_PRO_DX12_DIRECT_LDS_2D_NORMAL -ne '1' -or
+        $env:CHIHAYA_PRO_720P_TILE -eq '1' -or $env:CHIHAYA_PRO_720P_PLUS -eq '1' -or
+        $env:CHIHAYA_PRO_720P_FLOW -eq '1') {
+        throw 'ProDirectLds2dOrdinary requires only ordinary Pro DX12 Quick and the new LDS_2D flag with old experiments disabled'
+    }
     $ComparePlus=$false
 }
 if ($FrayStandardRingOrdinary) {
@@ -444,6 +458,11 @@ function Measure-Preview($exe,$name,$variant) {
                         if ($LiteSpatialOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.lite_spatial_nodes -ne 17 -or
                                 $s.generation.lite_co8_nodes -ne 0 -or $s.plus_optimizations
+                        }
+                        if ($ProDirectLds2dOrdinary -and $variant -eq 'base') {
+                            $wrongDispatch=$wrongDispatch -or $s.generation.pro_direct_lds_2d_nodes -ne 30 -or
+                                $s.generation.r3_tile_nodes -ne 0 -or $s.generation.r3_head5 -or
+                                $s.plus_optimizations -or $s.generation.model -ne 'fsfg-pro'
                         }
                         if ($FrayStandardRingOrdinary -and $variant -eq 'base') {
                             $wrongDispatch=$wrongDispatch -or $s.generation.input_path -ne 'standard-v2-three-slot-converted' -or
