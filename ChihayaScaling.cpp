@@ -308,6 +308,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::Button refresh(form, tr("refresh")), add(form, tr("add")), save(form, tr("save"));
     ui::Button create(form, tr("newProfile")), license(form, tr("license"));
     ui::Button consistency(form, tr("consistencyReport")), performance(form, tr("performanceReport"));
+    consistency.hide();
     ui::Button reset(form, tr("reset")), importFile(form, tr("import"));
     ui::Button pause(form, tr("pause")), start(form, tr("start"));
     ui::ComboBox theme(form, choices({"system", "light", "dark"}));
