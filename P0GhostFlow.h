@@ -6,4 +6,6 @@ using P0GhostFlowReader = std::vector<float> (*)(Render12 &);
 inline P0GhostFlowReader p0GhostFlowReader = nullptr;
 using P0GhostProtectionInstaller = void (*)(Render12 &, const wchar_t *);
 inline P0GhostProtectionInstaller p0GhostProtectionInstaller = nullptr;
+using P0GhostPatchPreparer = void (*)(Render12 &, const wchar_t *);
+inline P0GhostPatchPreparer p0GhostPatchPreparer = nullptr;
 }

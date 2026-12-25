@@ -95,3 +95,100 @@ float4 p0Generate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
     }
     return float4(saturate(rgb), 1);
 }
+
+float3 p0PatchMotion(float2 uv) {
+    int2 p = clamp(int2(uv * float2(width, height)), 0, int2(width - 1, height - 1));
+    int2 q = p / 4;
+    int code = int(round(protection[q]));
+    if (code < 4096) {
+        return 0;
+    }
+    int bits = code - 4096;
+    float2 motion = float2((bits & 31) - 8, (bits >> 5) - 8);
+    int2 seed = pixel(q * 4 + 1);
+    if (length(first[p].rgb - first[seed].rgb) > .08) {
+        return 0;
+    }
+    return float3(motion, 1);
+}
+
+bool p0PatchAtB(float2 uv) {
+    [loop] for (int y = -2; y <= 2; ++y) {
+        [loop] for (int x = -2; x <= 2; ++x) {
+            float3 proposal = p0PatchMotion(uv + float2(x, y) * 4 / float2(width, height));
+            if (proposal.z <= 0) {
+                continue;
+            }
+            float2 a = uv - proposal.xy / float2(width, height);
+            float3 checked = p0PatchMotion(a);
+            if (checked.z > 0 && length(checked.xy - proposal.xy) < .5 &&
+                length(sampleFrame(first, a) - sampleFrame(second, uv)) < .08) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+float4 p0PatchGenerate(float4 pos : SV_POSITION, float2 uv : TEXCOORD) : SV_Target {
+    float2 size = float2(width, height);
+    // 输出处找A域的短轨迹，检验反查后的A/B确实相符，不冻结原位raw。
+    [loop] for (int y = -2; y <= 2; ++y) {
+        [loop] for (int x = -2; x <= 2; ++x) {
+            float3 proposal = p0PatchMotion(uv + float2(x, y) * 4 / size);
+            if (proposal.z <= 0) {
+                continue;
+            }
+            float2 a = uv - t * proposal.xy / size;
+            float2 b = uv + (1 - t) * proposal.xy / size;
+            float3 checked = p0PatchMotion(a);
+            float3 ca = sampleFrame(first, a);
+            float3 cb = sampleFrame(second, b);
+            if (checked.z > 0 && length(checked.xy - proposal.xy) < .5 && length(ca - cb) < .08) {
+                return float4(lerp(ca, cb, t), 1);
+            }
+        }
+    }
+    float2 internal = float2(sx, sy);
+    float2 p = uv * internal * .25 - .5;
+    float2 edge = min(4, (float2(iw, ih) - 1) * .5);
+    float2 q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+    float k = linearPhase * (t - .5);
+    if (k != 0) {
+        float2 origin = p;
+        [unroll] for (int j = 0; j < 2; ++j) {
+            float2 d = float2(mapAt(input0, q, 2) - mapAt(input0, q, 0),
+                              mapAt(input0, q, 3) - mapAt(input0, q, 1));
+            p = origin - .25 * k * d;
+            q = clamp(p, edge, float2(iw, ih) - 1 - edge);
+        }
+    }
+    float2 a = uv + (1 + 2 * k) * float2(mapAt(input0, q, 0), mapAt(input0, q, 1)) / internal;
+    float2 b = uv + (1 - 2 * k) * float2(mapAt(input0, q, 2), mapAt(input0, q, 3)) / internal;
+    bool rejectA = length((a - uv) * size) > 16 && p0PatchMotion(a).z > 0;
+    bool rejectB = length((b - uv) * size) > 16 && p0PatchAtB(b);
+    bool localA = p0PatchMotion(uv).z > 0;
+    bool localB = p0PatchAtB(uv);
+    if (!rejectA && !rejectB && !localA && !localB) {
+        return generate(pos, uv);
+    }
+    float3 raw = lerp(first[int2(pos.xy)].rgb, second[int2(pos.xy)].rgb, t);
+    if (rejectA && rejectB) {
+        return float4(raw, 1);
+    }
+    float3 ca = sampleFrame(first, a);
+    float3 cb = sampleFrame(second, b);
+    if (rejectA) {
+        return float4(saturate(cb), 1);
+    }
+    if (rejectB) {
+        return float4(saturate(ca), 1);
+    }
+    float3 z = float3(mapAt(input1, q, 0), mapAt(input1, q, 1), mapAt(input1, q, 2));
+    float3 weights = exp(z - max(z.x, max(z.y, z.z)));
+    float wa = (weights.x + .5 * weights.z) * (1 - 2 * k);
+    float wb = (weights.y + .5 * weights.z) * (1 + 2 * k);
+    wa /= max(1e-6, wa + wb);
+    // 只在已跟踪域的旧位置去除raw残留；域外继续原generate。
+    return float4(saturate(lerp(cb, ca, wa)), 1);
+}

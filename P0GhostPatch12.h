@@ -1,0 +1,152 @@
+// 仅由独立 P0 wrapper 包含。命令和资源在返回前完成，不改变正常 Render12。
+void p0GhostPreparePatch(Render12 &renderer, const wchar_t *path) {
+    auto &a = *renderer.data;
+    renderer.finish();
+    int qw = (a.w + 3) / 4;
+    int qh = (a.h + 3) / 4;
+    D3D12_DESCRIPTOR_RANGE ranges[] = {
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 0}
+    };
+    D3D12_ROOT_PARAMETER roots[3]{};
+    roots[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    roots[0].Constants = {0, 0, 8};
+    for (int i = 0; i < 2; ++i) {
+        roots[i + 1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        roots[i + 1].DescriptorTable = {1, &ranges[i]};
+    }
+    D3D12_ROOT_SIGNATURE_DESC desc{3, roots};
+    com_ptr<ID3DBlob> signature, errors;
+    check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, signature.put(), errors.put()));
+    com_ptr<ID3D12RootSignature> root;
+    check(a.d->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(), IID_PPV_ARGS(root.put())));
+    Pipeline kernels[3];
+    const char *names[] = {"p0Match", "p0Spread", "p0Pack"};
+    fs::path shader = fs::path(path).parent_path() / "P0GhostPatch.hlsl";
+    for (int i = 0; i < 3; ++i) {
+        com_ptr<ID3DBlob> blob;
+        errors = nullptr;
+        auto hr = D3DCompileFromFile(shader.c_str(), nullptr, nullptr, names[i], "cs_5_0",
+                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.put(), errors.put());
+        if (errors && FAILED(hr)) {
+            fprintf(stderr, "%s\n", static_cast<const char *>(errors->GetBufferPointer()));
+        }
+        check(hr);
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+        pipeline.pRootSignature = root.get();
+        pipeline.CS = {blob->GetBufferPointer(), blob->GetBufferSize()};
+        check(a.d->CreateComputePipelineState(&pipeline, IID_PPV_ARGS(kernels[i].put())));
+    }
+    Resource images[3];
+    for (int i = 0; i < 3; ++i) {
+        auto format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        if (i == 2) {
+            format = DXGI_FORMAT_R32_FLOAT;
+        }
+        D3D12_RESOURCE_DESC texture{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, UINT64(qw), UINT(qh), 1, 1,
+                                   format, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS};
+        D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
+        check(a.d->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, uav, nullptr,
+                                           IID_PPV_ARGS(images[i].put())));
+    }
+    constexpr int stages = 7;
+    com_ptr<ID3D12DescriptorHeap> heap;
+    D3D12_DESCRIPTOR_HEAP_DESC heapDesc{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, stages * 5,
+                                      D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    check(a.d->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(heap.put())));
+    UINT stride = a.d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    auto cpu = [&](int index) {
+        return D3D12_CPU_DESCRIPTOR_HANDLE{heap->GetCPUDescriptorHandleForHeapStart().ptr + size_t(index) * stride};
+    };
+    auto gpu = [&](int index) {
+        return D3D12_GPU_DESCRIPTOR_HANDLE{heap->GetGPUDescriptorHandleForHeapStart().ptr + UINT64(index) * stride};
+    };
+    // 每一阶段使用独立描述符，避免CPU改写尚在队列中的描述符。
+    for (int stage = 0; stage < stages; ++stage) {
+        a.d->CreateShaderResourceView(a.frame(1 - a.current).res.get(), nullptr, cpu(stage * 5));
+        a.d->CreateShaderResourceView(a.frame(a.current).res.get(), nullptr, cpu(stage * 5 + 1));
+        int previous = 1;
+        int next = 0;
+        if (stage > 0) {
+            previous = (stage - 1) % 2;
+            next = stage % 2;
+        }
+        a.d->CreateShaderResourceView(images[previous].get(), nullptr, cpu(stage * 5 + 2));
+        a.d->CreateUnorderedAccessView(images[next].get(), nullptr, nullptr, cpu(stage * 5 + 3));
+        a.d->CreateUnorderedAccessView(images[2].get(), nullptr, nullptr, cpu(stage * 5 + 4));
+    }
+    a.begin();
+    auto shaderHeap = heap.get();
+    a.cmd->SetDescriptorHeaps(1, &shaderHeap);
+    a.cmd->SetComputeRootSignature(root.get());
+    auto readState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    for (int stage = 0; stage < stages; ++stage) {
+        int values[] = {a.w, a.h, qw, qh, 1, 0, 0, 0};
+        int kernel = 0;
+        if (stage > 0 && stage < 6) {
+            kernel = 1;
+            values[4] = 1 << (stage - 1);
+            if (stage >= 2) {
+                a.transition(images[stage % 2], readState, uav);
+            }
+        } else if (stage == 6) {
+            kernel = 2;
+        }
+        a.cmd->SetPipelineState(kernels[kernel].get());
+        a.cmd->SetComputeRoot32BitConstants(0, 8, values, 0);
+        a.cmd->SetComputeRootDescriptorTable(1, gpu(stage * 5));
+        a.cmd->SetComputeRootDescriptorTable(2, gpu(stage * 5 + 3));
+        a.cmd->Dispatch((qw + 7) / 8, (qh + 7) / 8, 1);
+        if (stage < 6) {
+            a.barrier(images[stage % 2]);
+            a.transition(images[stage % 2], uav, readState);
+        }
+    }
+    a.barrier(images[2]);
+    a.transition(images[2], uav, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    UINT pitch = (UINT(qw * sizeof(float)) + 255) & ~255u;
+    auto readback = a.buffer(UINT64(pitch) * qh, D3D12_HEAP_TYPE_READBACK, dest);
+    D3D12_TEXTURE_COPY_LOCATION from{images[2].get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+    D3D12_TEXTURE_COPY_LOCATION to{readback.get(), D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+    to.PlacedFootprint.Footprint = {DXGI_FORMAT_R32_FLOAT, UINT(qw), UINT(qh), 1, pitch};
+    a.cmd->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    a.transition(images[2], D3D12_RESOURCE_STATE_COPY_SOURCE, pixels);
+    a.submit();
+    a.wait(a.serial);
+    void *mapped = nullptr;
+    check(readback->Map(0, nullptr, &mapped));
+    std::vector<float> codes(size_t(qw) * qh);
+    for (int y = 0; y < qh; ++y) {
+        std::memcpy(codes.data() + size_t(y) * qw, static_cast<const BYTE *>(mapped) + size_t(y) * pitch, qw * sizeof(float));
+    }
+    D3D12_RANGE written{0, 0};
+    readback->Unmap(0, &written);
+    wchar_t output[32768]{};
+    GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_DIR", output, 32768);
+    std::ofstream raw(fs::path(output) / "patch-motion.f32", std::ios::binary);
+    raw.write(reinterpret_cast<const char *>(codes.data()), std::streamsize(codes.size() * sizeof(float)));
+    Json histogram = Json::object();
+    int valid = 0;
+    for (float code : codes) {
+        if (code < 4096) {
+            continue;
+        }
+        int bits = int(code) - 4096;
+        int dx = (bits & 31) - 8;
+        int dy = (bits >> 5) - 8;
+        auto key = std::to_string(dx) + "," + std::to_string(dy);
+        int count = histogram.value(key, 0);
+        histogram[key] = count + 1;
+        ++valid;
+    }
+    std::ofstream report(fs::path(output) / "patch-motion.json");
+    report << Json{{"w", qw}, {"h", qh}, {"grid_step", 4}, {"grid_offset", 1},
+                   {"valid_cells", valid}, {"histogram_dx_dy", histogram}, {"gpu_computed", true},
+                   {"performance_measured", false}}.dump(2);
+    if (!raw || !report) {
+        throw std::runtime_error("Cannot save P0 GPU patch motion evidence");
+    }
+    a.mask = Texture{std::move(images[2]), qw, qh, 7};
+    a.d->CreateShaderResourceView(a.mask.res.get(), nullptr,
+                                 {a.views->GetCPUDescriptorHandleForHeapStart().ptr + size_t(a.stride) * 7});
+}

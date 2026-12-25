@@ -490,6 +490,8 @@ int p0GhostEvidence() {
     renderer.model(net);
     wchar_t protectionPath[32768]{};
     DWORD protectionLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PROTECTION", protectionPath, 32768);
+    wchar_t patchOption[2]{};
+    bool patchCandidate = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_PATCH", patchOption, 2) == 1 && patchOption[0] == L'1';
     if (protectionLength) {
         if (protectionLength >= 32768 || !p0GhostProtectionInstaller || fixture != 1 || asynchronous ||
             c.model != "flyhighfg2" || net.model != "FlyHighFG2" ||
@@ -499,10 +501,14 @@ int p0GhostEvidence() {
         }
         p0GhostProtectionInstaller(renderer, protectionPath);
     }
+    if (patchCandidate && (!protectionLength || !p0GhostPatchPreparer)) {
+        throw std::runtime_error("GPU patch requires the explicit P0 protection configuration");
+    }
     auto input = image(d.get(), w, h);
     Overlay overlay;
     emit(Json{{"kind", "scope"}, {"request", request}, {"fixture", fixture}, {"asynchronous", asynchronous},
-              {"effective_anchor", c.anchor}, {"protection_candidate", protectionLength > 0}, {"control", control},
+              {"effective_anchor", c.anchor}, {"protection_candidate", protectionLength > 0},
+              {"patch_candidate", patchCandidate}, {"control", control},
               {"gpu", utf8(gpu.Description)}, {"weight_hash", net.weightHash},
               {"render_op", net.render.op}, {"internal_w", net.width}, {"internal_h", net.height},
               {"performance_measured", false}, {"capture_used", false}, {"phone_used", false}});
@@ -618,6 +624,9 @@ int p0GhostEvidence() {
             }
             if (n == 0) {
                 continue;
+            }
+            if (patchCandidate) {
+                p0GhostPatchPreparer(renderer, protectionPath);
             }
             bool suspect = false;
             for (int phase = 1; phase < 4; ++phase) {

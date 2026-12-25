@@ -1,0 +1,166 @@
+Texture2D<float4> sourceA : register(t0);
+Texture2D<float4> sourceB : register(t1);
+Texture2D<float4> oldMotion : register(t2);
+RWTexture2D<float4> newMotion : register(u0);
+RWTexture2D<float> packedMotion : register(u1);
+cbuffer Size : register(b0) {
+    int w, h, qw, qh;
+    int radius, unused0, unused1, unused2;
+};
+
+int2 bounded(int2 p) {
+    return clamp(p, 0, int2(w - 1, h - 1));
+}
+float3 colorAt(int2 p, bool reverse) {
+    if (reverse) {
+        return sourceB[bounded(p)].rgb;
+    }
+    return sourceA[bounded(p)].rgb;
+}
+float support(float3 c, float3 v) {
+    float3 d = c - v;
+    return exp(-dot(d, d) / (.08 * .08));
+}
+float costAt(int2 p, int2 d, bool reverse, float3 center, float feature[81]) {
+    float error = 0;
+    [loop] for (int k = 0; k < 81; ++k) {
+        int2 q = p + int2(k % 9 - 4, k / 9 - 4);
+        error += abs(feature[k] - support(center, colorAt(q + d, !reverse)));
+    }
+    error /= 81;
+    error += dot(abs(center - colorAt(p + d, !reverse)), float3(1, 1, 1)) / 3;
+    return error;
+}
+
+// 输出位移为 A 到 B 的全分辨率像素。低纹理或孔径歧义不生成种子。
+[numthreads(8, 8, 1)]
+void p0Match(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= qw || id.y >= qh) {
+        return;
+    }
+    int2 p = int2(id.xy) * 4 + 1;
+    float3 center = colorAt(p, false);
+    float feature[81];
+    float sum = 0;
+    float squares = 0;
+    [loop] for (int k = 0; k < 81; ++k) {
+        float v = support(center, colorAt(p + int2(k % 9 - 4, k / 9 - 4), false));
+        feature[k] = v;
+        sum += v;
+        squares += v * v;
+    }
+    if (squares / 81 - (sum / 81) * (sum / 81) < .015) {
+        newMotion[id.xy] = 0;
+        return;
+    }
+    float errors[50];
+    int2 offsets[50];
+    int count = 0;
+    float best = 1e20;
+    int2 motion = 0;
+    [loop] for (int y = -8; y <= 8; y += 4) {
+        [loop] for (int x = -8; x <= 8; x += 4) {
+            float e = costAt(p, int2(x, y), false, center, feature);
+            errors[count] = e;
+            offsets[count] = int2(x, y);
+            ++count;
+            if (e < best) {
+                best = e;
+                motion = int2(x, y);
+            }
+        }
+    }
+    int2 coarse = motion;
+    [loop] for (int y = -2; y <= 2; ++y) {
+        [loop] for (int x = -2; x <= 2; ++x) {
+            int2 d = clamp(coarse + int2(x, y), -8, 8);
+            float e = costAt(p, d, false, center, feature);
+            errors[count] = e;
+            offsets[count] = d;
+            ++count;
+            if (e < best) {
+                best = e;
+                motion = d;
+            }
+        }
+    }
+    float next = 1e20;
+    [loop] for (int k = 0; k < 50; ++k) {
+        int2 d = offsets[k] - motion;
+        if (dot(d, d) >= 9) {
+            next = min(next, errors[k]);
+        }
+    }
+    if (best >= .035 || next - best <= .008) {
+        newMotion[id.xy] = 0;
+        return;
+    }
+    int2 target = p + motion;
+    center = colorAt(target, true);
+    [loop] for (int k = 0; k < 81; ++k) {
+        feature[k] = support(center, colorAt(target + int2(k % 9 - 4, k / 9 - 4), true));
+    }
+    float backError = 1e20;
+    int2 back = 0;
+    [loop] for (int y = -8; y <= 8; y += 4) {
+        [loop] for (int x = -8; x <= 8; x += 4) {
+            float e = costAt(target, int2(x, y), true, center, feature);
+            if (e < backError) {
+                backError = e;
+                back = int2(x, y);
+            }
+        }
+    }
+    if (length(float2(back + motion)) > 2) {
+        newMotion[id.xy] = 0;
+        return;
+    }
+    newMotion[id.xy] = float4(motion, best, next - best);
+}
+
+[numthreads(8, 8, 1)]
+void p0Spread(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= qw || id.y >= qh) {
+        return;
+    }
+    float4 found = oldMotion[id.xy];
+    if (found.w > 0) {
+        newMotion[id.xy] = found;
+        return;
+    }
+    int2 p = int2(id.xy) * 4 + 1;
+    float3 c = colorAt(p, false);
+    float best = 1e20;
+    [loop] for (int y = -1; y <= 1; ++y) {
+        [loop] for (int x = -1; x <= 1; ++x) {
+            int2 q = clamp(int2(id.xy) + int2(x, y) * radius, 0, int2(qw - 1, qh - 1));
+            float4 proposal = oldMotion[q];
+            if (proposal.w <= 0) {
+                continue;
+            }
+            float error = dot(abs(c - colorAt(p + int2(proposal.xy), true)), float3(1, 1, 1)) / 3;
+            [unroll] for (int k = 1; k <= 5; ++k) {
+                int2 samplePoint = int2(round(lerp(float2(p), float2(q * 4 + 1), float(k) / 5)));
+                error = max(error, length(c - colorAt(samplePoint, false)));
+            }
+            if (error < .06 && error < best) {
+                best = error;
+                found = proposal;
+            }
+        }
+    }
+    newMotion[id.xy] = found;
+}
+
+[numthreads(8, 8, 1)]
+void p0Pack(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= qw || id.y >= qh) {
+        return;
+    }
+    float4 v = oldMotion[id.xy];
+    float code = 0;
+    if (v.w > 0) {
+        code = 4096 + round(v.x) + 8 + 32 * (round(v.y) + 8);
+    }
+    packedMotion[id.xy] = code;
+}
