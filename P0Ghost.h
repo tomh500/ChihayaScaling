@@ -46,6 +46,32 @@ static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u, int fixture,
     return pixels;
 }
 
+static void p0GhostParameters(int scene, int n, int fixture, int &x, int &u) {
+    x = 640;
+    u = 0;
+    if (scene == 1) {
+        x += 16 * n;
+        u = 16 * n;
+    } else if (scene == 2) {
+        u = 8 * n;
+        if (n >= 6) {
+            x += 16 * (n - 5);
+            u = 40 - 8 * (n - 5);
+        }
+        if (fixture == 1) {
+            x = 640;
+            u = 192 * n;
+            if (n >= 6) {
+                x = 644;
+                u = 960 - 192 * (n - 5);
+                if (n == 7) {
+                    x = 640;
+                }
+            }
+        }
+    }
+}
+
 static Json p0GhostSave(const fs::path &dir, const std::string &name, const std::vector<UINT> &p, int w, int h) {
     std::ofstream raw(dir / (name + ".bgra"), std::ios::binary);
     raw.write(reinterpret_cast<const char *>(p.data()), std::streamsize(p.size() * 4));
@@ -198,6 +224,24 @@ int p0GhostEvidence() {
             throw std::runtime_error("CHIHAYA_P0_GHOST_CASE must be 0 or 1");
         }
     }
+    wchar_t asyncOption[4]{};
+    DWORD asyncLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_ASYNC", asyncOption, 4);
+    bool asynchronous = asyncLength == 1 && asyncOption[0] == L'1';
+    if (asyncLength && !asynchronous && (asyncLength != 1 || asyncOption[0] != L'0')) {
+        throw std::runtime_error("CHIHAYA_P0_GHOST_ASYNC must be 0 or 1");
+    }
+    fs::path reference;
+    if (asynchronous) {
+        if (fixture != 1) {
+            throw std::runtime_error("Asynchronous P0 evidence is restricted to new fixture 1");
+        }
+        wchar_t expected[32768]{};
+        DWORD expectedLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_REFERENCE", expected, 32768);
+        if (!expectedLength || expectedLength >= 32768 || !fs::is_regular_file(expected)) {
+            throw std::runtime_error("Asynchronous P0 evidence requires the serial tail BGRA reference");
+        }
+        reference = expected;
+    }
     if (fs::exists(output)) {
         throw std::runtime_error("P0 evidence directory must be new");
     }
@@ -246,11 +290,13 @@ int p0GhostEvidence() {
     renderer.model(net);
     auto input = image(d.get(), w, h);
     Overlay overlay;
-    emit(Json{{"kind", "scope"}, {"request", request}, {"fixture", fixture}, {"effective_anchor", c.anchor},
+    emit(Json{{"kind", "scope"}, {"request", request}, {"fixture", fixture}, {"asynchronous", asynchronous},
+              {"effective_anchor", c.anchor},
               {"gpu", utf8(gpu.Description)}, {"weight_hash", net.weightHash},
               {"render_op", net.render.op}, {"internal_w", net.width}, {"internal_h", net.height},
               {"performance_measured", false}, {"capture_used", false}, {"phone_used", false}});
     int generated = 0;
+    int saved = 0;
     bool stop = false;
     int firstScene = 0;
     if (fixture == 1) {
@@ -264,30 +310,42 @@ int p0GhostEvidence() {
         if (scene == 2) {
             count = 8;
         }
+        std::vector<std::vector<UINT>> prepared;
+        if (asynchronous) {
+            // 先生成、保存全部CPU原帧。入队期间不写大图、投影或逐行flush，避免磁盘等待替代GPU并发。
+            for (int n = 0; n < count; ++n) {
+                int x = 0;
+                int u = 0;
+                p0GhostParameters(scene, n, fixture, x, u);
+                auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
+                std::string name = "scene" + std::to_string(scene) + "-source" + std::to_string(n);
+                emit(Json{{"kind", "source"}, {"scene", scene}, {"source", n}, {"x", x}, {"background", u},
+                          {"file", p0GhostSave(output, name, pixels, w, h)},
+                          {"metrics", p0GhostMetrics(pixels, w, x, x)}});
+                prepared.push_back(std::move(pixels));
+            }
+        }
         int previousX = 640;
         for (int n = 0; n < count && !stop; ++n) {
-            int x = 640;
+            int x = 0;
             int u = 0;
-            if (scene == 1) {
-                x += 16 * n;
-                u = 16 * n;
-            } else if (scene == 2) {
-                u = 8 * n;
-                if (n >= 6) {
-                    x += 16 * (n - 5);
-                    u = 40 - 8 * (n - 5);
-                }
-                if (fixture == 1) {
-                    x = 640;
-                    u = 192 * n;
-                    if (n >= 6) {
-                        x = 644;
-                        u = 960 - 192 * (n - 5);
-                        if (n == 7) {
-                            x = 640;
-                        }
+            p0GhostParameters(scene, n, fixture, x, u);
+            if (asynchronous) {
+                ctx->UpdateSubresource(input.texture.get(), 0, nullptr, prepared[n].data(), w * 4, 0);
+                renderer.input(input.texture.get());
+                if (n > 0) {
+                    for (int phase = 1; phase < 4; ++phase) {
+                        double pair = 0;
+                        double mid = 0;
+                        renderer.generate(net, phase, 4, pair, mid, nullptr, false);
+                        renderer.output(true, overlay, hwnd, true);
+                        ++generated;
                     }
+                    net.previousPair = true;
                 }
+                // 与真实native主循环相同，在三个生成相位之后输出真实B帧。
+                renderer.output(false, overlay, hwnd, true);
+                continue;
             }
             auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
             std::string prefix = "scene" + std::to_string(scene) + "-source" + std::to_string(n);
@@ -337,6 +395,7 @@ int p0GhostEvidence() {
                           {"phase", phase}, {"factor", 4}, {"metrics", metrics},
                           {"file", p0GhostSave(output, name, result, w, h)}, {"diagnostic_anomaly", anomaly}});
                 ++generated;
+                ++saved;
             }
             net.previousPair = true;
             previousX = x;
@@ -348,7 +407,40 @@ int p0GhostEvidence() {
         }
     }
     renderer.finish();
-    emit(Json{{"kind", "summary"}, {"generated_images", generated}, {"early_stop", stop},
+    if (asynchronous) {
+        // 批处理结束才等待。此后只重画已保留的最后中间帧，不再执行模型或推进输入。
+        renderer.output(true, overlay, hwnd, true);
+        auto tail = p0GhostRead(renderer, w, h);
+        if (fs::file_size(reference) != tail.size() * 4) {
+            throw std::runtime_error("Serial P0 tail size does not match");
+        }
+        std::vector<UINT> expected(tail.size());
+        std::ifstream source(reference, std::ios::binary);
+        if (!source.read(reinterpret_cast<char *>(expected.data()), std::streamsize(expected.size() * 4))) {
+            throw std::runtime_error("Cannot read serial P0 tail");
+        }
+        int maximum = 0;
+        size_t different = 0;
+        for (size_t i = 0; i < tail.size(); ++i) {
+            if (tail[i] != expected[i]) {
+                ++different;
+            }
+            for (int k = 0; k < 4; ++k) {
+                int a = (tail[i] >> (8 * k)) & 255;
+                int b = (expected[i] >> (8 * k)) & 255;
+                maximum = std::max(maximum, std::abs(a - b));
+            }
+        }
+        emit(Json{{"kind", "asynchronous_tail"}, {"scene", 2}, {"a", 6}, {"b", 7}, {"phase", 3},
+                  {"file", p0GhostSave(output, "asynchronous-tail", tail, w, h)},
+                  {"metrics", p0GhostMetrics(tail, w, 644, 640)},
+                  {"reference_sha256", sha256(std::string_view(reinterpret_cast<const char *>(expected.data()), expected.size() * 4))},
+                  {"different_pixels", different}, {"max_byte_error", maximum}, {"bit_identical", different == 0},
+                  {"intermediate_readbacks", 0}, {"present_called", false}});
+        ++saved;
+    }
+    emit(Json{{"kind", "summary"}, {"generated_images", saved}, {"generated_phases", generated},
+              {"asynchronous", asynchronous}, {"early_stop", stop},
               {"model", "flyhighfg2"}, {"factor", 4}, {"backend", "dx12"},
               {"synthetic_only", true}, {"performance_measured", false}, {"user_issue_fixed", false}});
     return 0;
