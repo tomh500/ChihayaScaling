@@ -19,6 +19,7 @@ static_assert(sizeof(FxRtInput12) == 96);
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include "FrayxelStandardRing.h"
 
 namespace chihaya {
 namespace {
@@ -81,6 +82,9 @@ struct FrayxelDx : Frayxel {
     bool fullCopy{}, directInput{}, queued{};
     bool midpoint4608{};
     bool trial{};
+    int standardRing = 0;
+    int standardSlot = 0;
+    UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
         wchar_t value[2]{};
         if (GetEnvironmentVariableW(key, value, 2) == 1) {
@@ -203,6 +207,13 @@ struct FrayxelDx : Frayxel {
         }
         if (s12) {
             // Data 析构已等到队列完成或设备移除。异常退出时也尝试归还最后一个槽。
+            if (standardRing == 1) {
+                for (int i = 0; i < 3; ++i) {
+                    if (standardFences[i]) {
+                        api12.retire(s12, UINT(i));
+                    }
+                }
+            }
             if (pendingFence) {
                 api12.retire(s12, 0);
             }
@@ -228,6 +239,9 @@ struct FrayxelDx : Frayxel {
             }
             Frayxel::check(api12.create(queue, &cfg, 0, &s12));
             Frayxel::check(api12.queryFormat(s12, rgba, &flags));
+            if (api12.abiVersion == FXRT_ABI_V2) {
+                standardRing = frayxelStandardRingMode(c, d, library, w, h);
+            }
         } else {
             load(L"frayxel_gpu.dll", "fxGetRealtimeApiD3D11", api11);
             com_ptr<ID3D11Device> dev;
@@ -422,7 +436,19 @@ struct Render12::Data {
             throw std::runtime_error("engine.lost");
         }
     }
-    void retireFrayxel() {
+    void retireFrayxel(int index = -1) {
+        if (fx && fx->standardRing == 1) {
+            // 普通推进只归还将复用的槽；停止、重置和模式切换归还全部三个槽。
+            for (int i = 0; i < 3; ++i) {
+                if ((index < 0 || index == i) && fx->standardFences[i]) {
+                    wait(fx->standardFences[i]);
+                    Frayxel::check(fx->api12.retire(fx->s12, UINT(i)));
+                    fx->standardFences[i] = 0;
+                    fx->timing(fx->api12, fx->s12);
+                }
+            }
+            return;
+        }
         if (fx && fx->pendingFence) {
             wait(fx->pendingFence);
             Frayxel::check(fx->api12.retire(fx->s12, 0));
@@ -1006,7 +1032,11 @@ void Render12::finish() {
 void Render12::prepareMode(const Config &cfg) {
     auto &a = *data;
     a.pendingFx.reset();
-    if (a.fx && a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h)) {
+    int ring = 0;
+    if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
+        ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
+    }
+    if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) || a.fx->standardRing != ring)) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1304,7 +1334,17 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
     auto &a = *data;
     auto &fx = *a.fx;
     fx.schedule(pts, reset, target);
-    a.retireFrayxel();
+    int slot = 0;
+    if (fx.standardRing == 1) {
+        if (reset) {
+            a.retireFrayxel();
+            fx.standardSlot = 0;
+        }
+        slot = fx.standardSlot;
+        a.retireFrayxel(slot);
+    } else {
+        a.retireFrayxel();
+    }
     auto *source = &fx.images[0];
     if (fx.directInput) {
         source = &a.input[a.current];
@@ -1349,6 +1389,7 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
     } else {
         FxRtInput12 in{};
         fx.input(in, pts, reset);
+        in.slot = UINT(slot);
         in.commands = a.cmd.get();
         in.current = source->res.get();
         constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -1382,17 +1423,24 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
             a.submit();
         } catch (...) {
             if (rc != FXRT_NOT_READY && SUCCEEDED(a.d->GetDeviceRemovedReason())) {
-                fx.api12.cancel(fx.s12, 0);
+                fx.api12.cancel(fx.s12, UINT(slot));
             }
             throw;
         }
         // 呈现和生成在同一队列有序执行。试验路径让 CPU 提前录制呈现，
         // 下次输入前再等槽 0，计时相应延后一帧；纹理与围栏由会话持有。
         if (rc != FXRT_NOT_READY) {
-            Frayxel::check(fx.api12.submitted(fx.s12, 0, a.done.get(), a.serial));
-            fx.pendingFence = a.serial;
-            if (!fx.queued) {
-                a.retireFrayxel();
+            if (fx.standardRing == 1) {
+                // Execute/Signal 已成功。先保留围栏，即使 SDK 登记失败，析构也不能漏掉该槽。
+                fx.standardFences[slot] = a.serial;
+                Frayxel::check(fx.api12.submitted(fx.s12, UINT(slot), a.done.get(), a.serial));
+                fx.standardSlot = (slot + 1) % 3;
+            } else {
+                Frayxel::check(fx.api12.submitted(fx.s12, 0, a.done.get(), a.serial));
+                fx.pendingFence = a.serial;
+                if (!fx.queued) {
+                    a.retireFrayxel();
+                }
             }
             mask = out.validMask & fx.mask();
         }
@@ -1410,6 +1458,9 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.standardRing == 1) {
+        return "standard-v2-three-slot-converted";
+    }
     if (fx.trial && fx.s11) {
         if (fx.directInput) {
             return "ai-performance-direct";
