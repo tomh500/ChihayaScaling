@@ -19,6 +19,32 @@ float basePixel(int row, int x) {
     return 0;
 }
 
+void baseWrite(float4 a, float4 b, int x, int y, int co) {
+    if (co >= count) {
+        return;
+    }
+    float gain = 1;
+    if (slope >= 0) {
+        gain = baseScalarWeight(slope + co);
+    }
+    int base = dst + (co * height + y) * width + x;
+    [unroll]
+    for (int j = 0; j < 4; ++j) {
+        if (a[j] < 0) {
+            a[j] *= gain;
+        }
+        if (b[j] < 0) {
+            b[j] *= gain;
+        }
+        if (x + j < width) {
+            mem[base + j] = a[j];
+        }
+        if (x + 4 + j < width) {
+            mem[base + 4 + j] = b[j];
+        }
+    }
+}
+
 // 精确 Base 的步长 1 卷积。每组权重供八个连续位置使用，不改变单输出的累加次序。
 // 输入的十列滑窗覆盖八个输出；不使用共享内存、组屏障或新的权重打包。
 [numthreads(4, 8, 1)]
@@ -29,13 +55,14 @@ void convolutionBaseX8(uint3 id : SV_DispatchThreadID) {
     if (x >= width || y >= height || co >= count) {
         return;
     }
-    float4 acc[8];
-    [unroll]
-    for (int initCo = 0; initCo < 4; ++initCo) {
-        float initial = baseScalarWeight(bias + min(co + initCo, count - 1));
-        acc[initCo * 2] = initial;
-        acc[initCo * 2 + 1] = initial;
-    }
+    float4 acc0 = baseScalarWeight(bias + min(co, count - 1));
+    float4 acc1 = acc0;
+    float4 acc2 = baseScalarWeight(bias + min(co + 1, count - 1));
+    float4 acc3 = acc2;
+    float4 acc4 = baseScalarWeight(bias + min(co + 2, count - 1));
+    float4 acc5 = acc4;
+    float4 acc6 = baseScalarWeight(bias + min(co + 3, count - 1));
+    float4 acc7 = acc6;
     int start = kernel + id.z * channels * 9;
     [loop]
     for (int ci = 0; ci < channels - param; ++ci) {
@@ -67,36 +94,19 @@ void convolutionBaseX8(uint3 id : SV_DispatchThreadID) {
                     v = float4(b.zw, c.xy);
                 }
                 float4 w = weights[start + i * 9 + ky * 3 + kx];
-                [unroll]
-                for (int accCo = 0; accCo < 4; ++accCo) {
-                    acc[accCo * 2] += u * w[accCo];
-                    acc[accCo * 2 + 1] += v * w[accCo];
-                }
+                acc0 += u * w.x;
+                acc1 += v * w.x;
+                acc2 += u * w.y;
+                acc3 += v * w.y;
+                acc4 += u * w.z;
+                acc5 += v * w.z;
+                acc6 += u * w.w;
+                acc7 += v * w.w;
             }
         }
     }
-    [unroll]
-    for (int outCo = 0; outCo < 4; ++outCo) {
-        if (co + outCo >= count) {
-            continue;
-        }
-        float gain = 1;
-        if (slope >= 0) {
-            gain = baseScalarWeight(slope + co + outCo);
-        }
-        [unroll]
-        for (int part = 0; part < 2; ++part) {
-            float4 v = acc[outCo * 2 + part];
-            int base = dst + ((co + outCo) * height + y) * width + x + part * 4;
-            [unroll]
-            for (int j = 0; j < 4; ++j) {
-                if (v[j] < 0) {
-                    v[j] *= gain;
-                }
-                if (x + part * 4 + j < width) {
-                    mem[base + j] = v[j];
-                }
-            }
-        }
-    }
+    baseWrite(acc0, acc1, x, y, co);
+    baseWrite(acc2, acc3, x, y, co + 1);
+    baseWrite(acc4, acc5, x, y, co + 2);
+    baseWrite(acc6, acc7, x, y, co + 3);
 }
