@@ -1,12 +1,21 @@
 // 仅 --p0-ghost-evidence 进入。包含在 Render.cpp 的 chihaya 命名空间末尾，
 // 复用真实图与公开 DX12 输入/输出接口，不改变产品会话或模型的默认路径。
-static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u) {
+static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u, int fixture, int n) {
     std::vector<UINT> pixels(size_t(w) * h);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             int v = 32;
             if (((x + u) / 16 + y / 16) % 2) {
                 v = 96;
+            }
+            if (fixture == 1) {
+                int wx = x + u;
+                UINT z = UINT(wx / 67) * 73856093u ^ UINT(y / 43) * 19349663u;
+                z ^= z >> 13;
+                v = 40 + int(z % 112);
+                if (wx % 67 < 3 || y % 43 < 3) {
+                    v = 16;
+                }
             }
             UINT rgb = UINT(v) * 0x010101;
             if (x >= cx - 20 && x <= cx + 20 && y >= 236 && y <= 420) {
@@ -20,6 +29,16 @@ static std::vector<UINT> p0GhostPixels(int w, int h, int cx, int u) {
             }
             if (r <= 144) {
                 rgb = 0xf0d220;
+            }
+            if (fixture == 1) {
+                int pole = 568 + 24 * n;
+                if (n >= 6) {
+                    pole = 688 - 24 * (n - 5);
+                }
+                // 杆宽仅10像素，小于直径24的标记，不会将正确遮挡误报成整标记消失。
+                if (x >= pole - 5 && x < pole + 5 && y >= 100 && y <= 440) {
+                    rgb = 0x949494;
+                }
             }
             pixels[size_t(y) * w + x] = rgb | 0xff000000;
         }
@@ -169,6 +188,16 @@ int p0GhostEvidence() {
         throw std::runtime_error("CHIHAYA_P0_GHOST_DIR must name a new directory");
     }
     fs::path output(path);
+    int fixture = 0;
+    wchar_t selection[4]{};
+    DWORD selectionLength = GetEnvironmentVariableW(L"CHIHAYA_P0_GHOST_CASE", selection, 4);
+    if (selectionLength) {
+        if (selectionLength == 1 && selection[0] == L'1') {
+            fixture = 1;
+        } else if (selectionLength != 1 || selection[0] != L'0') {
+            throw std::runtime_error("CHIHAYA_P0_GHOST_CASE must be 0 or 1");
+        }
+    }
     if (fs::exists(output)) {
         throw std::runtime_error("P0 evidence directory must be new");
     }
@@ -217,13 +246,17 @@ int p0GhostEvidence() {
     renderer.model(net);
     auto input = image(d.get(), w, h);
     Overlay overlay;
-    emit(Json{{"kind", "scope"}, {"request", request}, {"effective_anchor", c.anchor},
+    emit(Json{{"kind", "scope"}, {"request", request}, {"fixture", fixture}, {"effective_anchor", c.anchor},
               {"gpu", utf8(gpu.Description)}, {"weight_hash", net.weightHash},
               {"render_op", net.render.op}, {"internal_w", net.width}, {"internal_h", net.height},
               {"performance_measured", false}, {"capture_used", false}, {"phone_used", false}});
     int generated = 0;
     bool stop = false;
-    for (int scene = 0; scene < 3 && !stop; ++scene) {
+    int firstScene = 0;
+    if (fixture == 1) {
+        firstScene = 2;
+    }
+    for (int scene = firstScene; scene < 3 && !stop; ++scene) {
         renderer.finish();
         renderer.reset();
         net.previousPair = false;
@@ -244,8 +277,19 @@ int p0GhostEvidence() {
                     x += 16 * (n - 5);
                     u = 40 - 8 * (n - 5);
                 }
+                if (fixture == 1) {
+                    x = 640;
+                    u = 192 * n;
+                    if (n >= 6) {
+                        x = 644;
+                        u = 960 - 192 * (n - 5);
+                        if (n == 7) {
+                            x = 640;
+                        }
+                    }
+                }
             }
-            auto pixels = p0GhostPixels(w, h, x, u);
+            auto pixels = p0GhostPixels(w, h, x, u, fixture, n);
             std::string prefix = "scene" + std::to_string(scene) + "-source" + std::to_string(n);
             emit(Json{{"kind", "source"}, {"scene", scene}, {"source", n}, {"x", x}, {"background", u},
                       {"file", p0GhostSave(output, prefix, pixels, w, h)},
