@@ -1301,6 +1301,11 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
             }
             if (holiday) {
                 holidayHat(static_cast<BYTE *>(data), side);
+                // GDI+ 写入非零 alpha 会让 SS_BITMAP 把已经合成好的头像当作透明背景。
+                auto pixels = static_cast<BYTE *>(data);
+                for (int i = 0; i < side * rows; ++i) {
+                    pixels[4 * i + 3] = 0;
+                }
                 auto tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
                                            WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
                                            0, 0, 0, 0, h, nullptr, GetModuleHandleW(nullptr), nullptr);
