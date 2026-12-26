@@ -311,24 +311,93 @@ void ClipGuard::updateLossless(HWND hwnd, DWORD pid, bool running) {
 
 // NinaUI 暂无逐像素透明、穿透点击的系统光标窗口。真实热点留在游戏里，只移动显示副本。
 void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int w, int h) {
-    bool latest = c.implementationStandard == 2147483647;
-    RECT client{}, out{};
-    bool fullscreen = false;
-    if (latest) {
-        if (!c.full || (!c.independent && !c.clip) || !hwnd || hwnd == output || !IsWindowVisible(output) ||
-            !GetWindowRect(output, &out) || IsRectEmpty(&out) || !gameClient(hwnd, client, fullscreen) ||
-            o.rawW <= 0 || o.rawH <= 0 || w <= 0 || h <= 0) {
-            return restore();
-        }
-    } else if (!c.full || (!c.independent && !c.clip)) {
+    int version = c.implementationStandard;
+    if (version == 100) {
+        return updateCommon(hwnd, output, c, o, w, h);
+    } else if (version == 101) {
+        return updateCommon(hwnd, output, c, o, w, h);
+    } else if (version == 102) {
+        return updateCommon(hwnd, output, c, o, w, h);
+    } else if (version == 103) {
+        return updateCommon(hwnd, output, c, o, w, h);
+    } else if (version == 2147483647) {
+        return updateDraft(hwnd, output, c, o, w, h);
+    }
+    restore();
+}
+
+void ClipGuard::updateCommon(HWND hwnd, HWND output, const Config &c, Overlay &o, int w, int h) {
+    if (!c.full || (!c.independent && !c.clip)) {
         return;
     }
     if (GetForegroundWindow() != hwnd) {
         return restore();
     }
     RECT r{};
+    if (c.dxgi || c.renderer == "vulkan") {
+        POINT origin{};
+        if (!ClientToScreen(hwnd, &origin)) {
+            return restore();
+        }
+        r = {origin.x, origin.y, origin.x + o.rawW, origin.y + o.rawH};
+    } else if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r)) &&
+               !GetWindowRect(hwnd, &r)) {
+        return restore();
+    }
+    float sx = float(r.right - r.left) / o.rawW, sy = float(r.bottom - r.top) / o.rawH;
+    float margin = 0;
+    if (c.cursorWarp) {
+        margin = .015f;
+    }
+    float left = r.left + (o.crop.x + o.crop.w * margin) * sx, top = r.top + (o.crop.y + o.crop.h * margin) * sy;
+    float width = o.crop.w * (1 - 2 * margin) * sx, height = o.crop.h * (1 - 2 * margin) * sy;
+    if (width <= 0 || height <= 0) {
+        return restore();
+    }
+    RECT region{std::lround(left), std::lround(top), std::lround(left + width), std::lround(top + height)};
+    if (c.clip) {
+        RECT next{};
+        if (!active && !GetClipCursor(&old)) {
+            return restore();
+        }
+        if (!IntersectRect(&next, &old, &region)) {
+            return restore();
+        }
+        if ((!active || !EqualRect(&applied, &next)) && ClipCursor(&next)) {
+            active = true;
+            applied = next;
+        }
+    }
+    if (!c.independent) {
+        return;
+    }
+    CURSORINFO ci{sizeof ci};
+    RECT out{};
+    if (!GetCursorInfo(&ci) || ci.flags != CURSOR_SHOWING || !ci.hCursor || !GetWindowRect(output, &out)) {
+        return suspend();
+    }
+    HWND hit = WindowFromPoint(ci.ptScreenPos);
+    float x = (ci.ptScreenPos.x + .5f - left) / width, y = (ci.ptScreenPos.y + .5f - top) / height;
+    if ((hit != hwnd && !IsChild(hwnd, hit)) || x < 0 || x >= 1 || y < 0 || y >= 1) {
+        return suspend();
+    }
+    showPointer(output, c, o, w, h, ci, out, x, y, false);
+}
+
+void ClipGuard::updateDraft(HWND hwnd, HWND output, const Config &c, Overlay &o, int w, int h) {
+    RECT client{}, out{};
+    bool fullscreen = false;
+    if (!c.full || (!c.independent && !c.clip) || !hwnd || hwnd == output || !IsWindowVisible(output) ||
+        !GetWindowRect(output, &out) || IsRectEmpty(&out) || !gameClient(hwnd, client, fullscreen) ||
+        o.rawW <= 0 || o.rawH <= 0 || w <= 0 || h <= 0) {
+        return restore();
+    }
+    if (GetForegroundWindow() != hwnd) {
+        return restore();
+    }
+    RECT r{};
     // Vulkan 使用 WGC，裁剪偏移相对于捕获帧，不能再加一次客户区偏移。
-    if (c.dxgi || (!latest && c.renderer == "vulkan")) {
+    if (c.dxgi) {
         POINT origin{};
         if (!ClientToScreen(hwnd, &origin)) {
             return restore();
@@ -350,7 +419,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
     }
     RECT region{std::lround(left), std::lround(top), std::lround(left + width), std::lround(top + height)};
     bool mapped = c.independent;
-    if (latest && c.clip) {
+    if (c.clip) {
         RECT limit{};
         if (!IntersectRect(&limit, &client, &region)) {
             return restore();
@@ -365,39 +434,26 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         if (!mapped) {
             return suspend();
         }
-    } else if (latest) {
-        if (active) {
-            restore();
-        }
-    } else if (c.clip) {
-        RECT next{};
-        if (!active && !GetClipCursor(&old)) {
-            return restore();
-        }
-        if (!IntersectRect(&next, &old, &region)) {
-            return restore();
-        }
-        if ((!active || !EqualRect(&applied, &next)) && ClipCursor(&next)) {
-            active = true;
-            applied = next;
-        }
-    }
-    if (!mapped) {
-        return;
+    } else if (active) {
+        restore();
     }
     CURSORINFO ci{sizeof ci};
-    if (!GetCursorInfo(&ci) || ci.flags != CURSOR_SHOWING || !ci.hCursor || (!latest && !GetWindowRect(output, &out))) {
+    if (!GetCursorInfo(&ci) || ci.flags != CURSOR_SHOWING || !ci.hCursor) {
         return suspend();
     }
     HWND hit = WindowFromPoint(ci.ptScreenPos);
     float x = (ci.ptScreenPos.x + .5f - left) / width, y = (ci.ptScreenPos.y + .5f - top) / height;
     if ((hit != hwnd && !IsChild(hwnd, hit)) || x < 0 || x >= 1 || y < 0 || y >= 1 ||
-        (latest && c.clip && !PtInRect(&region, ci.ptScreenPos))) {
+        (c.clip && !PtInRect(&region, ci.ptScreenPos))) {
         return suspend();
     }
-    // 隐藏光标仍保留游戏限制。只有显示副本创建失败时才放开未映射的系统热点。
+    showPointer(output, c, o, w, h, ci, out, x, y, c.clip && !fullscreen && !c.independent);
+}
+
+void ClipGuard::showPointer(HWND output, const Config &c, Overlay &o, int w, int h, const CURSORINFO &ci,
+                            const RECT &out, float x, float y, bool releaseOnFailure) {
     auto unavailable = [&] {
-        if (latest && c.clip && !fullscreen && !c.independent) {
+        if (releaseOnFailure) {
             return restore();
         }
         suspend();
@@ -407,7 +463,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
                                 L"Static", L"ChihayaScaling Pointer", WS_POPUP, 0, 0, 1, 1, output, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
         if (!layer) {
-            if (latest) {
+            if (releaseOnFailure) {
                 unavailable();
             }
             return;
@@ -418,7 +474,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         initialized = !!MagInitialize();
     }
     if (!initialized) {
-        if (latest) {
+        if (releaseOnFailure) {
             unavailable();
         }
         return;
