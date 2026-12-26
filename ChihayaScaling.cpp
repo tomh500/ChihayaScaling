@@ -190,7 +190,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
     bool alternateTerms = appSettings.value("AlternateTerms", Json(false)) == true;
     // 旧配置首次迁移保留明确选择。跨版本只清除标准覆盖，不改游戏配置。
-    bool stampChanged = appSettings.value("LastOpenedVersion", Json(nullptr)) != programVersion;
+    bool stampChanged = appSettings.value("LastOpenedVersion", Json(nullptr)) != std::string(programVersion);
     if (stampChanged && appSettings.contains("LastOpenedVersion")) {
         appSettings.erase("ImplementationStandard");
     }
@@ -204,7 +204,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             stampChanged = true;
         }
     }
-    appSettings["LastOpenedVersion"] = programVersion;
+    appSettings["LastOpenedVersion"] = std::string(programVersion);
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
@@ -2332,7 +2332,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     if (initial == "dx11" || initial == "dx11-enhanced") {
         initialRenderer = int(initial != "dx11");
         if (stampChanged && !smoke && preferencesValid && !dir.empty()) {
-            savePreference("LastOpenedVersion", programVersion);
+            savePreference("LastOpenedVersion", std::string(programVersion));
         }
     } else if (!smoke) {
         initialRenderer = int(supportsEnhancedRenderer());
@@ -4377,7 +4377,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     try {
         if (mode == L"--standards") {
             std::cout << Json{{"default", defaultImplementationStandard()},
-                              {"program_version", programVersion},
+                              {"program_version", std::string(programVersion)},
                               {"latest_release", releaseStandard},
                               {"draft_frayxel", "0.8.1"},
                               {"standards", Json::array({
