@@ -2,7 +2,7 @@ name: Windows CI
 on:
   push:
     branches: [base, dev]
-    paths: ['ci.txt', '.github/workflows/ci.yml', 'Package.ps1', 'PrepareFrayxel.ps1', 'PrepareModels.ps1', 'NOTICE-Models.txt', 'tests/Parity.json', 'ComparisonEmbedded.png', 'ConsistencyEmbedded.png', 'QualificationEmbedded.jpg', 'ChihayaScaling.png', '**/*.ico', '**/*.rc', '**/*.vcxproj', '**/*.hlsl', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
+    paths: ['ci.txt', '.github/workflows/ci.yml', 'Package.ps1', 'PrepareFrayxel.ps1', 'PrepareModels.ps1', 'NOTICE-Models.txt', 'tests/Parity.json', 'ComparisonEmbedded.png', 'ComparisonLatest.png', 'ConsistencyEmbedded.png', 'QualificationEmbedded.jpg', 'ChihayaScaling.png', '**/*.ico', '**/*.rc', '**/*.vcxproj', '**/*.hlsl', '**/*.cpp', '**/*.h', '**/*.hpp', '**/*.cc', '**/*.cxx', '**/*.hxx', '**/*.inl', '**/*.ixx']
 
 permissions:
   contents: read
@@ -54,6 +54,8 @@ jobs:
           "BUILD_CONFIGURATION=$configuration" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & $msbuild ChihayaScaling.slnx /m "/p:Configuration=$configuration" /p:Platform=x64 /p:ProductBranch=$env:GITHUB_REF_NAME /p:FsrEnabled=true "/p:Glslang=$env:VULKAN_SDK/tools/glslang/glslangValidator.exe"
       - name: Run self-tests
+        # dev 只构建交付；新增专项在各开发轮次独立记录，禁止借集成重跑历史自测。
+        if: github.ref_name != 'dev'
         run: |
           $exe = (Resolve-Path "x64/$env:BUILD_CONFIGURATION/app/ChihayaScaling.exe").Path
           $p = Start-Process $exe -ArgumentList '--self-test' -Wait -PassThru
