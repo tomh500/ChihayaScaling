@@ -1,13 +1,19 @@
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled,
-      [string]$AllModels='false', [string]$Output, [string]$ChihayaCudaResources)
+      [string]$AllModels='false', [string]$Output, [string]$ChihayaCudaResources,
+      [ValidateSet('Release','Debug')][string]$Configuration='Release')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
 $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
 $files = [ordered]@{}
-foreach ($file in "$name.exe",'yaml-cpp.dll','NOTICE.txt','LICENSE','ChihayaScaling-LICENSE.txt','PRIVACY.txt','ChihayaScaling.png') {
+foreach ($file in "$name.exe",'NOTICE.txt','LICENSE','ChihayaScaling-LICENSE.txt','PRIVACY.txt','ChihayaScaling.png') {
     $files[$file] = Join-Path $out $file
 }
+$yamlRuntime = 'yaml-cpp.dll'
+if ($Configuration -eq 'Debug') {
+    $yamlRuntime = 'yaml-cppd.dll'
+}
+$files[$yamlRuntime] = Join-Path $out $yamlRuntime
 foreach ($lib in 'ninaui','nlohmann-json','yaml-cpp') {
     $files["licenses/$lib.txt"] = Join-Path $Installed "share/$lib/copyright"
 }

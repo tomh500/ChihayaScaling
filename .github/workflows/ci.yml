@@ -73,7 +73,7 @@ jobs:
           if (!(Test-Path build/flyhigh/models/flyhighfg.bin)) { throw 'Missing FlyHigh models' }
           $vk = Test-Path (Join-Path (Split-Path $exe) 'frayxel_vk.dll')
           if (!$vk) { throw 'Missing Vulkan backend in the development package' }
-          ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk -AllModels "$($env:GITHUB_REF_NAME -eq 'dev')" -Output "$pwd/nightly.zip"
+          ./Package.ps1 -Exe $exe -Installed build/vcpkg_installed/x64-windows -FsrEnabled true -Vulkan $vk -AllModels "$($env:GITHUB_REF_NAME -eq 'dev')" -Configuration $env:BUILD_CONFIGURATION -Output "$pwd/nightly.zip"
           $stamp = [DateTime]::UtcNow.AddHours(8).ToString('yyyy-MM-dd')
           $build = "$stamp-$env:GITHUB_REF_NAME-build-$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
           "$build $env:GITHUB_SHA" | Set-Content build.txt
