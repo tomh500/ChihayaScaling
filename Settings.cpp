@@ -1045,8 +1045,10 @@ Config::Config(const Json &j) {
             throw std::runtime_error("engine.rtMode");
         }
         if (rtSrWeights == "stills-only-addition") {
-            if (model != "Chihaya-tsuki" || rtUpscale != 2) {
-                throw std::runtime_error("engine.rtMode");
+            if (rtUpscale == 2) {
+                if (model != "Chihaya-tsuki") {
+                    throw std::runtime_error("engine.rtMode");
+                }
             }
         }
         if (fg) {

@@ -4425,6 +4425,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             std::cin >> q;
             return chihayaResourcesProbe(q.at("root").get<std::string>());
         }
+        if (mode == L"--chihaya-inactive-sr-probe") {
+            return chihayaInactiveSrProbe();
+        }
         if (mode == L"--chihaya-interop-probe") {
             Json q;
             std::cin >> q;

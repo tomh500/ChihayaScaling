@@ -283,11 +283,21 @@ Plan prepare(const Json &q) {
     if (srWeights == "base") {
         p.key["sr_weights"] = "base";
     } else if (srWeights == "extra8") {
-        extraSr(p, root);
-        p.key["sr_weights"] = "extra8";
+        p.key["requested_sr_weights"] = "extra8";
+        if (p.scale == 2) {
+            extraSr(p, root);
+            p.key["sr_weights"] = "extra8";
+        } else if (p.scale == 1) {
+            p.key["sr_weights"] = "inactive";
+        }
     } else if (srWeights == "stills-only-addition") {
-        stillsSr(p, root);
-        p.key["sr_weights"] = "stills-only-addition";
+        p.key["requested_sr_weights"] = "stills-only-addition";
+        if (p.scale == 2) {
+            stillsSr(p, root);
+            p.key["sr_weights"] = "stills-only-addition";
+        } else if (p.scale == 1) {
+            p.key["sr_weights"] = "inactive";
+        }
     } else {
         throw std::runtime_error("SR weights");
     }
@@ -1275,6 +1285,35 @@ int chihayaResourcesProbe(const string &root) {
         models[model] = chihayaResourceFiles(model, fs::path(wide(root)));
     }
     std::cout << Json{{"models", models}, {"cuda_model_execution", false}}.dump() << std::endl;
+    return 0;
+}
+
+int chihayaInactiveSrProbe() {
+    int cases = 0;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        string graph = "temporal-x2";
+        if (string(model) == "Chihaya-sq") {
+            graph = "midpoint-x4";
+        }
+        for (bool plus : {false, true}) {
+            for (const char *weights : {"extra8", "stills-only-addition"}) {
+                Config c(Json{{"implementation_standard", 2147483647}, {"model", model}, {"fg", true},
+                    {"renderer", "dx11"}, {"factor", 2}, {"chihaya_scale", 1},
+                    {"chihaya_sr_weights", weights}, {"plus_optimizations", plus}});
+                Json q{{"standard", 2147483647}, {"model", model}, {"graph", graph}, {"width", 64},
+                    {"height", 64}, {"factor", 2}, {"scale", 1}, {"surface", "SDR RGBA8"},
+                    {"renderer", "dx11"}, {"backend", "cuda"}, {"plus", plus}, {"sr_weights", weights}};
+                auto p = prepare(q);
+                if (c.rtSrWeights != weights || !p.sr.empty() || p.key.at("sr_weights") != "inactive" ||
+                    p.key.at("requested_sr_weights") != weights) {
+                    throw std::runtime_error("inactive Chihaya SR candidate loaded");
+                }
+                ++cases;
+            }
+        }
+    }
+    std::cout << Json{{"ok", true}, {"cases", cases}, {"cuda_model_execution", false},
+        {"inactive_sr_payload_loaded", false}, {"saved_selection_preserved", true}}.dump() << std::endl;
     return 0;
 }
 

@@ -172,10 +172,6 @@ static Config galaxyConfig(const Json& request, uintptr_t flags) {
             session["chihaya_scale"] = 1;
         } else if (model == "Chihaya-tsuki") {
             session["chihaya_scale"] = 1;
-            if (request.value("chihaya_sr_weights", "base") == "stills-only-addition") {
-                // 此候选只允许 SR2；SR 已由游戏接管时不应校验或加载该闲置候选。
-                session["chihaya_sr_weights"] = "base";
-            }
         }
     }
     if (suppressGeneration) {

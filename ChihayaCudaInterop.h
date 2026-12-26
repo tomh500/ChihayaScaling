@@ -58,6 +58,7 @@ struct ChihayaCudaSync {
 struct ChihayaCudaInterop;
 bool chihayaCudaAvailable(const std::string &model);
 int chihayaResourcesProbe(const std::string &root);
+int chihayaInactiveSrProbe();
 
 // 所有调用须在同一渲染线程串行执行。切设备、尺寸、图、模式时销毁重建。
 ChihayaCudaInterop *chihayaCudaCreate(const ChihayaCudaConfig &config, std::string &error);
