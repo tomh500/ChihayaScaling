@@ -81,10 +81,19 @@
     <ProductBranch Condition="'$(ProductBranch)'==''">base</ProductBranch>
     <TargetName>ChihayaScaling</TargetName>
     <TargetName Condition="'$(ProductBranch)'=='based'">FluxScale-Chihaya</TargetName>
+    <BranchId>0</BranchId>
+    <BranchId Condition="'$(ProductBranch)'=='base'">1</BranchId>
+    <BranchId Condition="'$(ProductBranch)'=='dev'">2</BranchId>
+    <BranchId Condition="$(ProductBranch.StartsWith('sq/'))">3</BranchId>
+    <BranchId Condition="'$(ProductBranch)'=='based'">4</BranchId>
     <ReleaseVersion>0.1.3</ReleaseVersion>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(GITHUB_ACTIONS)'=='true' or '$(Configuration)'=='Debug')">Nightly</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">Development</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
+    <ChannelId>0</ChannelId>
+    <ChannelId Condition="'$(BuildChannel)'=='Release'">1</ChannelId>
+    <ChannelId Condition="'$(BuildChannel)'=='Development'">2</ChannelId>
+    <ChannelId Condition="'$(BuildChannel)'=='Nightly'">3</ChannelId>
     <OutputConfiguration>$(Configuration)</OutputConfiguration>
     <OutputConfiguration Condition="'$(ProductBranch)'=='dev'">Debug</OutputConfiguration>
     <OutDir Condition="'$(Platform)'=='x64'">$(ProjectDir)x64\$(OutputConfiguration)\app\</OutDir>
@@ -317,6 +326,10 @@
     <ClCompile Include="Crop.cpp" />
     <ClCompile Include="Preview.cpp" />
     <ClCompile Include="Profiles.cpp" />
+    <ClCompile Include="global.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <PreprocessorDefinitions>CHI_BRANCH_ID=$(BranchId);CHI_CHANNEL_ID=$(ChannelId);CHI_BRANCH_NAME="$(ProductBranch)";CHI_REVISION="$(BuildRevision)";CHI_RELEASE_TEXT="$(ReleaseVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="Settings.cpp" />
     <ClCompile Include="Strings.cpp" />
     <ClCompile Include="Camera.cpp" />
@@ -367,6 +380,7 @@
     <ClInclude Include="Monitor.h" />
     <ClCompile Include="Engine.cpp" />
     <ClCompile Include="Tests.cpp" />
+    <ClInclude Include="global.h" />
     <ClInclude Include="Settings.h" />
     <ClInclude Include="Strings.h" />
     <ClInclude Include="Phases.h" />

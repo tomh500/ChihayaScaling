@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
+#include "Overlay.h"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -791,7 +792,6 @@ void waitForDxgiOutput(Channel& c, HANDLE parent) {
 }
 
 // 仅供父进程区分手动暂停和正常退出，不是子进程的退出码。
-constexpr int manualPause = -2;
 int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr, HWND hwnd = nullptr, DWORD pid = 0,
              const Config* cfg = nullptr, bool* supports4 = nullptr) {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
@@ -814,6 +814,8 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         hidden = host->hide.load();
         c.hide = hidden;
     }
+    ClipGuard cursor;
+    bool manageCursor = false;
     if (cfg) {
         c.hwnd = hwnd;
         c.pid = pid;
@@ -869,7 +871,20 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         c.adaptive = cfg->adaptive || cfg->pacer;
         c.target = float(cfg->target);
         c.followRefresh = cfg->fg && cfg->followRefresh;
-        c.clip = cfg->clip;
+        int version = cfg->implementationStandard;
+        if (version == 100) {
+            c.clip = cfg->clip;
+        } else if (version == 101) {
+            c.clip = cfg->clip;
+        } else if (version == 102) {
+            c.clip = cfg->clip;
+        } else if (version == 103) {
+            c.clip = cfg->clip;
+        } else if (version == 2147483647) {
+            // 子进程被强杀时没机会解锁，改由父进程管。
+            manageCursor = cfg->clip;
+            c.clip = false;
+        }
         c.nosync = cfg->nosync;
         c.vrr = cfg->vrr;
         c.hdr = cfg->hdr;
@@ -912,6 +927,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             if (host) {
                 deadline += 2500;
             }
+        }
+        if (manageCursor) {
+            cursor.updateLossless(hwnd, pid, !c.stop && c.state == 2);
         }
         if ((c.stop || c.state <= 0) && GetTickCount64() >= deadline) {
             TerminateProcess(child.get(), TimedOut);

@@ -83,9 +83,6 @@ static int chihayaIntegrationProbe() {
     return 0;
 }
 #endif
-static constexpr int columnWidth = 404;
-// 1: paired icons. 0: large badge above the license button.
-static constexpr int aboutLayout = 0;
 
 static ui::WidgetOptions choices(std::initializer_list<const char *> keys) {
     ui::WidgetOptions options;
@@ -193,7 +190,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
     bool alternateTerms = appSettings.value("AlternateTerms", Json(false)) == true;
     // 旧配置首次迁移保留明确选择。跨版本只清除标准覆盖，不改游戏配置。
-    bool stampChanged = appSettings.value("LastOpenedVersion", Json(nullptr)) != CHI_PROGRAM_VERSION;
+    bool stampChanged = appSettings.value("LastOpenedVersion", Json(nullptr)) != programVersion;
     if (stampChanged && appSettings.contains("LastOpenedVersion")) {
         appSettings.erase("ImplementationStandard");
     }
@@ -207,7 +204,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             stampChanged = true;
         }
     }
-    appSettings["LastOpenedVersion"] = CHI_PROGRAM_VERSION;
+    appSettings["LastOpenedVersion"] = programVersion;
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
@@ -497,7 +494,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     const int fsrModelIndex = fluxIndex - 1;
     int fsrFilterIndex = int(filterChoices().items.size()) - 1;
 #else
-    constexpr int fsrModelIndex = -2, fsrFilterIndex = -2;
 #endif
     const int lsEngineIndex = int(frameChoices().items.size());
     ui::ComboBox frameEngine(form, frameChoices());
@@ -1207,7 +1203,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto label = [&](int x, int y, int width, std::string text, float font = 14) {
             captions.push_back({x, y, width, std::move(text), font});
         };
-        constexpr int left = 24, right = 444, column = columnWidth, both = 824;
+        int left = 24, right = 444, column = columnWidth, both = 824;
         int bottom = 0;
         auto panel = [&](int x, int y, int h, const char *title, int w = columnWidth) {
             panels.push_back({{x, y}, {w, h}});
@@ -1253,7 +1249,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left, 124, lower - 140, "generation");
             panel(right, 124, lower - 140, "scaling");
             place(fg, 364, 134, 48);
-            constexpr int fieldLeft = left + column - 16 - 216;
+            int fieldLeft = left + column - 16 - 216;
             place(frameEngine, fieldLeft, 134, 352 - fieldLeft);
             place(sr, 784, 134, 48);
             if (engineLayout == fsrModelIndex) {
@@ -1461,7 +1457,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 place(box, x + column - 48, y, 48);
             };
             label(108, 78, 280, PRODUCT_NAME, 20);
-            label(108, 112, 280, DISPLAY_VERSION, 14);
+            label(108, 112, 280, displayVersion, 14);
             place(license, 710, 96, 138);
             label(left, 162, 360, tr("appearance"), 17);
             label(right, 162, 360, tr("startBehavior"), 17);
@@ -1488,7 +1484,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left, 72, 152, nullptr, both);
             int mid = iconTop() + iconSize() / 2;
             label(aboutX(), mid - 32, 280, PRODUCT_NAME, 22);
-            label(aboutX(), mid + 9, 280, DISPLAY_VERSION, 17);
+            label(aboutX(), mid + 9, 280, displayVersion, 17);
             int licenseY = 188;
             place(license, 654, licenseY, 178);
             panel(left, 240, 192, "appearance");
@@ -2336,7 +2332,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     if (initial == "dx11" || initial == "dx11-enhanced") {
         initialRenderer = int(initial != "dx11");
         if (stampChanged && !smoke && preferencesValid && !dir.empty()) {
-            savePreference("LastOpenedVersion", CHI_PROGRAM_VERSION);
+            savePreference("LastOpenedVersion", programVersion);
         }
     } else if (!smoke) {
         initialRenderer = int(supportsEnhancedRenderer());
@@ -4381,8 +4377,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     try {
         if (mode == L"--standards") {
             std::cout << Json{{"default", defaultImplementationStandard()},
-                              {"program_version", CHI_PROGRAM_VERSION},
-                              {"latest_release", 103},
+                              {"program_version", programVersion},
+                              {"latest_release", releaseStandard},
                               {"draft_frayxel", "0.8.1"},
                               {"standards", Json::array({
                                   {{"id", 100}, {"release", "0.1.0"}, {"fluxscale", "0.2.4"}, {"available", false}},
@@ -4390,7 +4386,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
                                   {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 103}, {"release", "0.1.3"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 104}, {"release", "0.1.4"}, {"fluxscale", "0.2.10"}, {"available", false}},
-                                  {{"id", 2147483647}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
+                                  {{"id", draftStandard}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
                               })}}.dump() << std::endl;
             return 0;
         }

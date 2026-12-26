@@ -1,5 +1,6 @@
 // FluxScale UI strings adapted for NinaUI. See NOTICE.txt.
 #pragma once
+#include "global.h"
 #include <atomic>
 #include <string>
 #include <string_view>
@@ -8,8 +9,6 @@ enum class Locale { en, zh_CN, zh_CN2, zh_TW, zh_TW2, ja };
 Locale resolveLocale(int selection,bool alternate,unsigned short id = 0);
 bool japaneseEnvironment(unsigned short id);
 std::string traditionalText(std::string_view text);
-inline std::atomic<Locale> activeLocale{resolveLocale(0,false)};
-inline bool annotateJapanese = false;
 inline bool isChinese(Locale locale) { return locale != Locale::en && locale != Locale::ja; }
 inline constexpr auto japanesePrompt = "何意味？这里全是片假名，还不如看英语呢";
 inline constexpr auto japanesePromptPlain = "没关系";

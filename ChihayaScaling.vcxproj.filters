@@ -70,6 +70,7 @@
     <ClCompile Include="Crop.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Preview.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Profiles.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="global.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Settings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Strings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Camera.cpp"><Filter>源文件</Filter></ClCompile>
@@ -118,6 +119,7 @@
     <ClInclude Include="ChihayaCudaInterop.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="ChihayaVulkan.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Tests.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="global.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Settings.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Strings.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Phases.h"><Filter>头文件</Filter></ClInclude>
