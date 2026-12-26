@@ -39,6 +39,8 @@ struct Surface {
     CropRect crop{};
     bool windowFrame{};
     float ratio{};
+    int presentationStandard = 103;
+    int presentationScale = 1;
     std::atomic<HWND> hwnd{};
     std::atomic<bool> visible{}, closed{}, failed{};
     std::string title; // protected by Host::mutex

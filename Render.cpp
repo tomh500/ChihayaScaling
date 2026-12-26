@@ -1449,6 +1449,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     surface->windowFrame = !c.dxgi;
     surface->crop = cap.crop;
     surface->ratio = c.ratio;
+    surface->presentationStandard = c.implementationStandard;
+    surface->presentationScale = q.scale;
     {
         std::lock_guard lock(host.mutex);
         host.surface = surface;

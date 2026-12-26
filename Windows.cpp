@@ -1458,6 +1458,11 @@ static LRESULT CALLBACK outputPointer(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
         }
         auto [x, y, w, height] = s.crop;
         float k = fitScale(float(out.right), float(out.bottom), float(w), float(height), s.ratio);
+        if (s.presentationStandard == 2147483647) {
+            // 捕获坐标仍用原裁剪，倍率上限按神经超分后的图像计算。
+            k = fitScale(float(out.right), float(out.bottom), float(w * s.presentationScale),
+                float(height * s.presentationScale), s.ratio) * s.presentationScale;
+        }
         int u = int(std::floor((p.x + .5 - out.right * .5) / k + w * .5));
         int v = int(std::floor((p.y + .5 - out.bottom * .5) / k + height * .5));
         if (!s.drag && (u < 0 || u >= w || v < 0 || v >= height)) {
