@@ -95,6 +95,7 @@
     <None Include="GenerationLiteEnhanced.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationBaseDirectLds.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationBaseDirectLds2D.hlsl"><Filter>源文件</Filter></None>
+    <None Include="GenerationBaseBlock.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationBaseDirectLdsRows.hlsl"><Filter>源文件</Filter></None>
     <ClInclude Include="GenerationBaseDirectLds.h"><Filter>头文件</Filter></ClInclude>
     <None Include="nina.cpp"><Filter>源文件</Filter></None>

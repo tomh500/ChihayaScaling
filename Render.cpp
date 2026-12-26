@@ -2625,7 +2625,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     int direct = 0;
                     int direct2d = 0;
                     int rows = 0;
+                    int blocks = 0;
                     for (const auto &step : net.plan) {
+                        if (step.shader == baseBlockKernel) {
+                            ++blocks;
+                        }
                         if (step.shader == baseX8Kernel) {
                             ++nodes;
                         }
@@ -2643,6 +2647,19 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     report["generation"]["base_direct_lds_nodes"] = direct;
                     report["generation"]["base_direct_lds_2d_nodes"] = direct2d;
                     report["generation"]["base_direct_lds_rows_nodes"] = rows;
+                    if (blocks > 0) {
+                        report["generation"]["base_block_nodes"] = blocks;
+                    }
+                }
+                if (net.draftHead) {
+                    report["generation"]["draft_head5"] = net.draftHead;
+                }
+                if (net.draftPacked) {
+                    report["generation"]["draft_packed"] = net.draftPacked;
+                }
+                if (net.draftScratch) {
+                    report["generation"]["draft_scratch"] = net.draftScratch;
+                    report["generation"]["scratch_saved_bytes"] = net.scratchSavedBytes;
                 }
                 if (net.model == "fsfg-pro") {
                     int nodes = 0;

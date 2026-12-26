@@ -333,6 +333,7 @@
     <None Include="GenerationLiteEnhanced.hlsl" />
     <None Include="GenerationBaseDirectLds.hlsl" />
     <None Include="GenerationBaseDirectLds2D.hlsl" />
+    <None Include="GenerationBaseBlock.hlsl" />
     <None Include="GenerationBaseDirectLdsRows.hlsl" />
     <ClInclude Include="GenerationBaseDirectLds.h" />
     <None Include="nina.cpp" />
