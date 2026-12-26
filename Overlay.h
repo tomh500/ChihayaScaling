@@ -30,7 +30,10 @@ void drawOverlay(ID3D11Device*, ID3D11DeviceContext*, Overlay&, const Config&, H
 struct ClipGuard {
     RECT old{}, applied{};
     bool active = false, hidden = false, initialized = false;
+    bool managed = false;
     HWND layer{};
+    void confine(const RECT &);
+    void updateLossless(HWND, DWORD, bool);
     POINT last{LONG_MIN, LONG_MIN};
     void update(HWND, HWND, const Config&, Overlay&, int, int);
     void suspend();

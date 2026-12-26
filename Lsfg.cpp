@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
+#include "Overlay.h"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -697,6 +698,8 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         hidden = host->hide.load();
         c.hide = hidden;
     }
+    ClipGuard cursor;
+    bool manageCursor = false;
     if (cfg) {
         c.hwnd = hwnd;
         c.pid = pid;
@@ -736,7 +739,13 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         c.adaptive = cfg->adaptive || cfg->pacer;
         c.target = float(cfg->target);
         c.followRefresh = cfg->fg && cfg->followRefresh;
-        c.clip = cfg->clip;
+        // 草案只由父进程持有限制。子进程退出或被终止时，DLL 无需恢复桌面状态。
+        if (cfg->implementationStandard == 2147483647) {
+            manageCursor = cfg->clip;
+            c.clip = false;
+        } else {
+            c.clip = cfg->clip;
+        }
         c.nosync = cfg->nosync;
         c.vrr = cfg->vrr;
         c.hdr = cfg->hdr;
@@ -779,6 +788,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             if (host) {
                 deadline += 2500;
             }
+        }
+        if (manageCursor) {
+            cursor.updateLossless(hwnd, pid, !c.stop && c.state == 2);
         }
         if ((c.stop || c.state <= 0) && GetTickCount64() >= deadline) {
             TerminateProcess(child.get(), TimedOut);
