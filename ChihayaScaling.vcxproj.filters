@@ -79,6 +79,7 @@
     <ClInclude Include="Fsr3.h"><Filter>头文件</Filter></ClInclude>
     <None Include="FsrMotion.hlsl"><Filter>源文件</Filter></None>
     <ClInclude Include="Render12.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="ChihayaCuda.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Generation.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Generation.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="FrayxelStandardRing.h"><Filter>头文件</Filter></ClInclude>

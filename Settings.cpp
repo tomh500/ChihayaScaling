@@ -855,7 +855,7 @@ Config::Config(const Json &j) {
     hdr = j.value("hdr", false);
     if (fg && implementationStandard == 2147483647) {
         if (rtScale(implementationStandard, model)) {
-            // TODO: 逐档核验最终清单、图及权重 SHA-256，再按后端接入独立管线。
+            // TODO: 离线宿主已独立校验资源。游戏侧仍须逐后端验证适配器、格式、同步和回退。
             throw std::runtime_error("engine.rtPending");
         }
     }

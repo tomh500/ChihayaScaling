@@ -4200,6 +4200,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     }
     using namespace chihaya;
     std::wstring_view mode(args);
+#ifdef CHI_PREVIEW_BUILD
+    if (mode == L"--chihaya-cuda") {
+        return chihayaCudaHost();
+    }
+#endif
     constexpr std::wstring_view boostPrefix = L"--boost-renderer ";
     if (mode.starts_with(boostPrefix)) {
         return boostRenderer(mode.substr(boostPrefix.size()));

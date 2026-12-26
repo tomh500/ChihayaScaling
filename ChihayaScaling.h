@@ -21,6 +21,9 @@ fs::path restoreProfiles(const fs::path& dir, const fs::path& path, int standard
 Json adapters();
 Json screens();
 std::string sha256(std::string_view);
+#if defined(_WIN32) && defined(CHI_PREVIEW_BUILD)
+int chihayaCudaHost();
+#endif
 inline std::string titleKey(std::string_view title) { return sha256(title); }
 std::pair<UINT, UINT> parseKey(std::string);
 fs::path profilesDir();

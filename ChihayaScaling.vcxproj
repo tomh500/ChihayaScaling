@@ -317,6 +317,10 @@
     <ClInclude Include="Fsr3.h" />
     <None Include="FsrMotion.hlsl" />
     <ClInclude Include="Render12.h" />
+    <ClCompile Include="ChihayaCuda.cpp">
+      <AdditionalIncludeDirectories>$(CUDA_PATH)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="Exists('$(CUDA_PATH)\include\nvrtc.h') and Exists('$(CUDA_PATH)\bin\nvrtc64_120_0.dll')">CHI_CUDA12;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
     <ClInclude Include="FrayxelStandardRing.h" />
@@ -372,6 +376,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
     <MakeDir Directories="$(OutDir)licenses" />
+    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release' and Exists('$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll')" SourceFiles="$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\ninaui\copyright" DestinationFiles="$(OutDir)licenses\ninaui.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\nlohmann-json\copyright" DestinationFiles="$(OutDir)licenses\nlohmann-json.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\yaml-cpp\copyright" DestinationFiles="$(OutDir)licenses\yaml-cpp.txt" SkipUnchangedFiles="true" />
