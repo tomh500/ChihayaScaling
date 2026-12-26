@@ -1,4 +1,5 @@
 #pragma once
+#include "global.h"
 #include "Resource.h"
 #include <d3d11.h>
 #include <winrt/base.h>
@@ -17,49 +18,6 @@ struct Args {
 };
 static_assert(sizeof(Args) == 80);
 
-struct GraphKernel {
-    const char *name;
-    int resource = IDR_GENERATION;
-};
-inline constexpr int convolutionKernel = 1, plusKernel = 4, unitStrideKernel = 5;
-inline constexpr int winogradKernel = 6, litePairKernel = 7;
-inline constexpr int rifeInputKernel = 8, rifeConvKernel = 9, rifePackKernel = 10, rifeUnpackKernel = 11;
-inline constexpr int rifePairKernel = 12, rifeCarryKernel = 13;
-inline constexpr int r3Row4Kernel = 14;
-inline constexpr int r3UnitKernel = 15;
-inline constexpr int r3RefineKernel = 16;
-inline constexpr int r3TileKernel = 17;
-inline constexpr int r3WideKernel = 18;
-inline constexpr int r3QuadKernel = 19;
-inline constexpr int fg2PackNormalKernel = 20;
-inline constexpr int fg2PackPlusKernel = 21;
-inline constexpr int fg2PackTwoNormalKernel = 22;
-inline constexpr int fg2PackTwoPlusKernel = 23;
-inline int liteCo8Kernel = 24;
-inline int liteSpatialKernel = 25;
-inline int baseX8Kernel = 26;
-inline int liteEnhancedKernel = 27;
-inline int liteDx12Kernel = 28;
-inline int baseDirectLdsKernel = 29;
-inline int baseDirectLds2dKernel = 30;
-inline int baseDirectLdsRowsKernel = 31;
-inline int proDirectLds2dKernel = 32;
-inline constexpr GraphKernel graphKernels[] = {
-    {"evaluate"},       {"convolution"}, {"matchCells"}, {"inputPlanes"}, {"convolutionPlus", IDR_GENERATION_PLUS},
-    {"convolutionUnit"}, {"convolutionWinograd", IDR_GENERATION_PLUS}, {"convolutionLitePair"},
-    {"rifeInput"}, {"rifeConv"}, {"rifePack"}, {"rifeUnpack"}, {"rifePair"}, {"rifeCarry"},
-    {"convolutionR3Row4", IDR_GENERATION_PLUS}, {"convolutionR3Unit"}, {"r3Refine", IDR_GENERATION_PLUS},
-    {"convolutionR3Tile"}, {"convolutionR3Wide"}, {"convolutionR3Quad"},
-    {"packFg2Normal"}, {"packFg2Plus"}, {"packFg2TwoNormal"}, {"packFg2TwoPlus"},
-    {"convolutionLiteCo8", IDR_GENERATION_LITE_CO8},
-    {"convolutionLiteSpatial", IDR_GENERATION_LITE_SPATIAL},
-    {"convolutionBaseX8", IDR_GENERATION_BASE_X8},
-    {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED},
-    {"convolutionLiteEnhanced", IDR_GENERATION_LITE_ENHANCED},
-    {"convolutionBaseDirectLds", IDR_GENERATION_BASE_DIRECT_LDS},
-    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D},
-    {"convolutionBaseDirectLdsRows", IDR_GENERATION_BASE_DIRECT_LDS_ROWS},
-    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D}};
 struct Dispatch {
     int shader, x, y, z;
     com_ptr<ID3D11Buffer> args;

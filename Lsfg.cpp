@@ -675,7 +675,6 @@ void waitForDxgiOutput(Channel& c, HANDLE parent) {
 }
 
 // 仅供父进程区分手动暂停和正常退出，不是子进程的退出码。
-constexpr int manualPause = -2;
 int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr, HWND hwnd = nullptr, DWORD pid = 0,
              const Config* cfg = nullptr, bool* supports4 = nullptr) {
     SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};

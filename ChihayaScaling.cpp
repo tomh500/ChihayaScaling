@@ -17,10 +17,6 @@
     "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 namespace chihaya {
-static constexpr int columnWidth = 404;
-// 1: paired icons. 0: large badge above the license button.
-static constexpr int aboutLayout = 0;
-
 static ui::WidgetOptions choices(std::initializer_list<const char *> keys) {
     ui::WidgetOptions options;
     for (auto key : keys) {
@@ -392,7 +388,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     const int fsrModelIndex = fluxIndex - 1;
     int fsrFilterIndex = int(filterChoices().items.size()) - 1;
 #else
-    constexpr int fsrModelIndex = -2, fsrFilterIndex = -2;
 #endif
     const int lsEngineIndex = int(frameChoices().items.size());
     ui::ComboBox frameEngine(form, frameChoices());
@@ -995,7 +990,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         auto label = [&](int x, int y, int width, std::string text, float font = 14) {
             captions.push_back({x, y, width, std::move(text), font});
         };
-        constexpr int left = 24, right = 444, column = columnWidth, both = 824;
+        int left = 24, right = 444, column = columnWidth, both = 824;
         int bottom = 0;
         auto panel = [&](int x, int y, int h, const char *title, int w = columnWidth) {
             panels.push_back({{x, y}, {w, h}});
@@ -1037,7 +1032,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left, 124, lower - 140, "generation");
             panel(right, 124, lower - 140, "scaling");
             place(fg, 364, 134, 48);
-            constexpr int fieldLeft = left + column - 16 - 216;
+            int fieldLeft = left + column - 16 - 216;
             place(frameEngine, fieldLeft, 134, 352 - fieldLeft);
             place(sr, 784, 134, 48);
             if (engineLayout == fsrModelIndex) {
@@ -1235,7 +1230,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 place(box, x + column - 48, y, 48);
             };
             label(108, 78, 280, PRODUCT_NAME, 20);
-            label(108, 112, 280, DISPLAY_VERSION, 14);
+            label(108, 112, 280, displayVersion, 14);
             place(license, 710, 96, 138);
             label(left, 162, 360, tr("appearance"), 17);
             label(right, 162, 360, tr("startBehavior"), 17);
@@ -1262,7 +1257,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             panel(left, 72, 152, nullptr, both);
             int mid = iconTop() + iconSize() / 2;
             label(aboutX(), mid - 32, 280, PRODUCT_NAME, 22);
-            label(aboutX(), mid + 9, 280, DISPLAY_VERSION, 17);
+            label(aboutX(), mid + 9, 280, displayVersion, 17);
             int licenseY = 188;
             place(license, 654, licenseY, 178);
             panel(left, 240, 192, "appearance");
@@ -3824,13 +3819,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     try {
         if (mode == L"--standards") {
             std::cout << Json{{"default", defaultImplementationStandard()},
-                              {"latest_release", 103},
+                              {"latest_release", releaseStandard},
                               {"standards", Json::array({
                                   {{"id", 100}, {"release", "0.1.0"}, {"fluxscale", "0.2.4"}, {"available", false}},
                                   {{"id", 101}, {"release", "0.1.1"}, {"fluxscale", "0.2.8"}, {"available", false}},
                                   {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 103}, {"release", "0.1.3"}, {"fluxscale", "0.2.9"}, {"available", true}},
-                                  {{"id", 2147483647}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
+                                  {{"id", draftStandard}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
                               })}}.dump() << std::endl;
             return 0;
         }

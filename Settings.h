@@ -1,4 +1,5 @@
 #pragma once
+#include "global.h"
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <deque>
@@ -6,7 +7,6 @@
 namespace chihaya {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-inline constexpr int firstLsfg = 3, lsfg2Index = 4, retiredLsfg = 5, lsfg4Id = 6;
 inline bool isFsfg(std::string_view model) {
     return model == "fsfg-base" || model == "fsfg-lite" || model == "fsfg-pro";
 }
@@ -16,17 +16,6 @@ inline bool isRife(std::string_view model) {
 inline bool isLsfg(std::string_view model) {
     return model == "lsfg" || model == "lsfg2" || model == "lsfg4";
 }
-// Keep the original seven filter IDs stable in saved profiles.
-struct LosslessFilter {
-    const char* name;
-    int type, subtype, sharpness;
-};
-inline constexpr LosslessFilter lsFilters[] = {
-    {"LS1", 1, 0, 4},          {"LS1 Performance", 1, 1, 4}, {"LS FSR", 2, 0, 10},
-    {"LS NIS", 3, 0, 10},      {"LS SGSR", 4, 0, 0},         {"LS Bicubic CAS", 5, 0, 10},
-    {"LS Anime4K M", 6, 1, 0}, {"LS xBR", 7, 0, 0},          {"LS Sharp Bilinear", 8, 0, 0},
-    {"LS Integer", 9, 0, 0},   {"LS Nearest", 10, 0, 0}};
-inline constexpr int firstLsFilter = 7, lastLsFilter = firstLsFilter + int(std::size(lsFilters)) - 1;
 inline const LosslessFilter* lsFilter(int id) {
     if (id < firstLsFilter || id > lastLsFilter) {
         return nullptr;

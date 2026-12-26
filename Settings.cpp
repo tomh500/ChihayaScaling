@@ -11,27 +11,6 @@
 
 namespace chihaya {
 namespace {
-const Json defaults = Json::parse(R"({
-    "Generate":true, "Sharp":true, "Full":true, "Mode":0, "Target":120, "Fast":false,
-    "Ratio":0, "Sync":0, "Latency":1, "Depth":3, "Gpu":0, "Clip":true, "Cursor":false,
-    "Show":true, "Responsive":false, "Nearest":false, "Warp":false, "Fov":106,
-    "ToggleEnabled":false, "ToggleKey":"F8", "PauseEnabled":false, "PauseKey":"F9",
-    "Filter":-1, "Strength":85, "WarpStrength":100, "Osd":1, "Corner":0, "Color":0,
-    "CustomPreset":false, "Fsr3Upscale":false, "Fsr3Generate":false,
-    "Font":18, "Alpha":75, "Csv":false, "OsdEnabled":false, "OsdKey":"F10", "Theme":0,
-    "Screen":null, "AutoStart":false, "Executable":null, "Dxgi":false, "Hdr":false,
-    "Independent":true, "PointerScale":100, "ProcessName":null, "WindowKey":null,
-    "SuperResolutionEnabled":true, "FrameModel":1, "MotionSize":0, "BlendMode":0,
-    "FrameEngine":0, "FluxModel":0, "RifeModel":0, "FxMode":0, "FxVersion":0, "FxBackend":0, "FxWide":false, "FxPixel":false,
-    "Backend":0, "Autotune":false, "AnchorMode":0, "Crosswind":false, "Vernier":false,
-    "NativeHdr":false, "Ladder":false, "Warmup":false, "SlicePair":false, "EvenSource":false,
-    "HalfFast":false, "AutoSpread":false, "Arrival":false,
-    "HudPin":true, "Trajectory":0, "MiddleWarp":false, "RenderPath":0, "LinearTime":0,
-    "MotionPasses":0, "RepairMode":0, "Smart":false, "FollowRefresh":false, "SceneGuard":true,
-    "Countdown":0, "Regions":null, "Crop":null, "Schema":1, "Rows":null, "StaticHud":false, "GpuId":null,
-    "CaptureCard":0, "Transfer":0, "TransferLimit":0, "FallbackEnabled":true, "Renderer":"auto"
-})");
-
 bool between(const Json &n, int min, int max) {
     return n.is_number_integer() && n >= min && n <= max;
 }
@@ -74,9 +53,9 @@ CropRect resolveCrop(const Json &crop, int w, int h) {
 
 Json settings(const Json &profile) {
     require(profile.is_object());
-    auto s = defaults;
+    auto s = defaultSettings;
     s.update(profile);
-    for (auto &[key, def] : defaults.items()) {
+    for (auto &[key, def] : defaultSettings.items()) {
         auto &v = s.at(key);
         if (def.is_boolean()) {
             require(v.is_boolean());
@@ -88,49 +67,7 @@ Json settings(const Json &profile) {
             require(v.is_string() || v.is_null());
         }
     }
-    struct Range {
-        const char *name;
-        int min, max;
-    };
-    static constexpr Range ranges[] = {{"FrameEngine", 0, 4},
-                                       {"FluxModel", 0, 2},
-                                       {"RifeModel", 0, 1},
-                                       {"FxMode", 0, 5},
-                                       {"FxVersion", 0, 2},
-                                       {"FxBackend", 0, 2},
-                                       {"Schema", 1, 1},
-                                       {"Mode", 0, 4},
-                                       {"FrameModel", 0, lsfg4Id},
-                                       {"MotionSize", 0, 9},
-                                       {"Filter", -1, lastLsFilter},
-                                       {"Target", 24, 360},
-                                       {"Depth", 1, 3},
-                                       {"Latency", 1, 3},
-                                       {"Osd", 0, 2},
-                                       {"Font", 12, 36},
-                                       {"Alpha", 0, 100},
-                                       {"Fov", 10, 170},
-                                       {"Countdown", 0, 15},
-                                       {"Ratio", 0, 4},
-                                       {"Sync", 0, 2},
-                                       {"MotionPasses", 0, 4},
-                                       {"RepairMode", 0, 3},
-                                       {"Trajectory", 0, 2},
-                                       {"RenderPath", 0, 2},
-                                       {"LinearTime", 0, 2},
-                                       {"BlendMode", 0, 2},
-                                       {"Strength", 0, 100},
-                                       {"WarpStrength", 0, 100},
-                                       {"PointerScale", 50, 300},
-                                       {"CaptureCard", 0, 2},
-                                       {"Transfer", 0, 2},
-                                       {"TransferLimit", 0, 2},
-                                       {"Gpu", 0, 2},
-                                       {"Corner", 0, 3},
-                                       {"Color", 0, 2},
-                                       {"Backend", 0, 1},
-                                       {"AnchorMode", 0, 3}};
-    for (auto [key, lo, hi] : ranges) {
+    for (auto [key, lo, hi] : settingRanges) {
         require(between(s[key], lo, hi));
     }
     if (s["FrameEngine"] == 2) {
@@ -195,17 +132,10 @@ Json preset(Json s, int index) {
                      "Warmup",       "SlicePair",
                      "EvenSource",   "HalfFast",
                      "AutoSpread",   "Arrival"}) {
-        s[key] = defaults.at(key);
+        s[key] = defaultSettings.at(key);
     }
-    struct Preset {
-        int model, size, mode, target, latency, depth, sync, filter, strength;
-    };
-    static constexpr Preset options[] = {{1, 2, 0, 144, 1, 2, 1, 1, 0},
-                                         {1, 3, 0, 120, 1, 3, 0, 0, 85},
-                                         {1, 1, 1, 120, 2, 3, 0, 4, 60},
-                                         {1, 0, 1, 60, 3, 3, 0, 3, 0}};
     require(index >= 0 && index < 4);
-    auto p = options[index];
+    auto p = settingPresets[index];
     if (index == 0) {
         s.update({{"FrameEngine", 1}, {"FxMode", 0}, {"FxVersion", 0}});
     } else if (index == 3) {
@@ -604,11 +534,7 @@ Json restoreStandardSettings(const Json& original, const Json& shown, const Json
 }
 
 int defaultImplementationStandard() {
-#ifdef CHI_PREVIEW_BUILD
-    return 2147483647;
-#else
-    return 103;
-#endif
+    return defaultStandard;
 }
 
 int readImplementationStandard(const Json& value, int fallback) {
@@ -1044,11 +970,8 @@ bool Cadence::push(double dt, double arrival) {
     if (samples.size() > 32) {
         samples.pop_front();
     }
-    constexpr double rates[] = {
-        24000. / 1001,  24, 25, 30000. / 1001, 30, 48000. / 1001, 48, 50, 60000. / 1001, 60, 72, 75, 90, 100,
-        120000. / 1001, 120};
-    double raw = 1000 / trimmed(samples, 8, 10), nearest = rates[0];
-    for (double rate : rates) {
+    double raw = 1000 / trimmed(samples, 8, 10), nearest = inputRates[0];
+    for (double rate : inputRates) {
         if (std::abs(raw / rate - 1) < std::abs(raw / nearest - 1)) {
             nearest = rate;
         }
@@ -1091,10 +1014,8 @@ int autoFactor(double period, double displayMs, double limitHz, double pair, dou
     }
     double capacity = std::min(60., limitHz);
     if (displayMs > 0.9 && displayMs < 90) {
-        constexpr double rates[] = {1000, 750, 600, 540, 500, 480, 390, 360, 300, 280, 240, 200, 185,
-                                    180,  175, 170, 165, 160, 144, 120, 100, 90,  75,  72,  60,  50};
-        double raw = 1000 / displayMs, nearest = rates[0];
-        for (double hz : rates) {
+        double raw = 1000 / displayMs, nearest = displayRates[0];
+        for (double hz : displayRates) {
             if (std::abs(raw / hz - 1) < std::abs(raw / nearest - 1)) {
                 nearest = hz;
             }
