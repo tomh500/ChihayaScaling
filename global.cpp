@@ -13,6 +13,11 @@ char branchName[] = CHI_BRANCH_NAME;
 char buildRevision[] = CHI_REVISION;
 char releaseVersion[] = CHI_RELEASE_TEXT;
 char displayVersion[] = DISPLAY_VERSION;
+#ifdef _WIN32
+char programVersion[] = CHI_PROGRAM_VERSION;
+#else
+char programVersion[] = DISPLAY_VERSION;
+#endif
 int releaseStandard = 103;
 int draftStandard = 2147483647;
 #ifdef _DEBUG
@@ -91,7 +96,8 @@ chihaya::GraphKernel chihaya::graphKernels[] = {
     {"convolutionBaseDirectLds", IDR_GENERATION_BASE_DIRECT_LDS},
     {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D},
     {"convolutionBaseDirectLdsRows", IDR_GENERATION_BASE_DIRECT_LDS_ROWS},
-    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D}};
+    {"convolutionBaseDirectLds2D", IDR_GENERATION_BASE_DIRECT_LDS_2D},
+    {"convolutionBaseBlock", IDR_GENERATION_BASE_BLOCK}};
 int convolutionKernel = 1;
 int plusKernel = 4;
 int unitStrideKernel = 5;
@@ -122,12 +128,13 @@ int baseDirectLdsKernel = 29;
 int baseDirectLds2dKernel = 30;
 int baseDirectLdsRowsKernel = 31;
 int proDirectLds2dKernel = 32;
+int baseBlockKernel = 33;
 SettingRange settingRanges[] = {
-    {"FrameEngine", 0, 4},
+    {"FrameEngine", 0, 8},
     {"FluxModel", 0, 2},
     {"RifeModel", 0, 1},
     {"FxMode", 0, 5},
-    {"FxVersion", 0, 2},
+    {"FxVersion", 0, 3},
     {"FxBackend", 0, 2},
     {"Schema", 1, 1},
     {"Mode", 0, 4},

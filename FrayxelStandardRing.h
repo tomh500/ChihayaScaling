@@ -4,6 +4,9 @@
 namespace chihaya {
 // 只为精确 Standard 普通组合启用 V2 三槽。文件与设备不匹配时保持 slot0。
 inline int frayxelStandardRingMode(const Config &c, ID3D12Device *d, HMODULE library, int w, int h) {
+    if (c.fxBalanced) {
+        return 0;
+    }
     std::string_view model = "standard";
     if (c.fxAi) {
         model = "ai";

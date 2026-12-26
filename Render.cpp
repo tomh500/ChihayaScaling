@@ -9,6 +9,12 @@
 #include "Resource.h"
 #include "Generation.h"
 #include "Render12.h"
+#if defined(CHI_PREVIEW_BUILD)
+#include "ChihayaCudaInterop.h"
+#ifdef CHI_VULKAN
+#include "ChihayaVulkan.h"
+#endif
+#endif
 #include "Overlay.h"
 #include "Transfer.h"
 #include "Monitor.h"
@@ -44,6 +50,14 @@ void check(HRESULT hr, const char *error = "engine.gpuError") {
     }
 }
 
+static int draftPacer(const Config &c, const Network &net) {
+    if (c.implementationStandard == 2147483647 && c.fg && c.pacer && !c.captureOnly &&
+        !c.frayxel && !c.fsrGenerate && c.model == net.model) {
+        return net.draftFsfg;
+    }
+    return 0;
+}
+
 // Three timestamps separate motion estimation from the first generated frame.
 // Query results arrive later. Never stall capture for timing data.
 struct FrameTime {
@@ -53,6 +67,7 @@ struct FrameTime {
 };
 struct Meter {
     FrameTime slots[6];
+    FsfgTiming timing;
     double pair = 0, mid = 0, extra = 0;
     double phaseCost(double phases) const {
         double cost = extra;
@@ -62,7 +77,8 @@ struct Meter {
         return mid + cost * std::max(0., phases - 1);
     }
 };
-static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext *ctx) {
+static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext *ctx,
+                            FsfgTiming *timing, bool drain = false) {
     FrameTime *free = nullptr;
     constexpr UINT flags = D3D11_ASYNC_GETDATA_DONOTFLUSH;
     for (auto &q : m.slots) {
@@ -73,11 +89,27 @@ static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext 
             if (ready == S_FALSE) {
                 continue;
             }
+            auto read = [&](ID3D11Query *query, UINT64 &tick) {
+                ready = ctx->GetData(query, &tick, sizeof tick, flags);
+                return ready == S_OK;
+            };
+            bool good = ready == S_OK && !clock.Disjoint && clock.Frequency &&
+                        read(q.begin.get(), a) && read(q.split.get(), b) && read(q.end.get(), c);
+            if (timing) {
+                if (ready == S_FALSE) {
+                    continue;
+                }
+                if (FAILED(ready)) {
+                    check(device->GetDeviceRemovedReason());
+                }
+                if (good) {
+                    timing->record(a, b, c, clock.Frequency, q.extra);
+                } else {
+                    ++timing->invalid;
+                }
+            }
             q.pending = false;
-            if (ready == S_OK && !clock.Disjoint && clock.Frequency &&
-                ctx->GetData(q.begin.get(), &a, sizeof a, flags) == S_OK &&
-                ctx->GetData(q.split.get(), &b, sizeof b, flags) == S_OK &&
-                ctx->GetData(q.end.get(), &c, sizeof c, flags) == S_OK && a < c) {
+            if (good && a < c) {
                 auto smooth = [&](double &old, UINT64 delta) {
                     double v = 1000.0 * delta / clock.Frequency;
                     if (old > 0) {
@@ -97,7 +129,7 @@ static FrameTime *sampleGpu(Meter &m, ID3D11Device *device, ID3D11DeviceContext 
             free = &q;
         }
     }
-    if (!free) {
+    if (drain || !free) {
         return nullptr;
     }
     if (!free->clock) {
@@ -551,10 +583,9 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     return reply;
 }
 
-static int fg2ModeRebuild(const Config &c, const Network &net) {
+static int fg2ModeRebuild103(const Config &c, const Network &net) {
     int rebuild = 0;
-    if ((c.implementationStandard == 103 || c.implementationStandard == 2147483647) &&
-        c.fg && !c.frayxel && !c.fsrGenerate) {
+    if (c.fg && !c.frayxel && !c.fsrGenerate) {
         if (c.model == "flyhighfg2") {
             if (c.renderer == "dx11-enhanced") {
                 if (net.renderMode > 0) {
@@ -571,6 +602,15 @@ static int fg2ModeRebuild(const Config &c, const Network &net) {
         }
     }
     return rebuild;
+}
+static int fg2ModeRebuild(const Config &c, const Network &net) {
+    int standard = c.implementationStandard;
+    if (standard == 103) {
+        return fg2ModeRebuild103(c, net);
+    } else if (standard == 2147483647) {
+        return fg2ModeRebuild103(c, net);
+    }
+    return 0;
 }
 
 static Network loadFg2ModeGraph(ID3D11Device *d, int w, int h, const Config &motion, bool plus,
@@ -1108,7 +1148,7 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"monitor_hz", hz},
                            {"target_fps", target}};
             if (c.frayxel) {
-                report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes());
+                report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes(), vk.frayxelBalancedActive());
             } else if (c.fg) {
                 report["generation"] = {{"model", net.model},          {"width", net.width},    {"height", net.height},
                                         {"anchor", c.anchor}, {"linear", net.linear},
@@ -1124,7 +1164,876 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     }
 }
 #endif
+#if defined(CHI_PREVIEW_BUILD)
+static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &luid) {
+    ChihayaCudaConfig q;
+    q.standard = c.implementationStandard;
+    q.width = w;
+    q.height = h;
+    q.factor = c.factor;
+    q.scale = c.rtUpscale;
+    q.model = c.model;
+    q.graph = c.rtGraph;
+    q.srWeights = c.rtSrWeights;
+    q.renderer = c.renderer;
+    std::memcpy(q.adapterLuid.data(), &luid, sizeof luid);
+    // 本路径创建的是适配器节点 0 的 D3D11 设备；不能把缺省 0 当作节点身份。
+    q.adapterNodeMask = 1;
+    if (c.plusOptimizations) {
+        q.plus = true;
+    } else if (!c.plusOptimizations) {
+        q.plus = false;
+    }
+    if (q.graph.empty()) {
+        if (c.model == "Chihaya-sq") {
+            if (c.factor == 2) {
+                q.graph = "midpoint-x4";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-lemoe") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-yaoxi") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-tsuki") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        }
+    }
+    return q;
+}
+struct RtSession {
+    ChihayaCudaInterop *value{};
+    ~RtSession() {
+        chihayaCudaDestroy(value);
+    }
+    void create(const ChihayaCudaConfig &q) {
+        std::string error;
+        auto next = chihayaCudaCreate(q, error);
+        if (!next) {
+            throw std::runtime_error("Chihaya CUDA " + error);
+        }
+        chihayaCudaDestroy(value);
+        value = next;
+    }
+};
+static bool useChihayaRenderer(const Config &c) {
+    if (c.implementationStandard != 2147483647) {
+        return false;
+    }
+    // 关闭插帧或仅捕获时保留普通缩放链，不因保留模型选择而进入 CUDA。
+    if (!c.fg || c.captureOnly) {
+        return false;
+    }
+    if (c.model == "Chihaya-sq") {
+        return true;
+    } else if (c.model == "Chihaya-lemoe") {
+        return true;
+    } else if (c.model == "Chihaya-yaoxi") {
+        return true;
+    } else if (c.model == "Chihaya-tsuki") {
+        return true;
+    }
+    return false;
+}
+static HMONITOR chihayaOutputMonitor(HMONITOR monitor, const std::string &screen) {
+    POINT p{};
+    if (sscanf_s(screen.c_str(), "%ld,%ld", &p.x, &p.y) == 2) {
+        return MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    }
+    return monitor;
+}
+static void chihayaStats(ID3D11Device *d, Overlay &overlay, const Config &c, int renderer,
+    const Json &report, const std::deque<double> &intervals) {
+    if (!c.osd) {
+        return;
+    }
+    if (renderer == 1) {
+        updateStats(d, overlay, c, report, intervals);
+    } else if (renderer == 2) {
+        updateStats(nullptr, overlay, c, report, intervals);
+    } else if (renderer == 3) {
+        updateStats(nullptr, overlay, c, report, intervals);
+    }
+}
+static Json chihayaRunningState(const Config &c, int w, int h, int sw, int sh,
+    int frames, int generated, double elapsed, double cudaWall, Json dispatch) {
+    return Json{{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
+        {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
+        {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
+        {"width", w}, {"height", h}, {"output_width", sw}, {"output_height", sh},
+        {"fps", 1000. * frames / std::max(1., elapsed)},
+        {"output_fps", 1000. * (frames + generated) / std::max(1., elapsed)},
+        {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
+        {"plus_optimizations", c.plusOptimizations}, {"generation", std::move(dispatch)},
+        {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
+}
+int chihayaStatusContractProbe() {
+    Config c(Json{{"fg", false}, {"renderer", "dx11"}});
+    auto s = chihayaRunningState(c, 1280, 720, 1920, 1080, 17, 16, 1000, 5, Json::object());
+    Host host;
+    publish(host, s);
+    auto state = status(host);
+    History history;
+    track(history, state);
+    auto text = std::format("{}x{} -> {}x{} {} -> {} FPS", state.at("width").get<int>(),
+        state.at("height").get<int>(), state.at("output_width").get<int>(),
+        state.at("output_height").get<int>(), state.at("fps").get<int>(), state.at("output_fps").get<int>());
+    if (text != "1280x720 -> 1920x1080 17 -> 33 FPS" || history.frame != 17) {
+        throw std::runtime_error("Chihaya GUI running-state contract");
+    }
+    std::cout << Json{{"ok", true}, {"scope", "Chihaya GUI running-state contract"},
+        {"cuda_model_execution", false}}.dump() << std::endl;
+    return 0;
+}
+int chihayaReviewProbe() {
+    Config c(Json{{"fg", false}});
+    c.implementationStandard = 2147483647;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        c.model = model;
+        c.fg = false;
+        if (useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya scaling-only dispatch");
+        }
+        c.fg = true;
+        if (!useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya generation dispatch");
+        }
+        c.captureOnly = true;
+        if (useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya capture-only dispatch");
+        }
+        c.captureOnly = false;
+    }
+    auto monitor = MonitorFromPoint(POINT{}, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(monitor, &mi)));
+    auto selection = std::format("{},{}", mi.rcMonitor.left + 1, mi.rcMonitor.top + 1);
+    if (chihayaOutputMonitor(nullptr, selection) != monitor || chihayaOutputMonitor(monitor, "") != monitor) {
+        throw std::runtime_error("Chihaya output monitor selection");
+    }
+    com_ptr<ID3D11Device> d;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, nullptr));
+    c.osd = 2;
+    Json report{{"renderer", "dx11"}, {"fps", 60}, {"output_fps", 120},
+        {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr}};
+    for (int renderer : {1, 2, 3}) {
+        Overlay overlay;
+        chihayaStats(d.get(), overlay, c, renderer, report, {16.7, 16.5});
+        if (!overlay.stats.w || !overlay.stats.h) {
+            throw std::runtime_error("Chihaya statistics layer dimensions");
+        }
+        if (renderer == 1) {
+            if (!overlay.stats.texture || !overlay.stats.view) {
+                throw std::runtime_error("Chihaya DX11 statistics texture");
+            }
+        } else {
+            if (overlay.stats.pixels.empty() || !overlay.stats.revision) {
+                throw std::runtime_error("Chihaya D3D12 statistics pixels");
+            }
+        }
+    }
+    std::cout << Json{{"ok", true}, {"scope", "PR24 fixes only"}, {"cuda_model_execution", false},
+        {"scaling_only_dispatch", true}, {"selected_monitor_resolution", true},
+        {"statistics_layer_backends", {"dx11", "dx11-enhanced", "dx12"}},
+        {"multi_monitor_fullscreen_experience_verified", false}}.dump() << std::endl;
+    return 0;
+}
+// 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
+static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+    if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
+        throw std::runtime_error("engine.rtPending");
+    }
+    if (!chihayaCudaAvailable(c.model)) {
+        throw std::runtime_error("engine.rtResources");
+    }
+    com_ptr<IDXGIFactory2> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    com_ptr<IDXGIAdapter1> adapter;
+    com_ptr<IDXGIOutput1> desktop;
+    for (UINT i = 0;; ++i) {
+        com_ptr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, candidate.put()) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        for (UINT j = 0;; ++j) {
+            com_ptr<IDXGIOutput> output;
+            if (candidate->EnumOutputs(j, output.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_OUTPUT_DESC desc{};
+            check(output->GetDesc(&desc));
+            if (desc.Monitor == monitor) {
+                adapter = candidate;
+                desktop = output.as<IDXGIOutput1>();
+                break;
+            }
+        }
+        if (adapter) {
+            break;
+        }
+    }
+    if (!adapter) {
+        throw std::runtime_error("engine.adapter");
+    }
+    // 显式显卡请求必须匹配捕获设备，当前独立路径不经 CPU 或异卡隐式中转。
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter->GetDesc1(&gpu));
+    if (!c.gpu.empty()) {
+        auto selector = c.gpu;
+        if (selector == "high-performance" || selector == "low-power") {
+            auto preference = DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+            if (selector == "high-performance") {
+                preference = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+            }
+            auto f = factory.try_as<IDXGIFactory6>();
+            if (!f) {
+                throw std::runtime_error("engine.adapter");
+            }
+            com_ptr<IDXGIAdapter1> selected;
+            check(f->EnumAdapterByGpuPreference(0, preference, IID_PPV_ARGS(selected.put())));
+            DXGI_ADAPTER_DESC1 desc{};
+            check(selected->GetDesc1(&desc));
+            uint64_t selectedLuid{};
+            std::memcpy(&selectedLuid, &desc.AdapterLuid, sizeof selectedLuid);
+            selector = std::format("luid:{:016x}", selectedLuid);
+        }
+        for (const auto &item : adapters()) {
+            if (item.at("id") == selector || item.at("pci") == selector) {
+                selector = "luid:" + item.at("luid").get<std::string>();
+                break;
+            }
+        }
+        uint64_t luid{};
+        std::memcpy(&luid, &gpu.AdapterLuid, sizeof luid);
+        if (selector != std::format("luid:{:016x}", luid)) {
+            throw std::runtime_error("Chihaya capture/CUDA adapter selection mismatch");
+        }
+    }
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    Capture cap;
+    if (c.dxgi) {
+        openDesktop(cap, hwnd, d.get(), desktop.get(), c);
+    } else {
+        openWgc(cap, hwnd, d.get(), c);
+    }
+    auto w = cap.src.w, h = cap.src.h;
+    auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+    auto surface = std::make_shared<Surface>();
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    // 捕获适配器仍取源窗口；只把用户选择的显示器用于输出边界。
+    auto outputMonitor = chihayaOutputMonitor(monitor, c.screen);
+    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(outputMonitor, &mi)));
+    surface->bounds = mi.rcMonitor;
+    surface->source = hwnd;
+    surface->full = c.full;
+    surface->dxgi = c.dxgi;
+    surface->windowFrame = !c.dxgi;
+    surface->crop = cap.crop;
+    surface->ratio = c.ratio;
+    surface->presentationStandard = c.implementationStandard;
+    surface->presentationScale = q.scale;
+    {
+        std::lock_guard lock(host.mutex);
+        host.surface = surface;
+    }
+    HWND output{};
+    while (!(output = surface->hwnd.load())) {
+        if (stop.stop_requested() || surface->closed) {
+            return;
+        }
+        if (surface->failed) {
+            throw std::runtime_error("engine.surface");
+        }
+        Sleep(1);
+    }
+    RECT bounds{};
+    GetClientRect(output, &bounds);
+    int ow = w * q.scale, oh = h * q.scale;
+    auto presentation = c;
+    presentation.fg = false;
+    presentation.autotune = false;
+    if (q.scale == 2) {
+        // 神经超分已完成，呈现只按窗口尺寸线性采样，避免再执行第二套超分滤镜。
+        presentation.filter = 1;
+        presentation.sharp = false;
+    }
+    Image outputs[4];
+    std::array<ChihayaCudaImage, 4> images{};
+    com_ptr<IDXGISwapChain1> chain;
+    Image screen{bounds.right, bounds.bottom};
+    std::unique_ptr<Render12> dx12;
+#ifdef CHI_VULKAN
+    std::unique_ptr<ChihayaVulkan> vk;
+#endif
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = bounds.right;
+    desc.Height = bounds.bottom;
+    desc.Format = bgra;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    BOOL tearing = FALSE;
+    if (auto f = factory.try_as<IDXGIFactory5>()) {
+        f->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing);
+    }
+    if (c.vrr && !tearing) {
+        throw std::runtime_error("engine.noTearing");
+    }
+    if ((c.vrr || c.nosync) && tearing) {
+        desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
+    int renderer = 0;
+    if (c.renderer == "dx11") {
+        renderer = 1;
+        check(factory->CreateSwapChainForHwnd(d.get(), output, &desc, nullptr, nullptr, chain.put()));
+        check(chain->GetBuffer(0, IID_PPV_ARGS(screen.texture.put())));
+        check(d->CreateRenderTargetView(screen.texture.get(), nullptr, screen.target.put()));
+    } else if (c.renderer == "dx11-enhanced") {
+        renderer = 2;
+        dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), output, desc, ow, oh, presentation);
+        chain = dx12->chain;
+    } else if (c.renderer == "dx12") {
+        renderer = 3;
+        dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), output, desc, ow, oh, presentation);
+        chain = dx12->chain;
+    } else if (c.renderer == "vulkan") {
+        renderer = 4;
+#ifdef CHI_VULKAN
+        if (presentation.filter != 1 && presentation.filter != 2) {
+            throw std::runtime_error("Chihaya Vulkan currently requires linear or nearest presentation filter");
+        }
+        vk = std::make_unique<ChihayaVulkan>(output, q.adapterLuid, ow, oh, !c.nosync && !c.vrr, c.ratio,
+            presentation.filter == 2);
+        images = vk->outputs();
+#else
+        throw std::runtime_error("Chihaya Vulkan unavailable at build time");
+#endif
+    }
+    if (!renderer) {
+        throw std::runtime_error("engine.rtPending");
+    }
+    if (renderer != 4) {
+        for (int i = 0; i < 4; ++i) {
+            outputs[i] = image(d.get(), ow, oh, true);
+            images[i].texture = outputs[i].texture.get();
+            images[i].width = ow;
+            images[i].height = oh;
+        }
+    }
+    Image previous = image(d.get(), w, h);
+    // cap.src 与 previous 都是会话持有的持久纹理，不注册每次 WGC 提供的临时对象。
+    RtSession session;
+    session.create(q);
+    int count = chihayaCudaOutputCount(session.value);
+    if (count != c.factor || count < 2 || count > 4) {
+        throw std::runtime_error("Chihaya output slot ABI mismatch");
+    }
+    auto scaling = pipeline(d.get(), presentation, ow, oh, bounds.right, bounds.bottom);
+    Overlay overlay;
+    overlay.crop = cap.crop;
+    overlay.rawW = cap.rawW;
+    overlay.rawH = cap.rawH;
+    if (renderer == 1 && (c.osd || c.independent)) {
+        overlay.shader = makePass(d.get(), "overlay", screen.w, screen.h, 0).ps;
+        D3D11_BLEND_DESC blend{};
+        auto &rt = blend.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        rt.DestBlend = rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        check(d->CreateBlendState(&blend, overlay.alpha.put()));
+    }
+    ClipGuard clip;
+    auto timer = frameTimer();
+    bool have = false, paused = false;
+    int frames = 0, generated = 0, skipped = 0;
+    uint64_t sequence = 0;
+    double last = 0, resumeAfter = 0, started = milliseconds();
+    double statsAt = started - 250;
+    std::deque<double> intervals;
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    while (!stop.stop_requested() && alive(hwnd, pid) && !surface->closed) {
+        if (host.requestedPlus != c.plusOptimizations) {
+            uint64_t revision{};
+            {
+                std::lock_guard lock(host.mutex);
+                revision = host.plusRevision;
+            }
+            auto nextConfig = q;
+            nextConfig.plus = host.requestedPlus.load();
+            RtSession nextSession;
+            try {
+                nextSession.create(nextConfig);
+                std::lock_guard lock(host.mutex);
+                if (revision == host.plusRevision && !stop.stop_requested()) {
+                    std::swap(session.value, nextSession.value);
+                    q = nextConfig;
+                    c.plusOptimizations = q.plus;
+                    host.switchError.clear();
+                    have = false;
+                    intervals.clear();
+                }
+            } catch (const std::exception &e) {
+                std::lock_guard lock(host.mutex);
+                if (revision == host.plusRevision) {
+                    host.requestedPlus = c.plusOptimizations;
+                    host.switchError = e.what();
+                }
+            }
+        }
+        bool inactive = host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
+        if (inactive) {
+            if (!paused) {
+                surface->visible = false;
+                clip.restore();
+                have = false;
+                chihayaCudaReset(session.value);
+                intervals.clear();
+                publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations}});
+                paused = true;
+            }
+            if (cap.pending) {
+                cap.pending.Close();
+                cap.pending = nullptr;
+            }
+            if (cap.pool) {
+                while (auto stale = cap.pool.TryGetNextFrame()) {
+                    stale.Close();
+                }
+            }
+            Sleep(20);
+            continue;
+        }
+        if (paused) {
+            paused = false;
+            resumeAfter = milliseconds();
+            publish(host, {{"state", "resuming"}});
+        }
+        RECT current{};
+        GetClientRect(hwnd, &current);
+        if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor) {
+            // 显示适配器改变时交回 worker 重建，不能继续复用原 CUDA 设备和外部句柄。
+            throw std::runtime_error("engine.resize");
+        }
+        if (!EqualRect(&client, &current)) {
+            throw std::runtime_error("engine.resize");
+        }
+        if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
+            continue;
+        }
+        double dt = cap.pts - last;
+        last = cap.pts;
+        bool pair = have && dt >= 1 && dt <= 150;
+        if (pair) {
+            intervals.push_back(dt);
+            if (intervals.size() > 240) {
+                intervals.pop_front();
+            }
+        }
+        std::array<ChihayaCudaImage, 2> input{};
+        input[0].texture = cap.src.texture.get();
+        if (pair) {
+            input[0].texture = previous.texture.get();
+        }
+        input[1].texture = cap.src.texture.get();
+        for (auto &i : input) {
+            i.width = w;
+            i.height = h;
+        }
+        ChihayaCudaSync sync;
+#ifdef CHI_VULKAN
+        if (vk) {
+            sync = vk->beginGroup();
+        }
+#endif
+        std::string error;
+        double begin = milliseconds();
+        // 每组冷启动，切镜不继承另一场景的 SR 端点。后续可单独验证同场景缓存候选。
+        if (!chihayaCudaProcess(session.value, input, images, count, sequence, true, sync, error)) {
+            throw std::runtime_error("Chihaya CUDA " + error);
+        }
+        double cudaWall = milliseconds() - begin;
+        auto present = [&](int slot) {
+#ifdef CHI_VULKAN
+            if (vk) {
+                vk->present(slot);
+                return;
+            }
+#endif
+            if (dx12) {
+                dx12->input(outputs[slot].texture.get());
+                dx12->output(false, overlay, hwnd, host.hide);
+            } else {
+                draw(ctx.get(), scaling, outputs[slot], screen);
+                drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, screen.target.get(), screen.w, screen.h,
+                    ow, oh, host.hide);
+            }
+            UINT flags = 0;
+            if (desc.Flags) {
+                flags = DXGI_PRESENT_ALLOW_TEARING;
+            }
+            check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
+        };
+        if (pair) {
+            for (int i = 0; i < count - 1; ++i) {
+                if (stop.stop_requested() || host.pause) {
+                    break;
+                }
+                present(i);
+                ++generated;
+                waitMs(timer.get(), begin + (i + 1) * std::clamp(dt, 4., 100.) / c.factor - milliseconds());
+            }
+        }
+        if (!stop.stop_requested() && !host.pause) {
+            present(count - 1);
+        }
+#ifdef CHI_VULKAN
+        if (vk) {
+            vk->finishGroup();
+        }
+#endif
+        surface->visible = true;
+        clip.update(hwnd, output, c, overlay, ow, oh);
+        ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
+        have = true;
+        ++sequence;
+        ++frames;
+        auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
+        double now = milliseconds();
+        auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
+            frames, generated, now - started, cudaWall, std::move(dispatch));
+        if (now - statsAt >= 250) {
+            chihayaStats(d.get(), overlay, c, renderer, report, intervals);
+            statsAt = now;
+        }
+        publish(host, std::move(report));
+    }
+    clip.restore();
+    if (dx12) {
+        dx12->finish();
+    }
+    ctx->ClearState();
+    ctx->Flush();
+}
+// 仅诊断输出读回到 CPU。实际游戏和探针的呈现始终读取 GPU 槽位。
+static Json rtReadback(ID3D11Device *d, ID3D11DeviceContext *ctx, ID3D11Texture2D *source,
+    const fs::path &path, const std::vector<unsigned char> *expected = nullptr, unsigned pitch = 0) {
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    ctx->CopyResource(staging.get(), source);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+    std::vector<unsigned char> rgba(size_t(desc.Width) * desc.Height * 4);
+    size_t mismatch = 0, alpha = 0;
+    std::ofstream file;
+    if (!path.empty()) {
+        file.open(path, std::ios::binary);
+        if (!file) {
+            ctx->Unmap(staging.get(), 0);
+            throw std::runtime_error("Chihaya probe image output unavailable");
+        }
+        file << "P6\n" << desc.Width << ' ' << desc.Height << "\n255\n";
+    }
+    for (UINT y = 0; y < desc.Height; ++y) {
+        auto row = static_cast<const unsigned char *>(mapped.pData) + size_t(y) * mapped.RowPitch;
+        for (UINT x = 0; x < desc.Width; ++x) {
+            auto p = row + size_t(x) * 4;
+            auto index = (size_t(y) * desc.Width + x) * 4;
+            rgba[index] = p[2];
+            rgba[index + 1] = p[1];
+            rgba[index + 2] = p[0];
+            rgba[index + 3] = p[3];
+            if (file) {
+                file.write(reinterpret_cast<const char *>(rgba.data() + index), 3);
+            }
+            if (p[3] != 255) {
+                ++alpha;
+            }
+            if (expected) {
+                for (int ci = 0; ci < 4; ++ci) {
+                    if (p[ci] != (*expected)[size_t(y) * pitch + size_t(x) * 4 + ci]) {
+                        ++mismatch;
+                    }
+                }
+            }
+        }
+    }
+    ctx->Unmap(staging.get(), 0);
+    Json report{{"rgba_sha256", sha256(std::string_view(reinterpret_cast<const char *>(rgba.data()), rgba.size()))},
+        {"alpha_not_255", alpha}, {"diagnostic_readback", true}, {"row_pitch", mapped.RowPitch}};
+    report["source_mismatch_bytes"] = nullptr;
+    if (expected) {
+        report["source_mismatch_bytes"] = mismatch;
+    }
+    if (!path.empty()) {
+        report["image"] = utf8(path.wstring());
+    }
+    return report;
+}
+int chihayaInteropProbe(const Json &request) {
+    try {
+        auto model = request.at("model").get<std::string>();
+        int w = request.value("width", 352), h = request.value("height", 224);
+        int iterations = request.value("iterations", 2);
+        if (w < 32 || h < 32 || w > 2560 || h > 1440 || iterations < 1 || iterations > 64) {
+            throw std::runtime_error("Chihaya probe dimensions or iteration count");
+        }
+        Config c(Json{{"fg", false}, {"filter", 1}});
+        c.implementationStandard = request.value("standard", 2147483647);
+        c.model = model;
+        c.factor = request.value("factor", 2);
+        c.rtUpscale = request.value("scale", 1);
+        c.rtGraph = request.value("graph", "");
+        c.rtSrWeights = request.value("sr_weights", "base");
+        c.renderer = request.value("renderer", "dx11");
+        c.plusOptimizations = request.value("plus", false);
+        c.nosync = true;
+        c.vrr = false;
+        c.osd = 0;
+        c.independent = false;
+        c.ratio = 0;
+        com_ptr<IDXGIFactory2> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+        com_ptr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 gpu{};
+        for (UINT i = 0;; ++i) {
+            com_ptr<IDXGIAdapter1> candidate;
+            if (factory->EnumAdapters1(i, candidate.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_ADAPTER_DESC1 desc{};
+            check(candidate->GetDesc1(&desc));
+            if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                adapter = candidate;
+                gpu = desc;
+                break;
+            }
+        }
+        if (!adapter) {
+            throw std::runtime_error("Chihaya probe NVIDIA adapter unavailable");
+        }
+        auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+        if (q.scale != 1 && q.scale != 2) {
+            throw std::runtime_error("Chihaya probe scale");
+        }
+        int ow = w * q.scale, oh = h * q.scale;
+        com_ptr<ID3D11Device> d;
+        com_ptr<ID3D11DeviceContext> ctx;
+        check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+        struct Window {
+            HWND hwnd{};
+            ~Window() {
+                if (hwnd) {
+                    DestroyWindow(hwnd);
+                }
+            }
+        } window;
+        window.hwnd = CreateWindowExW(0, L"STATIC", L"Chihaya GPU interop probe", WS_OVERLAPPEDWINDOW,
+            0, 0, 400, 300, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!window.hwnd) {
+            throw std::runtime_error("Chihaya probe window unavailable");
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = 384;
+        desc.Height = 256;
+        desc.Format = bgra;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        com_ptr<IDXGISwapChain1> chain;
+        Image screen{384, 256};
+        std::unique_ptr<Render12> dx12;
+#ifdef CHI_VULKAN
+        std::unique_ptr<ChihayaVulkan> vk;
+#endif
+        if (c.renderer == "dx11") {
+            check(factory->CreateSwapChainForHwnd(d.get(), window.hwnd, &desc, nullptr, nullptr, chain.put()));
+            check(chain->GetBuffer(0, IID_PPV_ARGS(screen.texture.put())));
+            check(d->CreateRenderTargetView(screen.texture.get(), nullptr, screen.target.put()));
+        } else if (c.renderer == "dx11-enhanced") {
+            dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), window.hwnd, desc, ow, oh, c);
+            chain = dx12->chain;
+        } else if (c.renderer == "dx12") {
+            dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), window.hwnd, desc, ow, oh, c);
+            chain = dx12->chain;
+        } else if (c.renderer == "vulkan") {
+#ifdef CHI_VULKAN
+            vk = std::make_unique<ChihayaVulkan>(window.hwnd, q.adapterLuid, ow, oh, false, 0.f);
+#else
+            throw std::runtime_error("Chihaya Vulkan unavailable at build time");
+#endif
+        } else {
+            throw std::runtime_error("Chihaya probe renderer");
+        }
+        Image inputTextures[] = {image(d.get(), w, h), image(d.get(), w, h)};
+        Image outputTextures[4];
+        std::array<ChihayaCudaImage, 2> input{};
+        std::array<ChihayaCudaImage, 4> output{};
+        for (int i = 0; i < 2; ++i) {
+            input[i].texture = inputTextures[i].texture.get();
+            input[i].width = w;
+            input[i].height = h;
+        }
+#ifdef CHI_VULKAN
+        if (vk) {
+            output = vk->outputs();
+        } else {
+#endif
+            for (int i = 0; i < 4; ++i) {
+                outputTextures[i] = image(d.get(), ow, oh, true);
+                output[i].texture = outputTextures[i].texture.get();
+                output[i].width = ow;
+                output[i].height = oh;
+            }
+#ifdef CHI_VULKAN
+        }
+#endif
+        RtSession session;
+        session.create(q);
+        int count = chihayaCudaOutputCount(session.value);
+        auto scaling = pipeline(d.get(), c, ow, oh, screen.w, screen.h);
+        Overlay overlay;
+        overlay.rawW = w;
+        overlay.rawH = h;
+        overlay.crop = {0, 0, w, h};
+        unsigned pitch = unsigned(w) * 4 + 32;
+        std::vector<unsigned char> pixels(size_t(pitch) * h);
+        Json samples = Json::array();
+        fs::path imageDir = wide(request.value("image_dir", ""));
+        if (!imageDir.empty()) {
+            fs::create_directories(imageDir);
+        }
+        for (int n = 0; n < iterations; ++n) {
+            for (int i = 0; i < 2; ++i) {
+                for (int y = 0; y < h; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        auto p = pixels.data() + size_t(y) * pitch + size_t(x) * 4;
+                        p[0] = static_cast<unsigned char>((x * 7 + y + n * 11 + i * 9) & 255);
+                        p[1] = static_cast<unsigned char>((x + y * 3 + n * 5 + i * 13) & 255);
+                        p[2] = static_cast<unsigned char>((x * 2 + y * 5 + n * 7 + i * 17) & 255);
+                        p[3] = 255;
+                    }
+                }
+                ctx->UpdateSubresource(inputTextures[i].texture.get(), 0, nullptr, pixels.data(), pitch, 0);
+            }
+            auto actual = input;
+            if (n == 0) {
+                actual[0] = actual[1];
+            }
+            ChihayaCudaSync sync;
+#ifdef CHI_VULKAN
+            if (vk) {
+                sync = vk->beginGroup();
+            }
+#endif
+            std::string error;
+            double begin = milliseconds();
+            if (!chihayaCudaProcess(session.value, actual, output, count, n, true, sync, error)) {
+                throw std::runtime_error("Chihaya CUDA " + error);
+            }
+            double wall = milliseconds() - begin;
+            int first = 0;
+            if (n == 0) {
+                first = count - 1;
+            }
+            for (int i = first; i < count; ++i) {
+#ifdef CHI_VULKAN
+                if (vk) {
+                    vk->present(i);
+                    continue;
+                }
+#endif
+                if (dx12) {
+                    dx12->input(outputTextures[i].texture.get());
+                    dx12->output(false, overlay, window.hwnd, true);
+                } else {
+                    draw(ctx.get(), scaling, outputTextures[i], screen);
+                }
+                check(chain->Present(0, 0));
+            }
+#ifdef CHI_VULKAN
+            if (vk) {
+                vk->finishGroup();
+            }
+#endif
+            auto sample = Json::parse(chihayaCudaDispatch(session.value));
+            sample["wall_ms"] = wall;
+            sample["presented_slots"] = count - first;
+            sample["first_frame_endpoint_only"] = n == 0;
+            sample["reset"] = true;
+            sample["output_checks"] = Json::array();
+            if (c.renderer != "vulkan") {
+                for (int i = 0; i < count; ++i) {
+                    fs::path path;
+                    if (!imageDir.empty()) {
+                        path = imageDir / ("pair-" + std::to_string(n) + "-slot-" + std::to_string(i) + ".ppm");
+                    }
+                    const std::vector<unsigned char> *expected = nullptr;
+                    if (q.scale == 1 && i == count - 1) {
+                        expected = &pixels;
+                    }
+                    auto check = rtReadback(d.get(), ctx.get(), outputTextures[i].texture.get(), path, expected, pitch);
+                    sample["output_checks"].push_back(check);
+                    if (check.at("alpha_not_255") != 0 || (expected && check.at("source_mismatch_bytes") != 0)) {
+                        throw std::runtime_error("Chihaya probe output alpha/BGRA/row pitch mismatch");
+                    }
+                }
+            } else {
+                sample["diagnostic_readback"] = "Vulkan image export unavailable";
+            }
+            samples.push_back(std::move(sample));
+            chihayaCudaReset(session.value);
+        }
+        if (dx12) {
+            dx12->finish();
+        }
+        std::cout << Json{{"ok", true}, {"scope", "new synthetic GPU texture interoperability"},
+            {"renderer", c.renderer}, {"model", model}, {"width", w}, {"height", h},
+            {"scale", q.scale}, {"factor", q.factor}, {"queue", 1}, {"compute_api", "CUDA"},
+            {"cpu_pixel_transfer_in_render_path", false}, {"player_experience_verified", false},
+            {"samples", samples}}.dump() << std::endl;
+        return 0;
+    } catch (const std::exception &e) {
+        std::cout << Json{{"ok", false}, {"error", e.what()}}.dump() << std::endl;
+        return 1;
+    }
+}
+#endif
 void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+#if defined(CHI_PREVIEW_BUILD)
+    if (useChihayaRenderer(c)) {
+        return renderChihaya(stop, host, hwnd, pid, c);
+    }
+#endif
     // 会话配置归 worker 独占。重建时沿用最近成功提交的算法，按新尺寸和设备重新查调优结果。
     c.tunedUnit = false;
 #ifdef CHI_VULKAN
@@ -1261,7 +2170,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
         int transferImplementation = 0;
-        if (c.implementationStandard == 103 || c.implementationStandard == 2147483647) {
+        if (c.implementationStandard == 103) {
+            transferImplementation = 1;
+        } else if (c.implementationStandard == 2147483647) {
             transferImplementation = 1;
         }
         prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2, transferImplementation);
@@ -1450,6 +2361,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     if (c.fg && !c.frayxel && !c.fsrGenerate) {
         loadGraph();
         if (!tuneFile.empty()) {
+            if (net.draftFsfg) {
+                tuneFile.replace_extension("fsfg-best.yml");
+            }
             try {
                 auto saved = readDocument(tuneFile, 4096);
                 if (saved.contains("unit") && saved["unit"].is_boolean() &&
@@ -1491,14 +2405,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             auto measure = [&] {
                 measuredGpu = false;
                 Meter probe;
+                FsfgTiming *timing = nullptr;
+                if (net.draftFsfg) {
+                    timing = &probe.timing;
+                }
                 double elapsed = 0;
                 for (int i = 0; i < 6 && !stop.stop_requested(); ++i) {
                     double begin = milliseconds();
                     if (native) {
-                        output12->generate(net, 1, c.factor, probe.pair, probe.mid);
+                        output12->generate(net, 1, c.factor, probe.pair, probe.mid, nullptr, true, timing);
                         output12->finish();
+                        if (timing) {
+                            output12->readTimings(probe.pair, probe.mid, nullptr, timing);
+                        }
                     } else {
-                        auto q = sampleGpu(probe, d.get(), ctx.get());
+                        auto q = sampleGpu(probe, d.get(), ctx.get(), timing);
                         ID3D11Query *split = nullptr;
                         if (q) {
                             split = q->split.get();
@@ -1523,10 +2444,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                             Sleep(1);
                         }
                         check(hr);
+                        if (timing) {
+                            sampleGpu(probe, d.get(), ctx.get(), timing, true);
+                        }
+                    }
+                    if (timing && i == 1) {
+                        *timing = {};
                     }
                     if (i >= 2) {
                         elapsed += milliseconds() - begin;
                     }
+                }
+                if (timing) {
+                    measuredGpu = timing->best > 0;
+                    warmupMs = timing->pair;
+                    return timing->best;
                 }
                 if (std::isfinite(probe.pair) && std::isfinite(probe.mid) && probe.pair > 0 && probe.mid > 0) {
                     measuredGpu = true;
@@ -1654,6 +2586,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     auto start = Clock::now(), focus = start, observe = start, lastFrame = start;
     auto timer = frameTimer();
     Cadence cadence;
+    int pacingMode = draftPacer(c, net);
+    EvenPacer even;
     double displayMs = 0, lastArrival = 0, lastPointer = 0;
     DXGI_FRAME_STATISTICS previousStats{};
     const bool direct = native && c.fg && !c.frayxel && !cross && !c.dxgi && !c.hdr && !c.pacer;
@@ -1708,6 +2642,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 output12->commitModel();
             }
             net = std::move(*pendingGraph);
+            pacingMode = draftPacer(next, net);
+            even = {};
             pendingGraph.reset();
             havePair = false;
             meter = {};
@@ -1764,6 +2700,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             }
             paused = false;
             resumeAfter = milliseconds();
+            even = {};
             resetHistory();
             havePair = false;
             previousSubmit = 0;
@@ -1846,25 +2783,48 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         previousSkipped = skipped;
         double arrival = milliseconds();
         double age = std::max(0., arrival - cap.pts);
-        if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
+        bool missing = pacingMode && havePair && dropped > 0 && dt >= 1 && dt <= 150;
+        if (missing) {
+            // 丢弃跨缺口的图像和输出时隙，保留显示时钟及已有的延迟样本。
+            resetHistory();
+            havePair = false;
+            guard.resetTiming();
+        } else if (c.fg && (!havePair || !(dt >= 1 && dt <= 150))) {
             if (havePair) {
                 resetHistory();
             }
             havePair = false;
             guard.resetTiming();
             budget.credit = 0;
-            cadence = {};
+            if (!even.grid) {
+                cadence = {};
+                displayMs = 0;
+            } else {
+                displayMs = even.tick;
+            }
             pastHalf = 0;
             previousStats = {};
-            displayMs = 0;
         }
         double tolerance = 1.;
         if (!c.responsive) {
             tolerance = 1.4;
         }
         double period = guard.sample(dt, dropped) * tolerance;
+        double captureStep = dt;
+        if (c.arrival) {
+            captureStep = arrival - lastArrival;
+        }
+        if (missing) {
+            // 漏采帧不进入下方的插帧分支，仍须按跨过的间隔数估计源帧周期。
+            cadence.push(captureStep / (1. + dropped), arrival - lastArrival);
+        }
+        if (even.grid && !havePair) {
+            even.advance(arrival, captureStep, false, 0);
+        }
         double slept = 0;
         int before = generated;
+        bool missedMid = false;
+        bool probeMid = false;
         bool drain = staged && havePair && recovery.direct(surface, age, dt, dropped);
         surface = 0;
         // FlyHigh 有帧对时需要先判切镜，Frayxel 独立插帧时只对真实帧执行一次重建。
@@ -1895,20 +2855,28 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 factor = recovery.limit(factor);
             }
             if (c.pacer) {
-                double captureDt = dt;
-                if (c.arrival) {
-                    captureDt = arrival - lastArrival;
-                }
-                bool changed = cadence.push(captureDt / (1. + dropped), arrival - lastArrival);
+                bool changed = cadence.push(captureStep / (1. + dropped), arrival - lastArrival);
                 // Use refresh counts, since two presents may span many display ticks.
                 DXGI_FRAME_STATISTICS stats{};
-                if (chain && SUCCEEDED(chain->GetFrameStatistics(&stats))) {
+                HRESULT statsResult = E_FAIL;
+                if (chain) {
+                    statsResult = chain->GetFrameStatistics(&stats);
+                }
+                if (SUCCEEDED(statsResult)) {
                     auto ticks = stats.SyncQPCTime.QuadPart - previousStats.SyncQPCTime.QuadPart;
                     if (previousStats.SyncQPCTime.QuadPart && ticks > 0 &&
                         stats.SyncRefreshCount > previousStats.SyncRefreshCount) {
                         double ms = milliseconds(ticks) / (stats.SyncRefreshCount - previousStats.SyncRefreshCount);
                         if (ms > 0.9 && ms < 90) {
-                            if (displayMs) {
+                            if (pacingMode) {
+                                even.observeDisplay(ms);
+                                even.refresh(arrival, cadence.decoded);
+                                displayMs = even.tick;
+                                if (even.previousTick > 0 && std::abs(even.previousTick / displayMs - 1.) > 0.1) {
+                                    guard.resetTiming();
+                                    pastHalf = 0;
+                                }
+                            } else if (displayMs) {
                                 displayMs = displayMs * 0.8 + ms * 0.2;
                             } else {
                                 displayMs = ms;
@@ -1918,10 +2886,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     previousStats = stats;
                 } else {
                     previousStats = {};
+                    if (pacingMode && FAILED(statsResult)) {
+                        // 不支持统计时沿用原估计，只有设备确实丢失才交回 worker 重建。
+                        if (statsResult == DXGI_ERROR_DEVICE_REMOVED || statsResult == DXGI_ERROR_DEVICE_RESET ||
+                            statsResult == DXGI_ERROR_DEVICE_HUNG) {
+                            throw std::runtime_error("engine.lost");
+                        }
+                    }
                 }
                 factor = 1;
-                if (!changed) {
+                if (!changed || even.grid) {
                     factor = autoFactor(cadence.budgetMs(), displayMs, std::min(hz, target), meter.pair, meter.mid);
+                    if (pacingMode && even.probeDue(arrival, factor, cadence.budgetMs(), std::min(hz, target))) {
+                        probeMid = true;
+                        factor = 2;
+                    }
                 }
                 if (displayMs > 0 && c.halfFast) {
                     double ticks = cadence.budgetMs() / displayMs;
@@ -1944,6 +2923,24 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     if (meter.pair > refresh) {
                         net.pairSlices = 2;
                     }
+                }
+                if (pacingMode && c.evenSource) {
+                    if (even.vote(cadence, factor, target, hz)) {
+                        guard.resetTiming();
+                    }
+                    if (even.grid) {
+                        double mid = meter.mid;
+                        if (!(mid > 0)) {
+                            mid = 3;
+                        }
+                        double work = meter.pair + mid;
+                        if (!even.advance(arrival, captureStep, true, work)) {
+                            factor = 1;
+                        }
+                    }
+                }
+                if (pacingMode) {
+                    factor = std::max(1, factor - even.penalty - even.strainPenalty);
                 }
                 pacedFactor = factor;
             } else if (c.adaptive) {
@@ -1995,14 +2992,54 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             if (c.autoSpread) {
                 spread = std::clamp(1. - (age + meter.mid) / interval, .5, 1.);
             }
-            bool sample = factor > 1 && pairSamples++ % 5 == 0;
+            double endAt = even.stamp + even.delay;
+            double slots[4]{};
+            if (even.grid && factor > 1) {
+                // 本机相位是固定的 i / factor。先排除过期时隙，仍须用第一相位建立后续相位的帧对。
+                double mid = meter.mid;
+                if (!(mid > 0)) {
+                    mid = 3;
+                }
+                double ready = milliseconds() + meter.pair + mid;
+                int available = 0;
+                for (int i = 1; i < factor; ++i) {
+                    double startAt = endAt - captureStep * (factor - i) / factor;
+                    double at = even.slot(startAt, even.tick);
+                    if (at >= endAt) {
+                        break;
+                    }
+                    if (at >= ready) {
+                        slots[i] = at;
+                        ++available;
+                    }
+                }
+                if (!available) {
+                    if (even.delayTarget > even.delay + 1.) {
+                        even.exemptUntil = std::max(even.exemptUntil, arrival + even.delay + 2 * cadence.decoded);
+                    }
+                    factor = 1;
+                }
+            }
+            bool sample = factor > 1 && (probeMid || pairSamples++ % 5 == 0);
             for (int i = 1; i < factor; ++i) {
                 double due = interval * i * spread / factor;
-                double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
-                if (i > 1 && work > interval * i / factor) {
+                if (even.grid && i > 1 && slots[i] < milliseconds()) {
+                    if (slots[i] > 0) {
+                        missedMid = true;
+                    }
                     continue;
                 }
-                if (work + age > period * 1.1) {
+                double work = std::chrono::duration<double, std::milli>(Clock::now() - now).count();
+                if (!even.grid && i > 1 && work > interval * i / factor) {
+                    if (pacingMode) {
+                        missedMid = true;
+                    }
+                    continue;
+                }
+                if (!even.grid && work + age > period * 1.1) {
+                    if (pacingMode && generated > before) {
+                        missedMid = true;
+                    }
                     if (generated == before) {
                         ++guard.bypassed;
                     }
@@ -2010,8 +3047,12 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
                 FrameTime *query = nullptr;
                 ID3D11Query *split = nullptr;
+                FsfgTiming *timing = nullptr;
+                if (net.draftFsfg) {
+                    timing = &meter.timing;
+                }
                 if (!native && sample && (i == 1 || (i == 2 && net.linear))) {
-                    query = sampleGpu(meter, d.get(), ctx.get());
+                    query = sampleGpu(meter, d.get(), ctx.get(), timing);
                     if (query) {
                         query->extra = i == 2;
                         if (query->extra) {
@@ -2022,7 +3063,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     }
                 }
                 if (native && !c.fsrGenerate) {
-                    output12->generate(net, i, factor, meter.pair, meter.mid, &meter.extra, sample);
+                    output12->generate(net, i, factor, meter.pair, meter.mid, &meter.extra, sample, timing);
                 } else if (!native) {
                     interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(),
                                 middle.target.get(), a.w, a.h, i, factor, split);
@@ -2035,11 +3076,40 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (inactive() || stop.stop_requested()) {
                     break;
                 }
+                if (even.grid) {
+                    double wait = milliseconds();
+                    if (wait >= endAt) {
+                        missedMid = true;
+                        break;
+                    }
+                    if (!slots[i]) {
+                        continue;
+                    }
+                    waitMs(timer.get(), slots[i] - wait);
+                    slept += milliseconds() - wait;
+                    if (inactive() || stop.stop_requested()) {
+                        break;
+                    }
+                    if (milliseconds() >= endAt) {
+                        missedMid = true;
+                        break;
+                    }
+                }
                 present(middle);
+                if (pacingMode) {
+                    if (probeMid) {
+                        even.probeSubmitted(previousSubmit);
+                    }
+                    even.control(previousSubmit, presentTimes.back(), missedMid);
+                    missedMid = false;
+                }
                 if (i == 1 && net.pairSlices > 1) {
                     ++pairsSliced;
                 }
                 ++generated;
+                if (even.grid) {
+                    continue;
+                }
                 // Space phases within the source interval without accumulating delay.
                 if (c.responsive) {
                     due -= age;
@@ -2054,7 +3124,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             continue;
         }
         if (!c.captureOnly && presentReal) {
+            if (pacingMode) {
+                pacedFactor = generated - before + 1;
+            }
+            if (even.grid && generated > before) {
+                double wait = milliseconds();
+                waitMs(timer.get(), even.stamp + even.delay - wait);
+                slept += milliseconds() - wait;
+                if (inactive() || stop.stop_requested()) {
+                    continue;
+                }
+            }
             present(a);
+            if (pacingMode) {
+                even.control(previousSubmit, presentTimes.back(), missedMid);
+            }
         }
         // 主动等待与实际工作分开统计。只捕获时没有渲染工作。
         double cost = 0;
@@ -2134,6 +3218,8 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 int old = std::exchange(motion.internal, nextSize);
                 try {
                     loadGraph();
+                    pacingMode = draftPacer(motion, net);
+                    even = {};
                     ++adjustments;
                 } catch (...) {
                     motion.internal = old;
@@ -2323,9 +3409,17 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                    {"source_ms", cadence.budgetMs()},
                                    {"pair_ms", meter.pair},
                                    {"mid_ms", meter.mid}};
+                if (pacingMode) {
+                    report["pacer"]["dispatch"] = pacingMode;
+                    report["pacer"]["even_grid"] = even.grid;
+                    report["pacer"]["delay_ms"] = even.delay;
+                    report["pacer"]["penalty"] = even.penalty;
+                    report["pacer"]["strain_penalty"] = even.strainPenalty;
+                }
             }
             if (c.frayxel) {
-                report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes());
+                report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes(),
+                                                      output12->frayxelBalancedActive());
                 report["generation"]["input_path"] = output12->frayxelInput();
             } else if (c.fsrGenerate) {
                 report["generation"] = {{"model", "fsr3"}, {"width", a.w}, {"height", a.h}, {"factor", 2}};
@@ -2358,6 +3452,35 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"contrail", net.trajectory},
                                             {"blend", blendName(c)},
                                             {"linear", net.linear}};
+                if (net.draftFsfg && c.implementationStandard == 2147483647 && c.model == net.model) {
+                    report["generation"]["dropped"] = c.droppedOptions;
+                    if (c.staticHud && c.anchor != "off") {
+                        report["generation"]["anchor"] = "off";
+                        report["generation"]["dropped"].push_back(
+                            {{"option", "static_protection.anchor"},
+                             {"needs", Json::array({"four-channel pair motion (flow or flowf)"})}});
+                    }
+                    if (net.hudWords) {
+                        report["generation"]["hud_bitplane_bytes"] = net.hudWords * 4;
+                    }
+                    if (net.pinWords) {
+                        report["generation"]["lite_pin_bytes"] = net.pinWords * 4;
+                    }
+                    report["gpu_timing_valid"] = meter.timing.valid;
+                    report["gpu_timing_invalid"] = meter.timing.invalid;
+                    if (!meter.extra) {
+                        report["gpu_extra_ms"] = nullptr;
+                    }
+                    if (!meter.pair || !meter.mid) {
+                        for (auto key : {"gpu_pair_ms", "gpu_mid_ms", "pair_ms", "mid_ms"}) {
+                            report[key] = nullptr;
+                        }
+                        if (report["pacer"].is_object()) {
+                            report["pacer"]["pair_ms"] = nullptr;
+                            report["pacer"]["mid_ms"] = nullptr;
+                        }
+                    }
+                }
                 if (net.model == "fsfg-lite") {
                     int nodes = 0;
                     int spatial = 0;
@@ -2387,7 +3510,11 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     int direct = 0;
                     int direct2d = 0;
                     int rows = 0;
+                    int blocks = 0;
                     for (const auto &step : net.plan) {
+                        if (step.shader == baseBlockKernel) {
+                            ++blocks;
+                        }
                         if (step.shader == baseX8Kernel) {
                             ++nodes;
                         }
@@ -2405,6 +3532,19 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     report["generation"]["base_direct_lds_nodes"] = direct;
                     report["generation"]["base_direct_lds_2d_nodes"] = direct2d;
                     report["generation"]["base_direct_lds_rows_nodes"] = rows;
+                    if (blocks > 0) {
+                        report["generation"]["base_block_nodes"] = blocks;
+                    }
+                }
+                if (net.draftHead) {
+                    report["generation"]["draft_head5"] = net.draftHead;
+                }
+                if (net.draftPacked) {
+                    report["generation"]["draft_packed"] = net.draftPacked;
+                }
+                if (net.draftScratch) {
+                    report["generation"]["draft_scratch"] = net.draftScratch;
+                    report["generation"]["scratch_saved_bytes"] = net.scratchSavedBytes;
                 }
                 if (net.model == "fsfg-pro") {
                     int nodes = 0;

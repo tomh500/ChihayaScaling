@@ -228,11 +228,43 @@ void __cdecl onStatus(int state, HWND, int w, int h, int ow, int oh, bool, float
     }
 }
 
+// WGC 的后续进度回调不能覆盖尚未交给消息线程的首个错误。
+void __cdecl onLsfg4WgcStatus(int state, HWND, int w, int h, int ow, int oh, bool, float, int error) {
+    std::lock_guard lock(reportMutex);
+    if (lastReport.error) {
+        return;
+    }
+    Report next{state, w, h, ow, oh, error};
+    if (next != lastReport) {
+        lastReport = next;
+        reportChanged.store(true, std::memory_order_release);
+    }
+}
+
+// 每个子进程只承载一个会话。两次取快照之间的 1 -> 2 不能丢掉背景窗重排请求。
+bool backdropPending = false;
+void __cdecl onLsfg4DxgiStatus(int state, HWND, int w, int h, int ow, int oh, bool, float, int error) {
+    std::lock_guard lock(reportMutex);
+    Report next{state, w, h, ow, oh, error};
+    if (next == lastReport) {
+        return;
+    }
+    if (state == 1) {
+        backdropPending = true;
+    }
+    lastReport = next;
+    reportChanged.store(true, std::memory_order_release);
+}
+
 // 只有消息线程读取快照。读写双方都在锁内更新标志，避免清掉刚到的回调。
-void readReport(Report& snapshot) {
+void readReport(Report& snapshot, bool* arrange = nullptr) {
     if (reportChanged.load(std::memory_order_acquire)) {
         std::lock_guard lock(reportMutex);
         snapshot = lastReport;
+        if (arrange && backdropPending) {
+            *arrange = true;
+            backdropPending = false;
+        }
         reportChanged.store(false, std::memory_order_relaxed);
     }
 }
@@ -264,8 +296,26 @@ struct Channel {
     std::atomic<int> result{-1}, state{-1}, width{}, height{}, outWidth{}, outHeight{};
     // 1/2: Activate；3/4: UnInit；5/6: FreeLibrary；7/8: COM 公寓关闭前后。
     std::atomic<int> shutdownStage{};
+    int resumeBackdrop{};
+    int wgcReports{};
+    std::atomic<unsigned> reportSequence{};
 };
 static_assert(std::atomic<int>::is_always_lock_free && std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<unsigned>::is_always_lock_free);
+
+// 状态码可以连续不变。单写者用奇数标记写入中，父进程遇到半份报告就等下一轮。
+bool readWgcReport(const Channel& c, Report& r) {
+    unsigned before = c.reportSequence.load();
+    if (before & 1) {
+        return false;
+    }
+    Report next{c.state, c.width, c.height, c.outWidth, c.outHeight};
+    if (before != c.reportSequence.load()) {
+        return false;
+    }
+    r = next;
+    return true;
+}
 
 // 仅记录预览 LSFG4 首次实际调用的数值，不把会话计数误当作画质证据。
 void reportLsfg4Settings(int& diagnostic, int model, int capture, int mode, int sync, int factor, int flow,
@@ -367,7 +417,27 @@ int hostSession(Channel& c) {
     auto refresh = entry<float(__cdecl*)()>(dll, "GetDwmRefreshRate");
     MSG pending{};
     PeekMessageW(&pending, nullptr, 0, 0, PM_NOREMOVE);
-    if (!init(onStatus)) {
+    auto callback = onStatus;
+    bool wgcReports = false;
+    if (c.resumeBackdrop == 1) {
+        if (modern) {
+            if (nativeModel == 1) {
+                if (capture == 1) {
+                    callback = onLsfg4DxgiStatus;
+                }
+            }
+        }
+    } else if (c.wgcReports == 1) {
+        if (modern) {
+            if (nativeModel == 1) {
+                if (capture == 0) {
+                    callback = onLsfg4WgcStatus;
+                    wgcReports = true;
+                }
+            }
+        }
+    }
+    if (!init(callback)) {
         return InitFailed;
     }
     struct Session {
@@ -402,12 +472,22 @@ int hostSession(Channel& c) {
     }
     while (!c.stop && alive(hwnd, c.pid)) {
         MSG msg{};
-        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        int count = 0;
+        while ((!wgcReports || count < 32) && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) {
                 return Ok;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            if (wgcReports) {
+                ++count;
+                if (c.stop) {
+                    break;
+                }
+            }
+        }
+        if (wgcReports && (c.stop || WaitForSingleObject(parentHandle, 0) != WAIT_TIMEOUT || !alive(hwnd, c.pid))) {
+            break;
         }
         if (!started || hidden != c.hide) {
             hidden = c.hide;
@@ -460,6 +540,7 @@ int hostSession(Channel& c) {
             {
                 std::lock_guard lock(reportMutex);
                 lastReport = {};
+                backdropPending = false;
                 reportChanged.store(false, std::memory_order_relaxed);
             }
             if (!alive(hwnd, c.pid) || c.stop) {
@@ -477,7 +558,11 @@ int hostSession(Channel& c) {
             deadline = GetTickCount64() + 8000;
             c.state = 0;
         }
-        readReport(r);
+        if (callback == onLsfg4DxgiStatus) {
+            readReport(r, &arrangeBackdrop);
+        } else {
+            readReport(r);
+        }
         {
             if (r.error || (r.status < 0 && GetTickCount64() > deadline)) {
                 return InitFailed;
@@ -496,12 +581,21 @@ int hostSession(Channel& c) {
             }
             if (r.status >= 1 && previous != r) {
                 previous = r;
+                if (wgcReports) {
+                    ++c.reportSequence;
+                }
                 c.width = r.width;
                 c.height = r.height;
                 c.outWidth = r.outWidth;
                 c.outHeight = r.outHeight;
                 c.state = r.status;
+                if (wgcReports) {
+                    ++c.reportSequence;
+                }
             }
+        }
+        if (wgcReports && count == 32) {
+            continue;
         }
         // 父进程退出和窗口消息共用一次等待，保留轮询停止请求的超时上限。
         DWORD wake = MsgWaitForMultipleObjects(1, &parentHandle, FALSE, 30, QS_ALLINPUT);
@@ -511,6 +605,14 @@ int hostSession(Channel& c) {
     }
     // 主动结束时先关闭输出。Fast 模式仍可能有呈现回调在途，直接 UnInit 偶发异常退出。
     // 只在本子进程中泵消息，等待有上限，父进程仍保留超时回收。
+    if (wgcReports && started && c.stop) {
+        // 停止可能跳过本轮 readReport。按已收到的最新状态决定是否再切换输出。
+        readReport(previous);
+        if (previous.error) {
+            return InitFailed;
+        }
+        r = previous;
+    }
     if (started && c.stop && alive(hwnd, c.pid) && previous.status == 2) {
         c.shutdownStage = 1;
         activate(hwnd);
@@ -518,13 +620,28 @@ int hostSession(Channel& c) {
         auto until = GetTickCount64() + 900;
         while (GetTickCount64() < until) {
             MSG msg{};
+            int count = 0;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (wgcReports && (msg.message == WM_QUIT || GetTickCount64() >= until)) {
+                    return Ok;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+                if (wgcReports && ++count == 32) {
+                    break;
+                }
             }
             readReport(r);
             if (r.status <= 0) {
                 break;
+            }
+            if (wgcReports) {
+                if (WaitForSingleObject(parentHandle, 0) != WAIT_TIMEOUT) {
+                    break;
+                }
+                if (count == 32) {
+                    continue;
+                }
             }
             MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
         }
@@ -718,7 +835,7 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 c.model = 3;
             }
         }
-        if (cfg->implementationStandard == 103 || cfg->implementationStandard == 2147483647) {
+        if (cfg->implementationStandard == 103) {
             if (cfg->model == "lsfg") {
                 if (cfg->fg) {
                     c.dllLifetime = 1;
@@ -727,6 +844,22 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
                 if (cfg->fg) {
                     c.dllLifetime = 1;
                     c.settingsDiagnostic = 1;
+                }
+            }
+        } else if (cfg->implementationStandard == 2147483647) {
+            if (cfg->model == "lsfg") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                }
+            } else if (cfg->model == "lsfg4") {
+                if (cfg->fg) {
+                    c.dllLifetime = 1;
+                    c.settingsDiagnostic = 1;
+                    if (cfg->dxgi) {
+                        c.resumeBackdrop = 1;
+                    } else {
+                        c.wgcReports = 1;
+                    }
                 }
             }
         }
@@ -812,7 +945,14 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
             hidden = requested;
             c.hide = hidden;
         }
-        Report r{c.state, c.width, c.height, c.outWidth, c.outHeight};
+        Report r;
+        if (c.wgcReports == 1) {
+            if (!readWgcReport(c, r)) {
+                continue;
+            }
+        } else {
+            r = Report{c.state, c.width, c.height, c.outWidth, c.outHeight};
+        }
         auto now = GetTickCount64();
         if (r.status < 0 || (r == previous && (r.status == 0 || now - lastSample < 500))) {
             continue;

@@ -45,6 +45,7 @@ if(channel_id GREATER 1)
 endif()
 set_source_files_properties(global.cpp PROPERTIES COMPILE_DEFINITIONS
   "CHI_BRANCH_ID=${branch_id};CHI_CHANNEL_ID=${channel_id};CHI_BRANCH_NAME=\"${branch}\";CHI_REVISION=\"${revision}\";CHI_RELEASE_TEXT=\"${PROJECT_VERSION}\";DISPLAY_VERSION=\"${PROJECT_VERSION}\"")
+# CUDA rendering currently belongs to the Windows VS target; Linux keeps its native path.
 find_program(CHI_GLSLANG NAMES glslangValidator glslang)
 set(filters_default OFF)
 if(CHI_GLSLANG)

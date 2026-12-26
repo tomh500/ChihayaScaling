@@ -118,7 +118,7 @@ com_ptr<ID3D11Buffer> buffer(ID3D11Device *d, UINT bytes, UINT flags, const void
     check(d->CreateBuffer(&desc, source, result.put()));
     return result;
 }
-com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = IDR_GENERATION) {
+com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = IDR_GENERATION, bool litePin = false) {
     auto res = FindResourceW(nullptr, MAKEINTRESOURCEW(resource), RT_RCDATA);
     com_ptr<ID3DBlob> code, errors;
     const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
@@ -127,6 +127,10 @@ com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = ID
     if (pixel) {
         defines = options;
         target = "ps_5_0";
+    }
+    const D3D_SHADER_MACRO pinOptions[] = {{"OUTPUT_PIXEL", "1"}, {"FSFG_LITE_PIN", "1"}, {nullptr, nullptr}};
+    if (litePin && pixel) {
+        defines = pinOptions;
     }
     check(D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), name, defines, nullptr,
                      name, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
@@ -292,6 +296,20 @@ void selectKernel(Network &net, int mode) {
     net.r3TileMode = 0;
     auto select = [&](Dispatch &step) {
         const auto &p = step.constants;
+        if (step.candidate == baseBlockKernel) {
+            step.shader = mode;
+            step.x = (p.w + 31) / 32;
+            step.y = (p.h + 7) / 8;
+            step.z = (p.count + 3) / 4;
+            if (mode == unitStrideKernel) {
+                step.shader = baseBlockKernel;
+                step.x = (p.w + 7) / 8;
+                step.z = (p.count + 15) / 16;
+            } else if (mode == plusKernel) {
+                step.y = (p.h + 3) / 4;
+            }
+            return;
+        }
         if (step.candidate == proDirectLds2dKernel) {
             step.shader = mode;
             step.x = (p.w + 31) / 32;
@@ -494,7 +512,7 @@ void selectKernel(Network &net, int mode) {
                    step.shader != baseX8Kernel && step.shader != liteEnhancedKernel &&
                    step.shader != liteDx12Kernel && step.shader != baseDirectLdsKernel &&
                    step.shader != baseDirectLds2dKernel && step.shader != baseDirectLdsRowsKernel &&
-                   step.shader != proDirectLds2dKernel) {
+                   step.shader != proDirectLds2dKernel && step.shader != baseBlockKernel) {
             net.plusNodes += step.shader == plusKernel || (step.candidate && step.shader == step.candidate);
         }
         net.r3Row4Nodes += step.shader == r3Row4Kernel;
@@ -734,6 +752,52 @@ static int packR3Row4(std::vector<float> &weights, int base, int inputs, int out
     return start;
 }
 
+// 校验实际参与建图的字节，避免重读文件时恰好遇到模型更新。
+static Json readDraftJson(const fs::path &path, std::string &hash) {
+    auto size = fs::file_size(path);
+    valid(size < 1024 * 1024);
+    std::string data(size, '\0');
+    std::ifstream input(path, std::ios::binary);
+    valid(bool(input.read(data.data(), std::streamsize(size))));
+    hash = sha256(data);
+    return Json::parse(data);
+}
+
+static int draftFsfgMode(const Config &cfg, std::string_view raw, const std::string &graphHash,
+                         const std::string &manifestHash) {
+    int model = 0;
+    if (cfg.model == "fsfg-lite") {
+        if (sha256(raw) == "50B8F939136218649D5FD876FBB2D656529AADC1AEA6A6EB31DD86A35CDAA488" &&
+            graphHash == "DB52A0BC7EFD62FB97735815DD8D0E8609C81EE342A9BF2583FC1C07738F8E5F" &&
+            manifestHash == "D2B113F20F54D0B96834737F0B2AB612AABBA320BDD14CC2AAEFA5EA70467161") {
+            model = 1;
+        }
+    } else if (cfg.model == "fsfg-base") {
+        if (sha256(raw) == "8E31A2B9B16C6C2A0DC1A5C78BD37ABE0F18E4529288DBC4FCF214E27C5EA78C" &&
+            graphHash == "AF88832FBA64386492A8559FC6B6D4D5486677D958DEB87A4F4B7FF8D8FD9835" &&
+            manifestHash == "9D20259B14C328FC857668DD207C536B6BB74BF6C091E45583019A437AE4533E") {
+            model = 2;
+        }
+    } else if (cfg.model == "fsfg-pro") {
+        if (sha256(raw) == "C74702BAB39A9C66FAA2A6A9D6960DEC6257C0C3C7FD3B1A09F8725259F7AD16" &&
+            graphHash == "D79AC2B424E6A6C33C2076C3E06EAAF9528B461C9B3266DA038584F4FCBC342F" &&
+            manifestHash == "F5412D6D37DFFA81B7D0FEA8C95B8902A756A8A40B5C74FA9D7E5EA25A59C17A") {
+            model = 3;
+        }
+    }
+    if (!model) {
+        return 0;
+    }
+    if (cfg.renderer == "dx11") {
+        return 10 + model;
+    } else if (cfg.renderer == "dx11-enhanced") {
+        return 20 + model;
+    } else if (cfg.renderer == "dx12") {
+        return 30 + model;
+    }
+    return 0;
+}
+
 static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config &cfg, fs::path path,
                             const DXGI_ADAPTER_DESC1 *gpu) {
     const bool flux = isFsfg(cfg.model);
@@ -741,12 +805,32 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     if (flux || cfg.model == "flyhighfg2" || cfg.model == "flyhighfg2s") {
         path /= cfg.model;
     }
-    auto graph = readJson(path / "graph.json");
+    std::string graphHash, manifestHash;
+    bool draft = false;
+    if (cfg.implementationStandard == 2147483647 && cfg.fg && !cfg.frayxel && !cfg.fsrGenerate) {
+        if (cfg.model == "fsfg-lite") {
+            draft = true;
+        } else if (cfg.model == "fsfg-base") {
+            draft = true;
+        } else if (cfg.model == "fsfg-pro") {
+            draft = true;
+        }
+    }
+    Json graph;
+    if (draft) {
+        graph = readDraftJson(path / "graph.json", graphHash);
+    } else {
+        graph = readJson(path / "graph.json");
+    }
     Json manifest;
     auto binary = path / "flyhighfg.bin";
     int n = 0;
     if (flux) {
-        manifest = readJson(path / "manifest.json");
+        if (draft) {
+            manifest = readDraftJson(path / "manifest.json", manifestHash);
+        } else {
+            manifest = readJson(path / "manifest.json");
+        }
         binary = path / "motion.bin";
         valid(manifest.at("meta").at("model") == cfg.model);
         if (baseR3) {
@@ -858,6 +942,25 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
         }
     }
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
+    if (draft) {
+        net.draftFsfg = draftFsfgMode(cfg, raw, graphHash, manifestHash);
+        if (cfg.model == "fsfg-lite" && net.draftFsfg == 21) {
+            if (d && cfg.renderer == "dx11-enhanced" && !cfg.plusOptimizations && cfg.fast && cfg.pin &&
+                cfg.factor == 4 && !cfg.pacer && !cfg.adaptive && !cfg.hdr && !cfg.autotune &&
+                experiment(L"CHIHAYA_LITE_PIN_PAIRS")) {
+                net.pinWords = width * height + ((width + 15) / 16) * ((height + 15) / 16);
+                auto pin = buffer(d, net.pinWords * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+                check(d->CreateUnorderedAccessView(pin.get(), nullptr, net.pinOutput.put()));
+                check(d->CreateShaderResourceView(pin.get(), nullptr, net.pinInput.put()));
+                auto cs = shader("litePinStats");
+                check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.pinStats.put()));
+            }
+        }
+        if (net.draftFsfg && cfg.fast && cfg.staticHud && !cfg.nativeHdr &&
+            experiment(L"CHIHAYA_FSFG_HUD_BITS")) {
+            net.hudWords = 7 * ((width + 31) / 32) * height;
+        }
+    }
     int fg2Render = 0;
     if (cfg.model == "flyhighfg2") {
         if (cfg.implementationStandard == 2147483647 && cfg.renderer == "dx11-enhanced" && !cfg.autotune &&
@@ -988,6 +1091,7 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     int baseDirectLds = 0;
     int baseDirectLds2d = 0;
     int baseDirectLdsRows = 0;
+    int baseBlock = 0;
     int proDirectLds2d = 0;
     if (cfg.model == "fsfg-lite") {
         litePair = dxCandidate(cfg) && experiment(L"CHIHAYA_LITE_PAIR") &&
@@ -1041,6 +1145,20 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             liteSpatial = 1;
         }
     } else if (cfg.model == "fsfg-base") {
+        // 草案普通模式独立候选，不借用 Plus、旧预排权重或其他后端的入口。
+        if (cfg.implementationStandard == 2147483647 && net.draftFsfg == 12 && !cfg.plusOptimizations &&
+            cfg.renderer == "dx11" && experiment(L"CHIHAYA_BASE_DX11_BLOCK_NORMAL") &&
+            cfg.factor == 2 && !cfg.autotune && !cfg.adaptive && !cfg.pacer &&
+            gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
+            width == 1280 && height == 720 && w == 424 && h == 240 && passes == 1 &&
+            cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+            !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours" &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_ROWS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_2D_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_DIRECT_LDS_NORMAL") &&
+            !experiment(L"CHIHAYA_BASE_DX11_X8_NORMAL")) {
+            baseBlock = 1;
+        }
         if (!cfg.plusOptimizations && cfg.implementationStandard == 2147483647 &&
             cfg.renderer == "dx11" && cfg.factor == 2 && !cfg.autotune &&
             !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de && gpu->DeviceId == 0x2f04 &&
@@ -1210,6 +1328,129 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             net.r3EnhancedTile = true;
         }
     }
+    // draftFsfg 已逐档核对原始权重、图和清单。只剪掉没有消费者的末级切片，
+    // 完整保留可见度、残差和最终采样，避免触发 Pro 的 Plus 专用 r3Head5。
+    int head = 0;
+    size_t headNode = ops.size();
+    const bool draft720 = cfg.implementationStandard == 2147483647 && cfg.factor == 2 &&
+        !cfg.autotune && !cfg.adaptive && !cfg.pacer && gpu && gpu->VendorId == 0x10de &&
+        gpu->DeviceId == 0x2f04 && width == 1280 && height == 720 && w == 424 && h == 240 &&
+        passes == 1 && cfg.fast && net.linear && !cfg.hdr && !cfg.nativeHdr && !cfg.contrail &&
+        !cfg.crosswind && !cfg.vernier && cfg.staticHud && cfg.pin && cfg.anchor == "contours";
+    if (draft720) {
+        if (cfg.model == "fsfg-base" && !cfg.plusOptimizations && !winograd) {
+            if (cfg.renderer == "dx11" && net.draftFsfg == 12 && baseBlock == 1) {
+                head = 12;
+            } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 22 &&
+                       experiment(L"CHIHAYA_BASE_ENHANCED_HEAD_NORMAL")) {
+                head = 22;
+            } else if (cfg.renderer == "dx12" && net.draftFsfg == 32 && r3Default &&
+                       experiment(L"CHIHAYA_BASE_DX12_HEAD_NORMAL")) {
+                head = 32;
+            }
+        } else if (cfg.model == "fsfg-pro" && !cfg.plusOptimizations && tileR3 == 0 && proDirectLds2d == 0) {
+            if (cfg.renderer == "dx11" && net.draftFsfg == 13 && experiment(L"CHIHAYA_PRO_DX11_HEAD_NORMAL")) {
+                head = 13;
+            } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 23 &&
+                       experiment(L"CHIHAYA_PRO_ENHANCED_HEAD_NORMAL")) {
+                head = 23;
+            } else if (cfg.renderer == "dx12" && net.draftFsfg == 33 && experiment(L"CHIHAYA_PRO_DX12_HEAD_NORMAL")) {
+                head = 33;
+            }
+        } else if (cfg.model == "fsfg-lite" && !litePair && !liteCo8 && !liteSpatial && !liteDx12 && !liteEnhanced) {
+            if (cfg.plusOptimizations) {
+                if (cfg.renderer == "dx11" && net.draftFsfg == 11 && experiment(L"CHIHAYA_LITE_DX11_HEAD_PLUS")) {
+                    head = 11;
+                } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 21 &&
+                           experiment(L"CHIHAYA_LITE_ENHANCED_HEAD_PLUS")) {
+                    head = 21;
+                }
+            } else if (cfg.renderer == "dx11" && net.draftFsfg == 11 && experiment(L"CHIHAYA_LITE_DX11_HEAD_NORMAL")) {
+                head = 11;
+            } else if (cfg.renderer == "dx12" && net.draftFsfg == 31 && experiment(L"CHIHAYA_LITE_DX12_HEAD_NORMAL")) {
+                head = 31;
+            }
+        }
+    }
+    if (head && cfg.model == "fsfg-base" && ops.size() == 94 &&
+        ops[82].at("out") == Json{"x82"} && ops[87].at("in") == Json{"x82"} &&
+        ops[87].at("out") == Json{"x87"} && ops[87].at("a") == 5 && ops[87].at("b") == 13) {
+        ops.erase(ops.begin() + 87);
+        headNode = 82;
+        net.draftHead = head;
+    } else if (head && cfg.model == "fsfg-pro" && ops.size() == 98 &&
+               ops[86].at("out") == Json{"x86"} && ops[91].at("in") == Json{"x86"} &&
+               ops[91].at("out") == Json{"x91"} && ops[91].at("a") == 5 && ops[91].at("b") == 21) {
+        ops.erase(ops.begin() + 91);
+        headNode = 86;
+        net.draftHead = head;
+    } else if (head && cfg.model == "fsfg-lite" && ops.size() == 67 &&
+               ops[55].at("out") == Json{"x55"} && ops[60].at("in") == Json{"x55"} &&
+               ops[60].at("out") == Json{"x60"} && ops[60].at("a") == 5 && ops[60].at("b") == 13) {
+        ops.erase(ops.begin() + 60);
+        headNode = 55;
+        net.draftHead = head;
+        // 普通模式沿用各后端已测的空间分块，只对新候选缩小最后一层。
+        if (!cfg.plusOptimizations && head == 11) {
+            liteSpatial = 1;
+        } else if (!cfg.plusOptimizations && head == 31) {
+            liteDx12 = 1;
+        }
+    }
+    // Pro 45000 的所有带权节点都是卷积。原始行只在 CPU 打包时使用，
+    // GPU 只需四通道卷积核以及偏置、PReLU 斜率。双帧编码器复用同一份地址。
+    std::vector<float> upload;
+    std::map<int, std::array<int, 3>> locations;
+    if (draft720 && cfg.model == "fsfg-pro" && cfg.plusOptimizations && !pro720Plus && ops.size() == 98) {
+        if (cfg.renderer == "dx11" && net.draftFsfg == 13 && experiment(L"CHIHAYA_PRO_DX11_PACK_PLUS")) {
+            net.draftPacked = 13;
+        } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 23 &&
+                   experiment(L"CHIHAYA_PRO_ENHANCED_PACK_PLUS")) {
+            net.draftPacked = 23;
+        } else if (cfg.renderer == "dx12" && net.draftFsfg == 33 && experiment(L"CHIHAYA_PRO_DX12_PACK_PLUS")) {
+            net.draftPacked = 33;
+        }
+        if (net.draftPacked) {
+            // 预留末组不足四通道时的补零空间，实际上传按 size 计算。
+            upload.reserve(n + 16384);
+        }
+    }
+    auto packPro = [&](Args &p, int start, int ci, int co) {
+        auto [it, fresh] = locations.try_emplace(start);
+        auto &[kernel, bias, slope] = it->second;
+        if (fresh) {
+            int taps = 9 * ci;
+            kernel = int(upload.size()) / 4;
+            int count = (co + 3) & ~3;
+            bias = int(upload.size()) + count * taps;
+            slope = -1;
+            int end = bias + count;
+            if (p.slope >= 0) {
+                slope = end;
+                end += count;
+            }
+            upload.resize(end);
+            for (int c = 0; c < co; ++c) {
+                upload[bias + c] = weights[p.bias + c];
+                if (slope >= 0) {
+                    upload[slope + c] = weights[p.slope + c];
+                }
+            }
+            for (int c = 0; c < co; c += 4) {
+                int dst = (kernel + c / 4 * taps) * 4;
+                int src = start + c * taps;
+                int lanes = std::min(4, co - c);
+                for (int i = 0; i < taps; ++i) {
+                    for (int k = 0; k < lanes; ++k) {
+                        upload[dst + i * 4 + k] = weights[src + k * taps + i];
+                    }
+                }
+            }
+        }
+        p.kernel = kernel;
+        p.bias = bias;
+        p.slope = slope;
+    };
     auto emit = [&](Args args, Tensor out, int shader = 0) {
         args.dst = out.base;
         args.w = out.w;
@@ -1228,6 +1469,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             } else if (proDirectLds2d == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
                 net.plan.back().candidate = proDirectLds2dKernel;
+            } else if (baseBlock == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
+                       out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
+                net.plan.back().candidate = baseBlockKernel;
             } else if (baseDirectLdsRows == 1 && args.stride == 1 && args.iw == out.w && args.ih == out.h &&
                 out.c % 8 == 0 && args.slope >= 0 && args.channels > args.param) {
                 net.plan.back().candidate = baseDirectLdsRowsKernel;
@@ -1397,9 +1641,16 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
             if (net.r3Head5 && &op == &ops[ops.size() - 7]) {
                 out = 5;
             }
-            p.kernel = packKernel(start, c, out);
+            if (net.draftHead && &op == &ops[headNode]) {
+                out = 5;
+            }
             if (name == "conv") {
                 p.slope = weight(2, out);
+            }
+            if (net.draftPacked) {
+                packPro(p, start, c, out);
+            } else {
+                p.kernel = packKernel(start, c, out);
             }
             p.stride = op.value("stride", 1);
             p.offset = a.zeroStart;
@@ -1604,10 +1855,13 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     if (cfg.nativeHdr) {
         render.op |= 32;
     }
-    if (cfg.anchor == "hold") {
+    if (net.draftFsfg && cfg.staticHud) {
+        // 三份已核验的图只有相位输出 flow_tq，不能将它当作 Anchor 的帧对光流。
+        // 保留块邻域锁。旧版 64 位的 Hold 近似会放大只有一次运动证据的区域。
+        render.op |= 128;
+    } else if (cfg.anchor == "hold") {
         render.op |= 64;
-    }
-    if (cfg.anchor == "contours") {
+    } else if (cfg.anchor == "contours") {
         render.op |= 128;
     }
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") {
@@ -1631,12 +1885,19 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     }
     if (d && cfg.staticHud) {
         UINT cells = width * height + ((width + 7) / 8) * ((height + 7) / 8);
-        auto state = buffer(d, cells * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+        auto state = buffer(d, (cells + net.hudWords) * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
         check(d->CreateUnorderedAccessView(state.get(), nullptr, net.history.put()));
         check(d->CreateShaderResourceView(state.get(), nullptr, net.ages.put()));
-        auto cs = shader("detectHud");
+        const char *detect = "detectHud", *lock = "lockHud";
+        if (net.hudWords) {
+            detect = "fsfgChanges";
+            lock = "fsfgLock";
+            auto cs = shader("fsfgAges");
+            check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.ageHud.put()));
+        }
+        auto cs = shader(detect);
         check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.detectHud.put()));
-        cs = shader("lockHud");
+        cs = shader(lock);
         check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.lockHud.put()));
         com_ptr<ID3D11DeviceContext> ctx;
         d->GetImmediateContext(ctx.put());
@@ -1697,7 +1958,86 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     }
     render.sx = float(w);
     render.sy = float(h);
-    // 别名总是指向随后分配的拼接区。逆序解析，让嵌套拼接和切片共用最终地址。
+    // 每段卷积链的激活只由紧邻的下一层读取。按奇偶轮换末级的两个大块，
+    // 在下一段开始前已由该段的 head 读完。编码器和跨帧保存的张量不参与。
+    auto reuseDecoder = [&](std::initializer_list<std::pair<int, int>> chains) {
+        std::map<std::string, int> reads;
+        for (const auto &op : ops) {
+            if (op.contains("in")) {
+                for (const auto &key : op.at("in")) {
+                    ++reads[key.get<std::string>()];
+                }
+            }
+        }
+        int last = (chains.end() - 1)->second;
+        int slots[2]{};
+        for (int i = last - 1; i <= last; ++i) {
+            slots[i & 1] = env.at("x" + std::to_string(i)).base;
+        }
+        // 先核对整条链，不在检查途中改地址，任一不符就保留原分配。
+        for (auto [lo, hi] : chains) {
+            if (ops[hi + 1].at("op") != "conv2d") {
+                return false;
+            }
+            for (int i = lo; i <= hi; ++i) {
+                std::string key = "x" + std::to_string(i);
+                if (ops[i].at("op") != "conv" || ops[i].at("out") != Json{key} ||
+                    ops[i + 1].at("in") != Json{key} || reads[key] != 1) {
+                    return false;
+                }
+                auto &t = env.at(key);
+                auto &block = blocks.at(t.base);
+                int dst = slots[i & 1];
+                if (t.base > dst || block.alias >= 0 || block.size != t.w * t.h * t.c ||
+                    block.size > blocks.at(dst).size) {
+                    return false;
+                }
+            }
+        }
+        for (auto [lo, hi] : chains) {
+            for (int i = lo; i <= hi && i < last - 1; ++i) {
+                auto &block = blocks.at(env.at("x" + std::to_string(i)).base);
+                block.alias = slots[i & 1];
+                net.scratchSavedBytes += block.size * 4;
+            }
+        }
+        return true;
+    };
+    if (draft720 && !net.r3Head5 && !net.r3Refine) {
+        int scratch = 0;
+        if (cfg.model == "fsfg-base" && cfg.plusOptimizations && ops.size() == 90) {
+            if (cfg.renderer == "dx11" && net.draftFsfg == 12 && experiment(L"CHIHAYA_BASE_DX11_SCRATCH_PLUS")) {
+                scratch = 12;
+            } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 22 &&
+                       experiment(L"CHIHAYA_BASE_ENHANCED_SCRATCH_PLUS")) {
+                scratch = 22;
+            }
+            if (scratch && reuseDecoder({{18, 22}, {37, 41}, {58, 61}, {78, 81}})) {
+                net.draftScratch = scratch;
+            }
+        } else if (cfg.model == "fsfg-pro" && cfg.plusOptimizations && !net.draftPacked && ops.size() == 98) {
+            if (cfg.renderer == "dx11" && net.draftFsfg == 13 && experiment(L"CHIHAYA_PRO_DX11_SCRATCH_PLUS")) {
+                scratch = 13;
+            } else if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 23 &&
+                       experiment(L"CHIHAYA_PRO_ENHANCED_SCRATCH_PLUS")) {
+                scratch = 23;
+            } else if (cfg.renderer == "dx12" && net.draftFsfg == 33 && experiment(L"CHIHAYA_PRO_DX12_SCRATCH_PLUS")) {
+                scratch = 33;
+            }
+            if (scratch && reuseDecoder({{18, 23}, {38, 43}, {60, 64}, {81, 85}})) {
+                net.draftScratch = scratch;
+            }
+        } else if (cfg.model == "fsfg-lite" && !cfg.plusOptimizations && ops.size() == 67 &&
+                   !litePair && !liteSpatial && !liteEnhanced && !liteCo8 && !liteDx12) {
+            if (cfg.renderer == "dx11-enhanced" && net.draftFsfg == 21 &&
+                experiment(L"CHIHAYA_LITE_ENHANCED_SCRATCH_NORMAL")) {
+                if (reuseDecoder({{14, 17}, {32, 35}, {52, 54}})) {
+                    net.draftScratch = 21;
+                }
+            }
+        }
+    }
+    // 别名总是指向随后分配的块。逆序解析，让嵌套拼接和切片共用最终地址。
     used = 0;
     auto address = [&](int base) {
         auto it = std::prev(blocks.upper_bound(base));
@@ -1847,6 +2187,9 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     }
     net.arenaBytes = used * 4;
     net.render = render;
+    if (net.draftPacked) {
+        weights.swap(upload);
+    }
     net.rawWeights = std::move(weights);
     return net;
 }
@@ -1874,6 +2217,8 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     }
     net.streamBytes = net.arenaBytes + weights.size() * sizeof(float) +
                       uint64_t(width) * height * (pixelBytes + !cfg.regions.empty());
+    net.streamBytes += net.hudWords * 4;
+    net.streamBytes += net.pinWords * 4;
     if (!d) {
         render.offset = !cfg.regions.empty();
         return net;
@@ -1988,7 +2333,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     if (net.renderMode == 4) {
         entry = "generateFg2TwoPlus";
     }
-    auto ps = shader(entry, true);
+    auto ps = shader(entry, true, IDR_GENERATION, net.pinWords != 0);
     check(d->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, net.generate.put()));
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2162,10 +2507,16 @@ void detectHud(ID3D11DeviceContext *ctx, const Network &net, int w, int h) {
     ctx->CSSetConstantBuffers(0, 1, &params);
     auto state = net.history.get();
     ctx->CSSetUnorderedAccessViews(1, 1, &state, nullptr);
-    for (auto cs : {net.detectHud.get(), net.lockHud.get()}) {
-        ctx->CSSetShader(cs, nullptr, 0);
+    ctx->CSSetShader(net.detectHud.get(), nullptr, 0);
+    if (net.hudWords) {
+        ctx->Dispatch((w + 31) / 32, (h + 7) / 8, 1);
+        ctx->CSSetShader(net.ageHud.get(), nullptr, 0);
+        ctx->Dispatch((w + 255) / 256, (h + 7) / 8, 1);
+    } else {
         ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     }
+    ctx->CSSetShader(net.lockHud.get(), nullptr, 0);
+    ctx->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     state = nullptr;
     ctx->CSSetUnorderedAccessViews(1, 1, &state, nullptr);
 }
@@ -2185,6 +2536,16 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     ctx->CSSetShaderResources(0, 3, input);
     if (net.history && phase == 1) {
         detectHud(ctx, net, w, h);
+    }
+    if (net.pinWords && phase == 1) {
+        auto params = net.output.get();
+        auto output = net.pinOutput.get();
+        ctx->CSSetConstantBuffers(0, 1, &params);
+        ctx->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
+        ctx->CSSetShader(net.pinStats.get(), nullptr, 0);
+        ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+        output = nullptr;
+        ctx->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
     }
     auto arena = net.arena.get();
     ctx->CSSetUnorderedAccessViews(0, 1, &arena, nullptr);
@@ -2231,6 +2592,10 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     ctx->VSSetShader(vs, nullptr, 0);
     ctx->PSSetShader(net.generate.get(), nullptr, 0);
     ctx->PSSetShaderResources(0, 6, input);
+    if (net.pinWords) {
+        auto pin = net.pinInput.get();
+        ctx->PSSetShaderResources(6, 1, &pin);
+    }
     ctx->PSSetSamplers(0, 1, &sampler);
     ID3D11Buffer *params[] = {net.output.get(), net.time.get()};
     ctx->PSSetConstantBuffers(0, 2, params);
@@ -2240,6 +2605,9 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     ctx->Draw(3, 0);
     ID3D11ShaderResourceView *none[6]{};
     ctx->PSSetShaderResources(0, 6, none);
+    if (net.pinWords) {
+        ctx->PSSetShaderResources(6, 1, none);
+    }
     ctx->CSSetShaderResources(0, 3, none);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }

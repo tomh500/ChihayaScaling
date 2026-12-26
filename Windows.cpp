@@ -734,14 +734,22 @@ bool styleInput(ui::Widget &widget, bool dark) {
         SendMessageW(hwnd, WM_SETFONT, WPARAM(font), TRUE);
     }
     if (combo) {
-        fitComboDropdown(hwnd);
+        // 草案在 CBN_DROPDOWN 时按当前字体和选项测宽，切页时不遍历列表。
+        bool draft = GetPropW(GetParent(hwnd), L"ChihayaDraftUi") != nullptr;
+        if (!draft) {
+            fitComboDropdown(hwnd);
+        }
         DWORD_PTR flags = dark;
         if (widget.position().y < 110) {
             flags |= 2;
         }
-        SetWindowSubclass(hwnd, inputProc, 1, flags);
+        DWORD_PTR previous{};
+        bool styled = draft && GetWindowSubclass(hwnd, inputProc, 1, &previous);
+        if (!styled || previous != flags) {
+            SetWindowSubclass(hwnd, inputProc, 1, flags);
+        }
         COMBOBOXINFO ci{sizeof(ci)};
-        if (GetComboBoxInfo(hwnd, &ci)) {
+        if ((!styled || (previous & 1) != (flags & 1)) && GetComboBoxInfo(hwnd, &ci)) {
             auto theme = L"Explorer";
             if (dark) {
                 theme = L"DarkMode_Explorer";
@@ -831,7 +839,14 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
     }
     if (msg == WM_COMMAND && (HIWORD(w) == CBN_SETFOCUS || HIWORD(w) == CBN_KILLFOCUS || HIWORD(w) == EN_SETFOCUS ||
                               HIWORD(w) == EN_KILLFOCUS)) {
-        InvalidateRect(hwnd, nullptr, FALSE);
+        RECT rect{};
+        if (GetPropW(hwnd, L"ChihayaDraftUi") && l && GetWindowRect(reinterpret_cast<HWND>(l), &rect)) {
+            MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT *>(&rect), 2);
+            InflateRect(&rect, 3, 3);
+            InvalidateRect(hwnd, &rect, FALSE);
+        } else {
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
     }
     if (msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORSTATIC) {
         auto dc = reinterpret_cast<HDC>(w);
@@ -915,6 +930,7 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
         }
     }
     if (msg == WM_NCDESTROY) {
+        RemovePropW(hwnd, L"ChihayaDraftUi");
         RemoveWindowSubclass(hwnd, formProc, id);
     }
     auto result = DefSubclassProc(hwnd, msg, w, l);
@@ -1009,6 +1025,36 @@ static LRESULT CALLBACK mainResizeProc(HWND h, UINT msg, WPARAM w, LPARAM l, UIN
         return result;
     }
     const auto flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    HWND form = reinterpret_cast<HWND>(id);
+    HWND settings = reinterpret_cast<HWND>(data);
+    if (GetPropW(form, L"ChihayaDraftUi")) {
+        auto place = [&](HWND child, int x, int y, int w, int height, bool resize) {
+            UINT childFlags = flags;
+            if (!resize) {
+                childFlags |= SWP_NOSIZE;
+            }
+            RECT current{};
+            if (GetWindowRect(child, &current)) {
+                MapWindowPoints(nullptr, h, reinterpret_cast<POINT *>(&current), 2);
+                if (current.left == x && current.top == y) {
+                    childFlags |= SWP_NOMOVE;
+                }
+                if (current.right - current.left == w && current.bottom - current.top == height) {
+                    childFlags |= SWP_NOSIZE;
+                }
+            }
+            if ((childFlags & (SWP_NOMOVE | SWP_NOSIZE)) == (SWP_NOMOVE | SWP_NOSIZE)) {
+                return;
+            }
+            SetWindowPos(child, nullptr, x, y, w, height, childFlags);
+        };
+        // 水平拖动时表单宽度固定，避免重复触发子窗尺寸和布局更新。
+        place(form, px(192) + (client.right - px(1080)) / 2, 0, px(888),
+              std::max(1, int(client.bottom) - px(40)), true);
+        place(settings, px(8), client.bottom - px(54), 0, 0, false);
+        InvalidateRect(h, nullptr, FALSE);
+        return result;
+    }
     SetWindowPos(reinterpret_cast<HWND>(id), nullptr, px(192) + (client.right - px(1080)) / 2, 0, px(888),
                  std::max(1, int(client.bottom) - px(40)), flags);
     SetWindowPos(reinterpret_cast<HWND>(data), nullptr, px(8), client.bottom - px(54), 0, 0, flags | SWP_NOSIZE);
@@ -1020,6 +1066,33 @@ void resizeMain(ui::Window &parent, ui::Window &form, ui::Button &settings) {
                            DWORD_PTR(ui::native::handle(settings)))) {
         throw std::runtime_error("resize");
     }
+}
+void setDraftUi(ui::Window &form, int standard) {
+    HWND hwnd = handle(form);
+    if (standard == 2147483647) {
+        SetPropW(hwnd, L"ChihayaDraftUi", reinterpret_cast<HANDLE>(1));
+    } else {
+        RemovePropW(hwnd, L"ChihayaDraftUi");
+    }
+}
+// NinaUI 暂无批量显示接口。只在已显示的草案页面合并子控件切换，避免提前显示初始化中的窗口。
+void updatePage(ui::Window &form, const std::function<void()> &layout) {
+    auto h = handle(form);
+    if (!GetPropW(h, L"ChihayaDraftUi") || !IsWindowVisible(h)) {
+        layout();
+        return;
+    }
+    struct Resume {
+        HWND h;
+        ~Resume() {
+            if (IsWindow(h)) {
+                SendMessageW(h, WM_SETREDRAW, TRUE, 0);
+                RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+            }
+        }
+    } resume{h};
+    SendMessageW(h, WM_SETREDRAW, FALSE, 0);
+    layout();
 }
 void embedForm(ui::Window &parent, ui::Window &form, bool &dark, RegionEdit &edit) {
     auto child = handle(form);
@@ -1073,6 +1146,9 @@ void openFluxLink(ui::Window &win) {
 }
 static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR action) {
     if (msg == WM_DESTROY) {
+        if (auto tip = RemovePropW(h, L"ChihayaHolidayTip")) {
+            DestroyWindow(static_cast<HWND>(tip));
+        }
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, 0)));
     }
     if (GetDlgCtrlID(h) == 0x5c13) {
@@ -1092,11 +1168,46 @@ static LRESULT CALLBACK badgeProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     }
     return DefSubclassProc(h, msg, wp, lp);
 }
+static constexpr bool christmasDay(int month, int day) {
+    return month == 12 && (day == 24 || day == 25);
+}
+static_assert(!christmasDay(12, 23) && christmasDay(12, 24) && christmasDay(12, 25) &&
+              !christmasDay(12, 26) && !christmasDay(1, 1) && !christmasDay(1, 2));
+
+// NinaUI 的 Canvas 暂无内存位图入口。TODO: 自封装画布支持后迁移节日覆盖层。
+static void holidayHat(BYTE *data, int side) {
+    if (!graphicsReady()) {
+        return;
+    }
+    Gdiplus::Bitmap dst(side, side, side * 4, PixelFormat32bppRGB, data);
+    Gdiplus::Graphics g(&dst);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.ScaleTransform(side / 100.f, side / 100.f);
+    Gdiplus::SolidBrush red(Gdiplus::Color(208, 38, 65)), white(Gdiplus::Color(255, 252, 248));
+    Gdiplus::Pen edge(Gdiplus::Color(107, 49, 68), 1.3f);
+    Gdiplus::GraphicsPath hat;
+    hat.AddBezier(53, 9, 71, -2, 91, -3, 93, 22);
+    hat.AddLine(93, 22, 84, 14);
+    hat.AddLine(84, 14, 81, 25);
+    hat.CloseFigure();
+    g.FillPath(&red, &hat);
+    g.DrawPath(&edge, &hat);
+    Gdiplus::GraphicsPath brim;
+    brim.AddBezier(51, 6, 63, 6, 77, 13, 84, 23);
+    brim.AddBezier(84, 23, 87, 27, 82, 32, 78, 28);
+    brim.AddBezier(78, 28, 70, 20, 61, 15, 50, 14);
+    brim.AddBezier(50, 14, 45, 14, 45, 6, 51, 6);
+    g.FillPath(&white, &brim);
+    g.DrawPath(&edge, &brim);
+    g.FillEllipse(&white, 88, 17, 11, 11);
+    g.DrawEllipse(&edge, 88, 17, 11, 11);
+}
+
 static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y, int width, int height, bool dark,
                        std::function<void()> *action = nullptr) {
     using Microsoft::WRL::ComPtr;
     const bool app = resource == IDR_AVATAR;
-    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY;
+    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY || resource == IDR_COMPARISON_LATEST;
     int id = 0x5c12;
     if (chart) {
         id = 0x5c13;
@@ -1112,9 +1223,19 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
     }
     auto px = [dpi = GetDpiForWindow(parent)](int n) { return MulDiv(n, dpi, 96); };
     const int side = px(width), rows = px(height);
+    bool holiday = false;
+    LONG_PTR styleKey = dark;
+    if (app && GetPropW(parent, L"ChihayaDraftUi")) {
+        SYSTEMTIME day{};
+        GetLocalTime(&day);
+        holiday = christmasDay(day.wMonth, day.wDay);
+        if (holiday) {
+            styleKey |= 2 + 4 * LONG_PTR(activeLocale.load());
+        }
+    }
     RECT bounds{};
     if (!h || !GetClientRect(h, &bounds) || bounds.right != side ||
-        GetWindowLongPtrW(h, GWLP_USERDATA) != LONG_PTR(dark)) {
+        GetWindowLongPtrW(h, GWLP_USERDATA) != styleKey) {
         ComPtr<IWICImagingFactory> factory;
         ComPtr<IWICBitmapDecoder> decoder;
         ComPtr<IWICBitmapFrameDecode> frame;
@@ -1209,7 +1330,36 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
             }
             SetWindowSubclass(h, badgeProc, id, DWORD_PTR(action));
         }
-        SetWindowLongPtrW(h, GWLP_USERDATA, dark);
+        if (app) {
+            // 图标是原生 STATIC，NinaUI 的 Widget 提示接口无法绑定。
+            if (auto old = RemovePropW(h, L"ChihayaHolidayTip")) {
+                DestroyWindow(static_cast<HWND>(old));
+            }
+            if (holiday) {
+                holidayHat(static_cast<BYTE *>(data), side);
+                // GDI+ 写入非零 alpha 会让 SS_BITMAP 把已经合成好的头像当作透明背景。
+                auto pixels = static_cast<BYTE *>(data);
+                for (int i = 0; i < side * rows; ++i) {
+                    pixels[4 * i + 3] = 0;
+                }
+                auto tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                           WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                           0, 0, 0, 0, h, nullptr, GetModuleHandleW(nullptr), nullptr);
+                if (tip) {
+                    auto greeting = wide(tr("christmasGreeting"));
+                    TOOLINFOW tool{sizeof(TOOLINFOW)};
+                    tool.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+                    tool.hwnd = parent;
+                    tool.uId = UINT_PTR(h);
+                    tool.lpszText = greeting.data();
+                    if (!SendMessageW(tip, TTM_ADDTOOLW, 0, LPARAM(&tool)) ||
+                        !SetPropW(h, L"ChihayaHolidayTip", tip)) {
+                        DestroyWindow(tip);
+                    }
+                }
+            }
+        }
+        SetWindowLongPtrW(h, GWLP_USERDATA, styleKey);
         DeleteObject(reinterpret_cast<HBITMAP>(SendMessageW(h, STM_SETIMAGE, IMAGE_BITMAP, LPARAM(image))));
         if (SendMessageW(h, STM_GETIMAGE, IMAGE_BITMAP, 0) != LRESULT(image)) {
             DeleteObject(image);
@@ -1225,6 +1375,8 @@ bool showComparison(ui::Window &win, int x, int y, int width, int height, int ch
     int resource = IDR_COMPARISON;
     if (chart == 1) {
         resource = IDR_CONSISTENCY;
+    } else if (chart == 2) {
+        resource = IDR_COMPARISON_LATEST;
     }
     return aboutImage(win, true, resource, x, y, width, height, false);
 }
@@ -1306,6 +1458,11 @@ static LRESULT CALLBACK outputPointer(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
         }
         auto [x, y, w, height] = s.crop;
         float k = fitScale(float(out.right), float(out.bottom), float(w), float(height), s.ratio);
+        if (s.presentationStandard == 2147483647) {
+            // 捕获坐标仍用原裁剪，倍率上限按神经超分后的图像计算。
+            k = fitScale(float(out.right), float(out.bottom), float(w * s.presentationScale),
+                float(height * s.presentationScale), s.ratio) * s.presentationScale;
+        }
         int u = int(std::floor((p.x + .5 - out.right * .5) / k + w * .5));
         int v = int(std::floor((p.y + .5 - out.bottom * .5) / k + height * .5));
         if (!s.drag && (u < 0 || u >= w || v < 0 || v >= height)) {
@@ -1665,13 +1822,19 @@ std::pair<UINT, UINT> parseKey(std::string s) {
 }
 
 static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
-    if (msg == WM_HOTKEY && w >= 0x4651 && w <= 0x4653) {
+    if (msg == WM_HOTKEY && w >= 0x4651 && w <= 0x4654) {
         auto &keys = *reinterpret_cast<Hotkeys *>(data);
         unsigned bit = 1u << (w - 0x4651);
         if (keys.registered & bit) {
             if (bit == 1) {
                 // 消息到达时记录目标，防止定时器处理前切窗。
                 keys.foreground = foregroundTarget();
+            } else if (bit == 8) {
+                HWND foreground = GetForegroundWindow();
+                DWORD pid = 0;
+                GetWindowThreadProcessId(foreground, &pid);
+                keys.autoGrabExternal = pid != 0 && pid != GetCurrentProcessId();
+                keys.autoGrabForeground = foregroundTarget();
             }
             keys.pending |= bit;
             return 0;
@@ -1682,10 +1845,10 @@ static LRESULT CALLBACK hotkeyProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     }
     return DefSubclassProc(hwnd, msg, w, l);
 }
-std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s) {
+std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard) {
     HWND hwnd = handle(win);
     auto clear = [&] {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (keys.registered & (1u << i)) {
                 UnregisterHotKey(hwnd, 0x4651 + i);
             }
@@ -1694,21 +1857,42 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s) {
     };
     clear();
     RemoveWindowSubclass(hwnd, hotkeyProc, 1);
-    if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true) {
+    bool autoGrab = false;
+    if (standard == 2147483647) {
+        autoGrab = s.value("AutoGrabEnabled", false);
+    }
+    if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true && !autoGrab) {
         return {};
     }
     if (!SetWindowSubclass(hwnd, hotkeyProc, 1, reinterpret_cast<DWORD_PTR>(&keys))) {
         return tr("disabled");
     }
     int count = 0;
-    for (auto prefix : {"Toggle", "Pause", "Osd"}) {
+    std::set<std::pair<UINT, UINT>> combinations;
+    for (auto prefix : {"Toggle", "Pause", "Osd", "AutoGrab"}) {
         int id = 0x4651 + count++;
+        if (id == 0x4654 && !autoGrab) {
+            continue;
+        }
         if (s.at(std::string(prefix) + "Enabled") != true) {
             continue;
         }
         auto text = s.at(std::string(prefix) + "Key").get<std::string>();
-        auto [mods, key] = parseKey(text);
-        if (!key || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {
+        auto input = text;
+        if (standard == 2147483647) {
+            // 上游会裁掉每个组合片段两端的空白字符。
+            for (char &c : input) {
+                if (c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
+                    c = ' ';
+                }
+            }
+        }
+        auto [mods, key] = parseKey(input);
+        bool duplicate = false;
+        if (standard == 2147483647 && key) {
+            duplicate = !combinations.emplace(mods, key).second;
+        }
+        if (!key || duplicate || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {
             clear();
             auto reason = "invalid";
             if (key) {

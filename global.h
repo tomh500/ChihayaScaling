@@ -11,6 +11,7 @@ extern char branchName[];
 extern char buildRevision[];
 extern char releaseVersion[];
 extern char displayVersion[];
+extern char programVersion[];
 
 #ifdef _WIN32
 #include <atomic>
@@ -59,7 +60,7 @@ struct GraphKernel {
     const char *name;
     int resource;
 };
-extern GraphKernel graphKernels[33];
+extern GraphKernel graphKernels[34];
 }
 
 extern int convolutionKernel;
@@ -92,4 +93,5 @@ extern int baseDirectLdsKernel;
 extern int baseDirectLds2dKernel;
 extern int baseDirectLdsRowsKernel;
 extern int proDirectLds2dKernel;
+extern int baseBlockKernel;
 #endif

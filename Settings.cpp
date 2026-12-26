@@ -114,7 +114,7 @@ Json settings(const Json &profile) {
     return s;
 }
 
-Json preset(Json s, int index) {
+Json preset(Json s, int index, int standard) {
     s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key : {"Full",         "SuperResolutionEnabled",
@@ -138,6 +138,9 @@ Json preset(Json s, int index) {
     auto p = settingPresets[index];
     if (index == 0) {
         s.update({{"FrameEngine", 1}, {"FxMode", 0}, {"FxVersion", 0}});
+        if (standard == 2147483647) {
+            s["FxVersion"] = 3;
+        }
     } else if (index == 3) {
         s.update({{"FrameEngine", 4}, {"RifeModel", 0}});
     }
@@ -159,8 +162,31 @@ Json preset(Json s, int index) {
     return settings(s);
 }
 
-Json request(const Json &profile) {
+Json request(const Json &profile, int standard) {
     auto s = settings(profile);
+    auto releaseRt = [&] {
+        if (s["FrameEngine"] == 5) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 6) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 7) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 8) {
+            s["FrameEngine"] = 0;
+        }
+    };
+    if (standard == 100) {
+        releaseRt();
+    } else if (standard == 101) {
+        releaseRt();
+    } else if (standard == 102) {
+        releaseRt();
+    } else if (standard == 103) {
+        releaseRt();
+    }
+    if (standard != 2147483647 && s["FxVersion"] == 3) {
+        s["FxVersion"] = 0;
+    }
     // Frayxel 单独选择插帧引擎，FrameModel 留给已有模型。限制只在本次请求的副本上生效。
     bool fx = s["Generate"] == true && s["FrameEngine"] == 1 && s["Fsr3Generate"] != true;
     bool flux = s["FrameEngine"] == 3 && s["Fsr3Generate"] != true;
@@ -247,7 +273,33 @@ Json request(const Json &profile) {
         engine = "rife";
         model = pick("RifeModel", {"rife-v4.22-lite", "rife-v4.26"});
     }
-    if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
+    bool rt = false;
+    if (standard == 2147483647) {
+        if (s["FrameEngine"] == 5) {
+            engine = "chihaya";
+            model = "Chihaya-sq";
+            rt = true;
+        } else if (s["FrameEngine"] == 6) {
+            engine = "chihaya";
+            model = "Chihaya-lemoe";
+            rt = true;
+        } else if (s["FrameEngine"] == 7) {
+            engine = "chihaya";
+            model = "Chihaya-yaoxi";
+            rt = true;
+        } else if (s["FrameEngine"] == 8) {
+            engine = "chihaya";
+            model = "Chihaya-tsuki";
+            rt = true;
+        }
+    }
+    bool lsScale = lsFilter(filter);
+    if (standard == 2147483647) {
+        if (rt && s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
+            lsScale = false;
+        }
+    }
+    if (!fx && (lsScale || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
         s["Renderer"] = "auto";
         s["Backend"] = 0;
     }
@@ -338,6 +390,40 @@ Json request(const Json &profile) {
     }
     if (s["Generate"] == true && s["Fsr3Generate"] == true) {
         result["fsr3_generate"] = true;
+    }
+    if (standard == 2147483647 && fx && s["FxVersion"] == 3) {
+        result["fx_balanced"] = true;
+        result["fx_pixel"] = false;
+    }
+    if (standard == 2147483647 && rt) {
+        result["chihaya_graph"] = s.value("ChihayaGraph", "");
+        result["chihaya_sr_weights"] = s.value("ChihayaSrWeights", "base");
+        result["chihaya_scale"] = 1;
+        if (s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
+            result["chihaya_scale"] = 2;
+        }
+        if (s["Generate"] == true) {
+            // 只清理实际 CUDA 会话的选项，纯缩放仍使用玩家所选滤镜和 HDR。
+            result["hdr"] = false;
+            result["native_hdr"] = false;
+            result["adaptive"] = false;
+            result["pacer"] = false;
+            result["autotune"] = false;
+            result["warmup"] = false;
+            result["smart"] = false;
+            result["internal"] = 0;
+            result["warp"] = false;
+            result["fsr3_upscale"] = false;
+            result["fsr3_generate"] = false;
+            if (result["factor"] != 2 && result["factor"] != 4) {
+                result["factor"] = 2;
+            }
+            if (result["chihaya_scale"] == 2) {
+                result["filter"] = 1;
+                result["sharp"] = false;
+                result["nearest"] = false;
+            }
+        }
     }
     return result;
 }
@@ -481,6 +567,17 @@ void saveProfile(const fs::path &path, const Json &profile) {
 
 Json standardSettings(const Json& profile, int standard) {
     Json s = settings(profile);
+    auto legacyRt = [&] {
+        if (s["FrameEngine"] == 5) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 6) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 7) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 8) {
+            s["FrameEngine"] = 0;
+        }
+    };
     // 这里只限制界面能力；完整历史执行链恢复前，引擎仍明确拒绝旧标准。
     if (standard == 100) {
         s["FrameEngine"] = 0;
@@ -502,6 +599,10 @@ Json standardSettings(const Json& profile, int standard) {
             s[key] = 0;
         }
     } else if (standard == 101) {
+        legacyRt();
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
         if (s["FluxModel"] > 1) {
             s["FluxModel"] = 0;
         }
@@ -513,11 +614,28 @@ Json standardSettings(const Json& profile, int standard) {
             s["NativeHdr"] = false;
         }
     } else if (standard == 102) {
-        // 0.1.2 已发布能力。
+        legacyRt();
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
     } else if (standard == 103) {
-        // 0.1.3 冻结当前正式能力；实验候选仍只在草案入口显式启用。
+        legacyRt();
+        if (s["FxVersion"] == 3) {
+            s["FxVersion"] = 0;
+        }
     } else if (standard == 2147483647) {
-        // 最新草案只在独立实现入口选择新增算法。
+        // 草案默认值仅投影到编辑副本，旧配置和未知字段保留原样。
+        if (!s.contains("AutoGrabEnabled")) {
+            s["AutoGrabEnabled"] = false;
+        }
+        if (!s.contains("AutoGrabKey")) {
+            s["AutoGrabKey"] = "F11";
+        }
+        if (!s.contains("GpuPriorityLevel")) {
+            s["GpuPriorityLevel"] = 1;
+        }
+        require(s["AutoGrabEnabled"].is_boolean() && s["AutoGrabKey"].is_string());
+        require(between(s["GpuPriorityLevel"], 0, 1));
     }
     return s;
 }
@@ -553,6 +671,50 @@ int readImplementationStandard(const Json& value, int fallback) {
         // 下一正式标准发布前不启用：else if (value == 104) { return 104; }
     }
     return fallback;
+}
+
+// 仅记录用户请求但本次会话不能执行的功能，保留游戏配置供切换模型使用。
+static Json fsfgDropped(const Json &j, const Config &c) {
+    Json dropped = Json::array();
+    auto add = [&](const char *option, const char *need) {
+        dropped.push_back({{"option", option}, {"needs", Json::array({need})}});
+    };
+    if (j.contains("blend") && (j.at("blend") == "fh_v1" || j.at("blend") == "decisive")) {
+        add("blend", "a model supporting non-soft blending");
+    }
+    if (j.contains("passes") && j.at("passes").is_number_integer() && j.at("passes") > 1) {
+        add("passes", "a model supporting multiple passes");
+    }
+    if (j.value("ladder", Json(false)) == true) {
+        add("ladder", "flyhighfg2");
+    }
+    if (j.value("contrail", Json(nullptr)) == "on") {
+        add("contrail", "a model that bends the motion path");
+    }
+    for (auto name : {"crosswind", "vernier"}) {
+        if (j.value(name, Json(false)) == true) {
+            Json needs = Json::array({"a model supporting motion correction"});
+            if (!c.linear) {
+                needs.push_back("linear_t");
+            }
+            dropped.push_back({{"option", name}, {"needs", std::move(needs)}});
+        }
+    }
+    auto requested = j.value("anchor", Json(nullptr));
+    if (!c.staticHud && (requested == "hold" || requested == "contours")) {
+        add("static_protection.anchor", "static_protection");
+    }
+    if (j.value("native_hdr", Json(false)) == true && !c.nativeHdr) {
+        Json needs = Json::array();
+        if (!c.hdr) {
+            needs.push_back("hdr");
+        }
+        if (c.cursorWarp) {
+            needs.push_back("warp off");
+        }
+        dropped.push_back({{"option", "native_hdr"}, {"needs", std::move(needs)}});
+    }
+    return dropped;
 }
 
 Config::Config(const Json &j) {
@@ -746,12 +908,18 @@ Config::Config(const Json &j) {
         fx11 = j.value("fx_dx11", false);
         fxAi = j.value("fx_ai", false);
         fxPerformance = j.value("fx_performance", false);
+        if (implementationStandard == 2147483647) {
+            fxBalanced = j.value("fx_balanced", false);
+        } else if (j.value("fx_balanced", false)) {
+            throw std::runtime_error("engine.frayxelMode");
+        }
         fxWide = j.value("fx_wide", false);
         fxPixel = j.value("fx_pixel", false);
         if (adaptive) {
             factor = 6;
         }
-        if (pacer || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxPixel)) ||
+        if ((fxBalanced && (fxPerformance || fxAi || fxPixel)) ||
+            pacer || (renderer == "vulkan" && fx11) || (!fx11 && (fxAi || fxPixel)) ||
             (hdr && (fxAi || fxPixel || !nativeHdr)) ||
             (adaptive && (fxAi || fxPixel)) || (fxAi && (factor != 2 || fxPerformance || fxWide || fxPixel))) {
             throw std::runtime_error("engine.frayxelMode");
@@ -797,14 +965,76 @@ Config::Config(const Json &j) {
         ladder = warmup = autotune = smart = pacer = adaptive = false;
         staticHud = cursorWarp = contrail = false;
     }
+    if (implementationStandard == 2147483647 && fg && !frayxel && !fsrGenerate) {
+        if (model == "fsfg-lite") {
+            droppedOptions = fsfgDropped(j, *this);
+        } else if (model == "fsfg-base") {
+            droppedOptions = fsfgDropped(j, *this);
+        } else if (model == "fsfg-pro") {
+            droppedOptions = fsfgDropped(j, *this);
+        }
+    }
+    auto configureRt = [&] {
+        if (implementationStandard != 2147483647) {
+            throw std::runtime_error("engine.rtMode");
+        }
+        rtGraph = j.value("chihaya_graph", "");
+        rtSrWeights = j.value("chihaya_sr_weights", "base");
+        rtUpscale = j.value("chihaya_scale", 1);
+        if (rtUpscale != 1 && rtUpscale != 2) {
+            throw std::runtime_error("engine.rtMode");
+        }
+        if (rtSrWeights != "base" && rtSrWeights != "extra8" && rtSrWeights != "stills-only-addition") {
+            throw std::runtime_error("engine.rtMode");
+        }
+        if (rtSrWeights == "stills-only-addition") {
+            if (rtUpscale == 2) {
+                if (model != "Chihaya-tsuki") {
+                    throw std::runtime_error("engine.rtMode");
+                }
+            }
+        }
+        if (fg) {
+            if (j.value("factor", 2) != 2 && j.value("factor", 2) != 4) {
+                throw std::runtime_error("engine.rtMode");
+            }
+            if ((factor != 2 && factor != 4) || hdr || adaptive || pacer || frayxel || fsr3() || captureOnly ||
+                smart || autotune || warmup || cursorWarp || internal != 0) {
+                throw std::runtime_error("engine.rtMode");
+            }
+            droppedOptions = Json::array();
+            if (renderer == "vulkan") {
+                if (independent) {
+                    droppedOptions.push_back({{"option", "independent_cursor"}, {"needs", "Chihaya Vulkan cursor overlay"}});
+                    independent = false;
+                }
+                if (osd) {
+                    droppedOptions.push_back({{"option", "osd"}, {"needs", "Chihaya Vulkan OSD overlay"}});
+                    osd = 0;
+                }
+            }
+            automaticRenderer = false;
+        }
+    };
+    if (model == "Chihaya-sq") {
+        configureRt();
+    } else if (model == "Chihaya-lemoe") {
+        configureRt();
+    } else if (model == "Chihaya-yaoxi") {
+        configureRt();
+    } else if (model == "Chihaya-tsuki") {
+        configureRt();
+    }
 }
 
-Json Config::frayxelStats(int w, int h, uint64_t bytes) const {
+Json Config::frayxelStats(int w, int h, uint64_t bytes, bool balancedActive) const {
     const char *version = "Frayxel Standard";
     if (fxAi) {
         version = "Frayxel AI";
     } else if (fxPerformance) {
         version = "Frayxel Performance";
+    } else if (implementationStandard == 2147483647 && fxBalanced && balancedActive) {
+        version = "Frayxel Balanced";
     }
     auto api = renderer;
     Json imageBytes = bytes;
@@ -812,11 +1042,16 @@ Json Config::frayxelStats(int w, int h, uint64_t bytes) const {
         api = "dx11";
         imageBytes = nullptr;
     }
-    return {{"engine", "frayxel"}, {"api", api},       {"model", version},
+    Json info = {{"engine", "frayxel"}, {"api", api},       {"model", version},
             {"width", w},          {"height", h},      {"wide", fxWide},
             {"pixel", fxPixel},    {"factor", factor}, {"image_bytes", imageBytes},
             {"native_hdr", nativeHdr}, {"adaptive", adaptive},
             {"plus_nodes", 0}};
+    if (implementationStandard == 2147483647 && fxBalanced && !balancedActive) {
+        info["dropped"] = Json::array({{{"option", "fx_balanced"},
+                                        {"needs", Json::array({"Balanced support on the selected GPU backend"})}}});
+    }
+    return info;
 }
 
 const char *Config::scaleShader() const {
@@ -1046,6 +1281,204 @@ int autoFactor(double period, double displayMs, double limitHz, double pair, dou
     }
     return factor;
 }
+// 同步宿主以一次 Present 的阻塞时间近似显示服务时间，排除主动等待及源帧间隔。
+void EvenPacer::control(double now, double service, bool missed) {
+    if (lastControl < 0) {
+        lastPenalty = now;
+    } else {
+        double k = std::exp((lastControl - now) / 300.);
+        pressure *= k;
+        strain *= k;
+    }
+    lastControl = now;
+    if (tick > 0 && service > 1.5 * tick) {
+        stallLoad = stallLoad * std::exp((lastStall - now) / 2000.) + 1.;
+        lastStall = now;
+    }
+    // 同一次呈现前过期的多个已排定相位只记一次。漏采、未排入网格的相位均不计。
+    bool stalled = now - lastStall < 20 && (stallLoad < 4 || now < hostUntil);
+    if (missed && now >= exemptUntil && !stalled) {
+        pressure += 1.;
+    }
+    if (tick > 0 && service > 1.7 * tick) {
+        strain += 2. * service / 300.;
+        lastStrain = now;
+    }
+    if (strain > 1.2) {
+        strainPenalty = 1;
+    }
+    if (strainPenalty && now - lastStrain >= 500) {
+        strainPenalty = 0;
+        strain = 0;
+    }
+    if (penalty && now - lastPenalty > 2000 && stallLoad >= std::max(0.7 * stallAtPenalty, 2.)) {
+        penalty = 0;
+        pressure = 0;
+        lastPenalty = now;
+        hostUntil = now + 30000;
+    }
+    if (pressure > 1.2 && penalty < 3 && now - lastPenalty > 500) {
+        int step = 1;
+        if (pressure > 3) {
+            step = 2;
+        }
+        penalty = std::min(3, penalty + step);
+        lastPenalty = now;
+        penaltyTick = tick;
+        pressure = 0;
+        stallAtPenalty = stallLoad;
+    } else if (penalty && pressure < 0.15 && now - lastPenalty > 6000) {
+        --penalty;
+        lastPenalty = now;
+    }
+}
+
+void EvenPacer::refresh(double now, double pairMs) {
+    if (!grid || !(tick > 0)) {
+        return;
+    }
+    // 同步网格每次按当前 tick 排期。降频前的旧网格还可能留下一个将来的时隙。
+    bool tooFast = previousTick > 0 && tick > 1.05 * previousTick;
+    if (tooFast) {
+        next = 0;
+        exemptUntil = std::max(exemptUntil, now + delay + 2 * pairMs);
+    }
+    if (tooFast || (penalty && std::abs(penaltyTick / tick - 1.) > 0.1)) {
+        penalty = 0;
+        pressure = 0;
+    }
+}
+
+bool EvenPacer::probeDue(double now, int factor, double period, double limitHz) {
+    if (factor > 1 || !probeAt) {
+        probeGap = 2500;
+        probeAt = now + probeGap;
+        return false;
+    }
+    if (grid || penalty || strainPenalty || now < probeAt) {
+        return false;
+    }
+    // 只探测计算耗时造成的拒绝，保持显示容量和帧率上限。
+    return autoFactor(period, tick, limitHz, 0, 0) >= 2;
+}
+
+void EvenPacer::probeSubmitted(double now) {
+    probeGap = std::min(20000., 2 * probeGap);
+    probeAt = now + probeGap;
+}
+
+void EvenPacer::observeDisplay(double ms) {
+    previousTick = tick;
+    if (!(ms > 0.9 && ms < 90)) {
+        return;
+    }
+    if (tick > 0 && ms > tick * 1.1) {
+        // 孤立长回调不改变刷新率，连续三个相近慢样本才换档。
+        if (std::abs(ms - pendingTick) > 0.1 * ms) {
+            slowTicks = 0;
+        }
+        pendingTick = ms;
+        if (++slowTicks < 3) {
+            return;
+        }
+    }
+    slowTicks = 0;
+    if (tick == 0 || std::abs(tick / ms - 1.) > 0.1) {
+        tick = ms;
+        next = 0;
+    } else {
+        tick += (ms - tick) * 0.2;
+    }
+}
+
+bool EvenPacer::vote(const Cadence& source, int factor, double limit, double hz) {
+    int moving = 0, off = 0;
+    for (double dt : source.samples) {
+        if (dt > 0.5 && dt < 100) {
+            ++moving;
+            if (std::abs(dt - source.decoded) > tick + 0.05 * source.decoded) {
+                ++off;
+            }
+        }
+    }
+    bool eligible = tick > 0 && limit + 0.5 >= hz;
+    bool generating = grid || (factor >= 2 && source.decoded >= 2 * tick);
+    bool want = eligible && generating && moving >= 8 && off * 4 >= moving;
+    int needed = 4;
+    if (grid && eligible && generating) {
+        needed = 960;
+    }
+    if (want == grid) {
+        votes = 0;
+    } else if (++votes >= needed) {
+        votes = 0;
+        grid = want;
+        stamp = late = delay = next = 0;
+        delayTarget = 0;
+        waits.clear();
+        return true;
+    }
+    return false;
+}
+
+bool EvenPacer::advance(double now, double dt, bool pair, double work) {
+    if (!pair) {
+        next = 0;
+    }
+    // 时钟领先时一起平移等待样本。长停顿重新锚定时扣除平均迟到量，避免重复加延迟。
+    double t = stamp + dt;
+    bool stepped = stamp > 0 && dt > 0.5 && now - t >= -50 && now - t < 250;
+    double back = 0;
+    if (stepped) {
+        back = std::max(0., t - now);
+        t -= back;
+        if (back > 0) {
+            for (double& wait : waits) {
+                wait += back;
+            }
+        }
+        if (pair && dt < 500) {
+            waits.push_back(now - stamp + back);
+            if (waits.size() > 128) {
+                waits.pop_front();
+            }
+        }
+    } else {
+        t = std::max(now - late, stamp);
+        next = 0;
+    }
+    late = 0.95 * (late + back) + 0.05 * (now - t);
+    stamp = t;
+    // FluxScale 5805815 的低延迟配置上限为 35 ms，先限制时钟修正，再跟踪 P95。
+    delay = std::min(35., delay + back);
+    if (waits.size() >= 8 && pair) {
+        double sorted[128];
+        std::copy(waits.begin(), waits.end(), sorted);
+        size_t k = size_t(std::round((waits.size() - 1) * 0.95));
+        std::nth_element(sorted, sorted + k, sorted + waits.size());
+        delayTarget = std::min(35., sorted[k] + work);
+        double rise = 0.25;
+        if (delayTarget - delay > 6) {
+            rise = 1.;
+        }
+        delay += std::clamp(delayTarget - delay, -0.25, rise);
+    }
+    return stepped && pair;
+}
+
+double EvenPacer::slot(double start, double step) {
+    if (next == 0) {
+        next = start;
+    }
+    double behind = start - next;
+    if (behind > step * 0.001) {
+        next += std::ceil(behind / step - 0.001) * step;
+    }
+    double due = std::max(next, start);
+    next += step;
+    return due;
+}
+
 std::pair<int, int> motionSize(int w, int h, bool fast, int internal) {
     double scale;
     if (!internal && fast && std::max(w, h) > 960) {

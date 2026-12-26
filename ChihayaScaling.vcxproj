@@ -23,6 +23,7 @@
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{3692d3ed-6fab-44b4-a8b5-eddb4fc51491}</ProjectGuid>
     <RootNamespace>ChihayaScaling</RootNamespace>
+    <VcpkgInstalledDir Condition="'$(VcpkgInstalledDir)'=='' and Exists('$(MSBuildProjectDirectory)\build\vcpkg_abi12_installed\x64-windows\include\NinaUI')">$(MSBuildProjectDirectory)\build\vcpkg_abi12_installed\</VcpkgInstalledDir>
     <VcpkgInstalledDir Condition="'$(VcpkgInstalledDir)'=='' and Exists('$(MSBuildProjectDirectory)\build\vcpkg_installed\x64-windows\include\NinaUI')">$(MSBuildProjectDirectory)\build\vcpkg_installed\</VcpkgInstalledDir>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
@@ -104,6 +105,8 @@
     <BuildRevision Condition="'$(BuildRevision)'=='' and Exists('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))')">$([System.IO.File]::ReadAllText('$(GitCommonMetadata)\$(GitHead.Replace(`ref: `,``))').Trim())</BuildRevision>
     <BuildRevision Condition="'$(BuildRevision)'==''">$(GitHead)</BuildRevision>
     <DisplayVersion>$(BuildChannel) $(ReleaseVersion)</DisplayVersion>
+    <ProgramVersion>$(BuildChannel)/$(ReleaseVersion)</ProgramVersion>
+    <ProgramVersion Condition="'$(BuildChannel)'!='Release' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">$(ProgramVersion)/$(BuildRevision)</ProgramVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Development' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(BuildRevision)', '^[a-fA-F0-9]{7,64}$'))">Dev $(ReleaseVersion)+$(BuildRevision.Substring(0,7))</DisplayVersion>
     <DisplayVersion Condition="'$(BuildChannel)'=='Nightly' and $(BuildRevision.Length) &gt;= 7">Nightly $(ReleaseVersion.Split('.')[0])+$(BuildRevision.Substring(0,7))</DisplayVersion>
   </PropertyGroup>
@@ -112,6 +115,14 @@
   </Target>
   <Target Name="PrepareModels" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64' and '$(AllModels)'=='true'">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)PrepareModels.ps1&quot; -Output &quot;$(OutDir)models&quot;" />
+  </Target>
+  <Target Name="PrepareChihayaCudaResources" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64' and '$(ChihayaCudaResources)'!='' and ('$(BuildChannel)'=='Nightly' or '$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">
+    <Error Condition="!Exists('$(ChihayaCudaResources)\base\Chihaya-CUDA\catalog.json')" Text="ChihayaCudaResources must point to a complete ChihayaCUDA bundle." />
+    <ItemGroup>
+      <ChihayaCudaResource Include="$(ChihayaCudaResources)\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ChihayaCudaResource)" DestinationFiles="@(ChihayaCudaResource->'$(OutDir)ChihayaCUDA\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Prepared @(ChihayaCudaResource->Count()) Chihaya CUDA resource files." />
   </Target>
   <PropertyGroup>
     <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>
@@ -132,7 +143,7 @@
       <PreprocessorDefinitions>PRODUCT_NAME=\"$(TargetName)\";PRODUCT_FILE=\"$(TargetName).exe\";DISPLAY_VERSION=\"$(DisplayVersion)\";RELEASE_VERSION=$(ReleaseVersion.Replace('.',',')),0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
     <ClCompile>
-      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";DISPLAY_VERSION="$(DisplayVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>PRODUCT_NAME="$(TargetName)";DISPLAY_VERSION="$(DisplayVersion)";CHI_PROGRAM_VERSION="$(ProgramVersion)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
     </ClCompile>
@@ -282,21 +293,14 @@
     <None Include="linux\CheckPermissions.cmake" />
     <None Include="linux\package.sh" />
     <None Include="linux\strings.tsv" />
-    <None Include="tests\Switch.ps1" />
-    <None Include="tests\Acceptance.ps1" />
-    <None Include="tests\Acceptance.Tests.ps1" />
-    <None Include="tests\Parity.ps1" />
     <None Include="tests\Parity.json" />
-    <None Include="tests\Ui.ps1" />
-    <None Include="tests\Performance.ps1" />
-    <None Include="tests\Smoke.ps1" />
-    <None Include="tests\Frayxel.ps1" />
     <None Include="LICENSE" />
     <None Include="ChihayaScaling-LICENSE.txt" />
     <None Include="NOTICE.txt" />
     <None Include="PRIVACY.txt" />
     <Image Include="ChihayaScaling.png" />
     <Image Include="ComparisonEmbedded.png" />
+    <Image Include="ComparisonLatest.png" />
     <Image Include="ConsistencyEmbedded.png" />
     <Image Include="QualificationEmbedded.jpg" />
     <ClInclude Include="VulkanOutput.h" />
@@ -336,6 +340,13 @@
     <ClInclude Include="Fsr3.h" />
     <None Include="FsrMotion.hlsl" />
     <ClInclude Include="Render12.h" />
+    <ClCompile Include="ChihayaCuda.cpp">
+      <AdditionalIncludeDirectories>$(CUDA_PATH)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="Exists('$(CUDA_PATH)\include\nvrtc.h') and Exists('$(CUDA_PATH)\bin\nvrtc64_120_0.dll')">CHI_CUDA12;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClInclude Include="ChihayaCudaInterop.h" />
+    <ClInclude Include="ChihayaVulkan.h" />
+    <ClCompile Include="ChihayaVulkan.cpp" />
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
     <ClInclude Include="FrayxelStandardRing.h" />
@@ -344,6 +355,7 @@
     <None Include="ChihayaScaling.manifest" />
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />
+    <None Include="ChihayaRT.hlsl" />
     <None Include="GenerationPlus.hlsl" />
     <None Include="GenerationLiteCo8.hlsl" />
     <None Include="GenerationLiteSpatial.hlsl" />
@@ -351,12 +363,12 @@
     <None Include="GenerationLiteEnhanced.hlsl" />
     <None Include="GenerationBaseDirectLds.hlsl" />
     <None Include="GenerationBaseDirectLds2D.hlsl" />
+    <None Include="GenerationBaseBlock.hlsl" />
     <None Include="GenerationBaseDirectLdsRows.hlsl" />
     <ClInclude Include="GenerationBaseDirectLds.h" />
     <None Include="nina.cpp" />
     <None Include="tests\Lanczos.cpp" />
     <None Include="tests\Transfer.cpp" />
-    <None Include="tests\Verify.ps1" />
     <None Include="PrepareModels.ps1" />
     <None Include="NOTICE-Models.txt" />
     <ClCompile Include="Overlay.cpp" />
@@ -391,6 +403,10 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
     <MakeDir Directories="$(OutDir)licenses" />
+    <Error Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release' and !Exists('$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll')" Text="Missing matching Release yaml-cpp runtime in VcpkgInstalledDir." />
+    <Error Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Debug' and !Exists('$(VcpkgInstalledDir)x64-windows\debug\bin\yaml-cppd.dll')" Text="Missing matching Debug yaml-cpp runtime in VcpkgInstalledDir." />
+    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release'" SourceFiles="$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Debug'" SourceFiles="$(VcpkgInstalledDir)x64-windows\debug\bin\yaml-cppd.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\ninaui\copyright" DestinationFiles="$(OutDir)licenses\ninaui.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\nlohmann-json\copyright" DestinationFiles="$(OutDir)licenses\nlohmann-json.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\yaml-cpp\copyright" DestinationFiles="$(OutDir)licenses\yaml-cpp.txt" SkipUnchangedFiles="true" />
@@ -399,7 +415,7 @@
     <Copy SourceFiles="NOTICE.txt;ChihayaScaling-LICENSE.txt;LICENSE;PRIVACY.txt;ChihayaScaling.png" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(OutDir)ChihayaScaling.product" Lines="$(TargetFileName)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
-  <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(GITHUB_ACTIONS)'!='true'">
+  <Target Name="PackagePortable" AfterTargets="RecordProduct" Condition="'$(Configuration)|$(Platform)'=='Release|x64' and '$(BuildChannel)'=='Release' and '$(GITHUB_ACTIONS)'!='true'">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)Package.ps1&quot; -Exe &quot;$(TargetPath)&quot; -Installed &quot;$(VcpkgInstalledDir)x64-windows&quot; -Vulkan &quot;$(ChihayaVulkan)&quot; -FsrEnabled &quot;$(FsrEnabled)&quot; -AllModels &quot;$(AllModels)&quot;" />
   </Target>
   <ImportGroup Label="ExtensionTargets">

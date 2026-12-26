@@ -13,6 +13,43 @@ inline bool isFsfg(std::string_view model) {
 inline bool isRife(std::string_view model) {
     return model == "rife-v4.22-lite" || model == "rife-v4.26";
 }
+// 只描述 chihaya.rt.motion.v2 的采样网格，不表示训练权重已经可用。
+struct RtGrid {
+    int w = 0, h = 0, stride = 0;
+};
+inline int rtScale(int standard, std::string_view model) {
+    if (standard != 2147483647) {
+        return 0;
+    }
+    if (model == "Chihaya-sq") {
+        return 2;
+    } else if (model == "Chihaya-lemoe") {
+        return 3;
+    } else if (model == "Chihaya-yaoxi") {
+        return 4;
+    } else if (model == "Chihaya-tsuki") {
+        return 5;
+    }
+    return 0;
+}
+inline RtGrid rtGrid(int standard, std::string_view model, int w, int h) {
+    int scale = rtScale(standard, model);
+    if (!scale || w < 2 || h < 2 || w > 16384 || h > 16384) {
+        return {};
+    }
+    int stride = 2;
+    if (scale == 5) {
+        stride = 1;
+    }
+    auto axis = [scale](int n) {
+        int groups = (n * scale + 128) / 256;
+        if (groups < 1) {
+            groups = 1;
+        }
+        return groups * 32;
+    };
+    return {axis(w), axis(h), stride};
+}
 inline bool isLsfg(std::string_view model) {
     return model == "lsfg" || model == "lsfg2" || model == "lsfg4";
 }
@@ -25,9 +62,9 @@ inline const LosslessFilter* lsFilter(int id) {
 
 // FluxScale UI schema 1 and engine protocol 1 have different names and units.
 Json settings(const Json& profile = Json::object());
-Json preset(Json profile, int index);
-Json request(const Json& profile);
 int defaultImplementationStandard();
+Json preset(Json profile, int index, int standard = defaultImplementationStandard());
+Json request(const Json& profile, int standard = defaultImplementationStandard());
 int readImplementationStandard(const Json& value, int fallback);
 Json standardSettings(const Json& profile, int standard);
 Json restoreStandardSettings(const Json& original, const Json& shown, const Json& edited);
@@ -47,10 +84,12 @@ CropRect resolveCrop(const Json& crop, int w, int h);
 struct Config {
     std::string renderer, requestedRenderer;
     Json regions, crop;
+    Json droppedOptions;
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int implementationStandard;
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
+    bool fxBalanced=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }
     bool autotune, crosswind, vernier, nativeHdr, ladder, warmup, slicePair;
@@ -64,6 +103,9 @@ struct Config {
         return scaling || (fg && isLsfg(model));
     }
     std::string model;
+    // 只在 Latest 的 Chihaya 会话使用；基础资源和追加候选独立选择。
+    std::string rtGraph, rtSrWeights = "base";
+    int rtUpscale = 1;
     bool pin, staticHud, decisive, coherent, contrail, linear;
     bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;
     int osd, font, corner, opacity, color;
@@ -77,7 +119,7 @@ struct Config {
     float strength, ratio;
     explicit Config(const Json&);
     const char* scaleShader() const;
-    Json frayxelStats(int w, int h, uint64_t bytes) const;
+    Json frayxelStats(int w, int h, uint64_t bytes, bool balancedActive=false) const;
 };
 
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);
@@ -183,6 +225,27 @@ struct Cadence {
     double budgetMs() const;
 };
 int autoFactor(double period, double displayMs, double limitHz, double pair, double mid);
+// FlyHigh 75edb9a。只由草案的同步 Pacer 会话持有，时刻和时长均为毫秒。
+struct EvenPacer {
+    std::deque<double> waits;
+    double stamp = 0, late = 0, delay = 0, next = 0;
+    double tick = 0, previousTick = 0, pendingTick = 0;
+    int slowTicks = 0, votes = 0;
+    bool grid = false;
+    int penalty = 0, strainPenalty = 0;
+    double pressure = 0, strain = 0, stallLoad = 0, stallAtPenalty = 0;
+    double lastControl = -1, lastPenalty = 0, lastStall = -100, lastStrain = 0;
+    double exemptUntil = 0, hostUntil = 0, penaltyTick = 0, delayTarget = 0;
+    double probeAt = 0, probeGap = 2500;
+    bool probeDue(double now, int factor, double period, double limitHz);
+    void probeSubmitted(double now);
+    void control(double now, double service, bool missed);
+    void refresh(double now, double pairMs);
+    void observeDisplay(double ms);
+    bool vote(const Cadence& source, int factor, double limit, double hz);
+    bool advance(double now, double dt, bool pair, double work);
+    double slot(double start, double step);
+};
 std::pair<int, int> motionSize(int w, int h, bool fast, int internal);
 std::vector<unsigned char> protectionMask(const Json& regions, int w, int h);
 // Render guard, matching FluxScale engine/render/guard.rs.

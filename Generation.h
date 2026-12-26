@@ -24,8 +24,39 @@ struct Dispatch {
     Args constants;
     int candidate = 0;
 };
+// 工作草案 FSFG 的预热按同一组三个时间戳选最快整次，避免拼接不同轮次。
+struct FsfgTiming {
+    uint64_t valid = 0, invalid = 0;
+    double best = 0, pair = 0;
+
+    void record(uint64_t a, uint64_t b, uint64_t c, uint64_t hz, bool extra) {
+        if (!hz || a >= c || (!extra && (a >= b || b >= c))) {
+            ++invalid;
+            return;
+        }
+        ++valid;
+        if (extra) {
+            return;
+        }
+        double ms = 1000. * (c - a) / hz;
+        if (!best || ms < best) {
+            best = ms;
+            pair = 1000. * (b - a) / hz;
+        }
+    }
+};
 struct Network {
     std::string weightHash;
+    int draftFsfg = 0;
+    int draftHead = 0;
+    int draftScratch = 0;
+    int draftPacked = 0;
+    UINT scratchSavedBytes = 0;
+    UINT hudWords = 0;
+    UINT pinWords = 0;
+    com_ptr<ID3D11ComputeShader> pinStats;
+    com_ptr<ID3D11UnorderedAccessView> pinOutput;
+    com_ptr<ID3D11ShaderResourceView> pinInput;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;
@@ -34,7 +65,7 @@ struct Network {
     int pairSlices = 1;
     std::string model;
     int width = 0, height = 0, passes = 0;
-    com_ptr<ID3D11ComputeShader> detectHud, lockHud;
+    com_ptr<ID3D11ComputeShader> detectHud, lockHud, ageHud;
     com_ptr<ID3D11UnorderedAccessView> history;
     com_ptr<ID3D11ShaderResourceView> ages;
     com_ptr<ID3D11ComputeShader> detector[4];
