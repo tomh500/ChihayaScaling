@@ -358,18 +358,17 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         // 全屏穿透窗口不接收点击。保留游戏热点，仅把可见光标投影到放大后的内容。
         // WGC 已捕获光标时不能再叠加副本。
         if (!fullscreen && !c.independent) {
-            if (c.cursor && !c.dxgi) {
-                return restore();
-            }
-            mapped = true;
-        }
-        if (fullscreen && !mapped) {
-            if (hidden || last.x != LONG_MIN) {
-                suspend();
-            }
-            return confine(limit);
+            mapped = !c.cursor || c.dxgi;
         }
         region = limit;
+        confine(region);
+        if (!mapped) {
+            return suspend();
+        }
+    } else if (latest) {
+        if (active) {
+            restore();
+        }
     } else if (c.clip) {
         RECT next{};
         if (!active && !GetClipCursor(&old)) {
@@ -396,11 +395,21 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         (latest && c.clip && !PtInRect(&region, ci.ptScreenPos))) {
         return suspend();
     }
+    // 隐藏光标仍保留游戏限制。只有显示副本创建失败时才放开未映射的系统热点。
+    auto unavailable = [&] {
+        if (latest && c.clip && !fullscreen && !c.independent) {
+            return restore();
+        }
+        suspend();
+    };
     if (!layer) {
         layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                                 L"Static", L"ChihayaScaling Pointer", WS_POPUP, 0, 0, 1, 1, output, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
         if (!layer) {
+            if (latest) {
+                unavailable();
+            }
             return;
         }
         if (c.dxgi && !SetWindowDisplayAffinity(layer, WDA_EXCLUDEFROMCAPTURE)) {
@@ -409,19 +418,22 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         initialized = !!MagInitialize();
     }
     if (!initialized) {
+        if (latest) {
+            unavailable();
+        }
         return;
     }
     bool changed = ci.hCursor != o.lastCursor;
     if (changed) {
         cursorImage(nullptr, o, ci.hCursor);
         if (o.lastCursor != ci.hCursor) {
-            return suspend();
+            return unavailable();
         }
         int n = std::lround(128 * c.cursorScale);
         Dib dib;
         if (!create(dib, n, n)) {
             o.lastCursor = nullptr;
-            return suspend();
+            return unavailable();
         }
         auto at = [&](int i) {
             return std::min(127, int((i + .5f) / c.cursorScale));
@@ -436,7 +448,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         if (!UpdateLayeredWindow(layer, nullptr, nullptr, &size, dib.dc, &origin, 0, &blend, ULW_ALPHA)) {
             o.lastCursor = nullptr;
-            return suspend();
+            return unavailable();
         }
     }
     float ow = float(out.right - out.left), oh = float(out.bottom - out.top);
@@ -445,7 +457,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
               out.top + std::lround(oh * .5f + (y - .5f) * h * k - o.hotspot.y * c.cursorScale)};
     if (changed || pos.x != last.x || pos.y != last.y) {
         if (!SetWindowPos(layer, HWND_TOPMOST, pos.x, pos.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
-            return suspend();
+            return unavailable();
         }
         last = pos;
         ++o.draws;
@@ -454,9 +466,7 @@ void ClipGuard::update(HWND hwnd, HWND output, const Config &c, Overlay &o, int 
         hidden = !!MagShowSystemCursor(FALSE);
     }
     if (!hidden) {
-        suspend();
-    } else if (latest && c.clip) {
-        confine(region);
+        unavailable();
     }
 }
 void ClipGuard::suspend() {
@@ -467,16 +477,14 @@ void ClipGuard::suspend() {
         ShowWindow(layer, SW_HIDE);
     }
     last = {LONG_MIN, LONG_MIN};
-    if (managed && active) {
-        RECT current{};
-        if (GetClipCursor(&current) && (!EqualRect(&current, &applied) || ClipCursor(&old))) {
-            active = false;
-        }
-    }
 }
 void ClipGuard::restore() {
     suspend();
     if (managed) {
+        RECT current{};
+        if (active && GetClipCursor(&current) && (!EqualRect(&current, &applied) || ClipCursor(&old))) {
+            active = false;
+        }
         return;
     }
     RECT current{};
