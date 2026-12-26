@@ -32,6 +32,25 @@ float3 reduceFrame(Texture2D<float4> src, float2 uv) {
     return lerp(top, bottom, f.y);
 }
 
+// 部分 SM5 驱动将正数向零截断。比较两侧的半精度数，正中取偶数。
+uint nearestHalf(float v) {
+    uint a = f32tof16(v);
+    float x = f16tof32(a);
+    if (x == v) {
+        return a;
+    }
+    uint b = a + 1;
+    if (x > v) {
+        b = a - 1;
+    }
+    float da = abs(x - v);
+    float db = abs(f16tof32(b) - v);
+    if (db < da || (db == da && (a & 1u))) {
+        return b;
+    }
+    return a;
+}
+
 [numthreads(8, 8, 1)]
 void rtReduce(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= motionSize) || id.z >= 2) {
@@ -44,7 +63,7 @@ void rtReduce(uint3 id : SV_DispatchThreadID) {
     } else {
         rgb = reduceFrame(frameB, uv);
     }
-    uint3 bits = f32tof16(rgb);
+    uint3 bits = uint3(nearestHalf(rgb.r), nearestHalf(rgb.g), nearestHalf(rgb.b));
     uint index = (id.z * motionSize.y + id.y) * motionSize.x + id.x;
     inputPair[index] = uint2(bits.x | (bits.y << 16), bits.z);
 }
