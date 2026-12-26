@@ -18,7 +18,7 @@ if ($FsrEnabled -eq 'true') {
     }
 }
 
-# Package only the three known models. A partial model install is a build error.
+# Preserve the original three-model layout when AllModels is false.
 $models = Join-Path $PSScriptRoot 'build/flyhigh/models'
 if ($AllModels -eq 'true') {
     $models = Join-Path $out 'models'
@@ -66,6 +66,26 @@ if ($ChihayaCudaResources) {
     $catalog = Join-Path $cudaRoot 'base/Chihaya-CUDA/catalog.json'
     if (!(Test-Path -LiteralPath $catalog) -or (Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash -ne 'AE35E46ACE563FEAD90E7AFEA3DC3DB064887546315E86AF7227898D8E988A1B') {
         throw 'Missing or mismatched Chihaya CUDA catalog.'
+    }
+    $index = Get-Content -LiteralPath $catalog -Raw | ConvertFrom-Json
+    foreach ($model in 'Chihaya-sq','Chihaya-lemoe','Chihaya-yaoxi','Chihaya-tsuki') {
+        foreach ($entry in $index.models.$model.sha256.PSObject.Properties) {
+            $path = Join-Path $cudaRoot "base/Chihaya-CUDA/$model/$($entry.Name)"
+            if (!(Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.Value) {
+                throw "Missing or mismatched Chihaya resource: $model/$($entry.Name)"
+            }
+        }
+    }
+    $kernels = [ordered]@{
+        MotionSR = '5249AA1BFB7517D3B60465853F9254C68A83EB678C0A5E1FB1D385CC2EA40E11'
+        Swift = 'DE16EA4AC2BE561764F4BC0DBB05E40F4F6F84004EA7E74343E470A65AA171C7'
+        Quarter = '8560F806C269B8B7B3EA16FDC98B904516A994CC8325E6EE7C35669B7BB52346'
+    }
+    foreach ($kernel in $kernels.GetEnumerator()) {
+        $path = Join-Path $cudaRoot "base/Chihaya-CUDA/CUDA/$($kernel.Key)/kernel.cu"
+        if (!(Test-Path -LiteralPath $path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $kernel.Value) {
+            throw "Missing or mismatched Chihaya CUDA kernel: $($kernel.Key)"
+        }
     }
     foreach ($file in Get-ChildItem -LiteralPath $cudaRoot -File -Recurse) {
         $relative = [IO.Path]::GetRelativePath($cudaRoot, $file.FullName).Replace('\', '/')
