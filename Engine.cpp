@@ -162,6 +162,21 @@ static Config galaxyConfig(const Json& request, uintptr_t flags) {
         session["sharp"] = false;
         session["nearest"] = false;
         session["strength"] = 0;
+        // 游戏已经超分时，只归一化本次有效管线，保留玩家原配置和候选选择。
+        auto model = request.value("model", "");
+        if (model == "Chihaya-sq") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-lemoe") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-yaoxi") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-tsuki") {
+            session["chihaya_scale"] = 1;
+            if (request.value("chihaya_sr_weights", "base") == "stills-only-addition") {
+                // 此候选只允许 SR2；SR 已由游戏接管时不应校验或加载该闲置候选。
+                session["chihaya_sr_weights"] = "base";
+            }
+        }
     }
     if (suppressGeneration) {
         session["fg"] = false;
@@ -184,6 +199,33 @@ static Config galaxyConfig(const Json& request, uintptr_t flags) {
     }
     return next;
 }
+
+#ifdef CHI_PREVIEW_BUILD
+int chihayaGalaxyReviewProbe() {
+    int cases = 0;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        for (bool plus : {false, true}) {
+            for (const char *weights : {"base", "extra8", "stills-only-addition"}) {
+                if (std::string_view(weights) == "stills-only-addition" && std::string_view(model) != "Chihaya-tsuki") {
+                    continue;
+                }
+                Json request{{"implementation_standard", 2147483647}, {"model", model}, {"fg", true},
+                    {"renderer", "dx11"}, {"factor", 2}, {"filter", 1}, {"plus_optimizations", plus},
+                    {"chihaya_scale", 2}, {"chihaya_sr_weights", weights}};
+                auto original = request;
+                auto c = galaxyConfig(request, 1);
+                if (c.rtUpscale != 1 || !c.fg || c.model != model || c.plusOptimizations != plus || request != original) {
+                    throw std::runtime_error("Chihaya Galaxy SR suppression");
+                }
+                ++cases;
+            }
+        }
+    }
+    std::cout << Json{{"ok", true}, {"scope", "PR24 game-owned Chihaya SR suppression only"},
+        {"cases", cases}, {"cuda_model_execution", false}, {"saved_request_preserved", true}}.dump() << std::endl;
+    return 0;
+}
+#endif
 
 Json command(Host& host, const Json& r) {
     if (!r.contains("command") || !r.at("command").is_string()) {

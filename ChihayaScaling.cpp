@@ -25,6 +25,7 @@ namespace chihaya {
 #ifdef CHI_PREVIEW_BUILD
 int chihayaInteropProbe(const Json &request);
 int chihayaReviewProbe();
+int chihayaGalaxyReviewProbe();
 static int chihayaIntegrationProbe() {
     ui::Application application;
     Json result;
@@ -4384,6 +4385,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         }
         if (mode == L"--chihaya-review-probe") {
             return chihayaReviewProbe();
+        }
+        if (mode == L"--chihaya-galaxy-review-probe") {
+            return chihayaGalaxyReviewProbe();
         }
         if (mode == L"--chihaya-interop-probe") {
             Json q;
