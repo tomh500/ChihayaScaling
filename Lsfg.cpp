@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
+#include "LsGraph.h"
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -17,6 +18,7 @@
 
 namespace chihaya {
 namespace {
+constexpr auto lossless3300Hash = "91BF76C28891DE37B93EBF34C21B4F195DA518A0A6F69E9F5DD642E04BB0D540";
 // Steam writes quoted KeyValues to both the library index and app manifests.
 Json steamFile(const fs::path& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -82,7 +84,7 @@ bool localRoot(const fs::path& path) {
 }
 
 // Shared by the probe and every subsequent session. LastOwner is local evidence, not a Steam entitlement.
-int loadVerified(const fs::path& root, const std::string& owner, HMODULE& dll, bool& modern) {
+int loadVerified(const fs::path& root, const std::string& owner, HMODULE& dll, bool& modern, std::string* weights = nullptr) {
     if (!localRoot(root)) {
         return NotInstalled;
     }
@@ -119,11 +121,19 @@ int loadVerified(const fs::path& root, const std::string& owner, HMODULE& dll, b
     DWORD bytes{};
     const char* expected = "626B196D799606CD4250B7B29E04228692AB70CF56A5D1BBB56D748C8219F0EB";
     if (modern) {
-        expected = "91BF76C28891DE37B93EBF34C21B4F195DA518A0A6F69E9F5DD642E04BB0D540";
+        expected = lossless3300Hash;
     }
     if (!ReadFile(file, image.data(), DWORD(image.size()), &bytes, nullptr) || bytes != image.size() ||
         sha256(image) != expected) {
         return Unsupported;
+    }
+    if (weights) {
+        // 草案只读已验证的快照，不在主进程加载 DLL 或更改当前工作目录。
+        if (!modern || app.value("buildid", "") != "27515791") {
+            return Unsupported;
+        }
+        *weights = std::move(image);
+        return Ok;
     }
     // Keep relative config.ini lookup consistent from DLL initialization onward.
     fs::current_path(dir);
@@ -134,7 +144,7 @@ int loadVerified(const fs::path& root, const std::string& owner, HMODULE& dll, b
     return Ok;
 }
 
-int verifyInstallation(fs::path& library, HMODULE& dll, bool& modern) {
+int verifyInstallation(fs::path& library, HMODULE& dll, bool& modern, std::string* weights = nullptr) {
     if (sizeof(void*) != 8) {
         return Unsupported;
     }
@@ -174,7 +184,7 @@ int verifyInstallation(fs::path& library, HMODULE& dll, bool& modern) {
     int failure = NotInstalled;
     if (!library.empty()) {
         try {
-            failure = loadVerified(library, owner, dll, modern);
+            failure = loadVerified(library, owner, dll, modern, weights);
             if (!failure) {
                 return Ok;
             }
@@ -197,7 +207,7 @@ int verifyInstallation(fs::path& library, HMODULE& dll, bool& modern) {
         if (candidate == library) {
             continue;
         }
-        int result = loadVerified(candidate, owner, dll, modern);
+        int result = loadVerified(candidate, owner, dll, modern, weights);
         if (!result) {
             library = std::move(candidate);
             return Ok;
@@ -834,6 +844,9 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         sample["scaling"] = c.scaling;
         sample["scaling_subtype"] = c.subtype;
         sample["renderer"] = "lsfg";
+        if (cfg->implementationStandard == 2147483647 && cfg->lsPipeline == 2) {
+            sample["ls_native_fallback"] = true;
+        }
         sample["worker_pid"] = workerPid;
         sample["width"] = r.width;
         sample["height"] = r.height;
@@ -919,6 +932,27 @@ Json losslessActivity(DWORD pid) {
             {"elapsed_ms", GetTickCount64() - start},
             {"gpu_ticks_delta", delta(gpu, nextGpu)},
             {"present_delta", delta(frames, nextFrames)}};
+}
+
+int readLsWeights(const Config& c, fs::path library, LsWeights& weights) try {
+    weights = {};
+    int standard = c.implementationStandard;
+    if (standard == 2147483647) {
+        if (library.empty() || !c.fg || !isLsfg(c.model)) {
+            return NotInstalled;
+        }
+        HMODULE unused{};
+        bool modern = false;
+        int result = verifyInstallation(library, unused, modern, &weights.bytes);
+        if (result == Ok) {
+            weights.hash = lossless3300Hash;
+            weights.version = 27515791;
+        }
+        return result;
+    }
+    return Unsupported;
+} catch (const std::exception&) {
+    return FilesMissing;
 }
 
 const char* lsfgMessage(int code) {

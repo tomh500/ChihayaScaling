@@ -5,6 +5,8 @@
 
 namespace chihaya {
 struct Network;
+struct LsGraph;
+struct LsWeights;
 struct Overlay;
 struct PhasePlan;
 struct Render12 {
@@ -20,6 +22,11 @@ struct Render12 {
     void prepareMode(const Config&);
     void switchMode();
     void input(ID3D11Texture2D*);
+    std::shared_ptr<LsGraph> prepareLs(const Config&, const LsWeights&);
+    void lsInput(const std::shared_ptr<LsGraph>&, bool reset);
+    void lsGenerate(int phase);
+    bool prepareLsBridge(ID3D11Device*);
+    ID3D11RenderTargetView* lsBridgeTarget();
     void temporal(double dt);
     ID3D11Texture2D* captureTarget();
     bool cut(Network&, double);

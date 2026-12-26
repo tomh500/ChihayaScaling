@@ -61,6 +61,10 @@ struct Config {
     bool scene, captureOnly, full, fg, sharp, nearest, dxgi, hdr, cursor, show, nosync, vrr, autoCrop;
     bool plusOptimizations;
     int implementationStandard;
+#ifdef _WIN32
+    // 仅限会话。0 原版宿主，1 草案本地计算，2 显式报告回退。
+    int lsPipeline = 0;
+#endif
     bool frayxel=false, fx11=false, fxAi=false, fxPerformance=false, fxWide=false, fxPixel=false;
     bool fsrUpscale, fsrGenerate;
     bool fsr3() const { return fsrUpscale || fsrGenerate; }

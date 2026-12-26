@@ -25,7 +25,7 @@ void publish(Host& host, Json s) {
 
 static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config cfg) {
     try {
-        if (cfg.lossless()) {
+        if (cfg.lossless() && cfg.lsPipeline != 1) {
             runLsfg(stop, host, hwnd, pid, cfg);
             publish(host, {{"state", "idle"}});
             return;
@@ -48,6 +48,17 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
                     break;
                 }
                 std::string_view key = e.what();
+                if (cfg.implementationStandard == 2147483647 && cfg.lsPipeline == 1 && key == "engine.lsGraph") {
+                    // 本地建图不可用时，原模型回原版隔离宿主，不能交给 FlyHigh 的回退逻辑。
+                    {
+                        std::lock_guard lock(host.mutex);
+                        host.surface.reset();
+                        host.usingLossless = true;
+                    }
+                    cfg.lsPipeline = 2;
+                    runLsfg(stop, host, hwnd, pid, cfg);
+                    break;
+                }
                 if (!cfg.frayxel && !cfg.fsr3() && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
                     key == "engine.dx12") {
                     cfg.renderer = "dx11";
@@ -171,7 +182,31 @@ Json command(Host& host, const Json& r) {
         } else if (standard == 103) {
             // 0.1.3 使用已经集成的正式修复，未通过的候选不随版本号启用。
         } else if (standard == 2147483647) {
-            // 工作草案只在各模型、后端自己的分支中准入新实现。
+            if (cfg.fg && isLsfg(cfg.model) && !cfg.scaling) {
+                if (r.value("ls_native", false)) {
+                    cfg.lsPipeline = 2;
+                    if (!cfg.adaptive && !cfg.hdr && !cfg.pacer) {
+                        if (cfg.renderer == "dx11") {
+                            cfg.lsPipeline = 1;
+                        } else if (cfg.renderer == "dx11-enhanced") {
+                            cfg.lsPipeline = 1;
+                        } else if (cfg.renderer == "dx12") {
+                            cfg.lsPipeline = 1;
+#ifdef CHI_VULKAN
+                        } else if (cfg.renderer == "vulkan" && !cfg.dxgi) {
+                            cfg.lsPipeline = 1;
+#endif
+                        }
+                    }
+                }
+                if (cfg.lsPipeline == 1) {
+                    cfg.smart = false;
+                    cfg.autotune = false;
+                    cfg.warmup = false;
+                    cfg.cursorWarp = false;
+                    cfg.slicePair = false;
+                }
+            }
         }
 
         if (cfg.hdr && cfg.dxgi) {
@@ -186,7 +221,7 @@ Json command(Host& host, const Json& r) {
         host.pause = host.hide = false;
         {
             std::lock_guard lock(host.mutex);
-            host.usingLossless = cfg.lossless();
+            host.usingLossless = cfg.lossless() && cfg.lsPipeline != 1;
             host.implementationStandard = cfg.implementationStandard;
             host.requestedPlus = cfg.plusOptimizations;
             host.switchError.clear();

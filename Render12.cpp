@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
 #include "Render12.h"
+#include "LsGraph.h"
 #include "Fsr3.h"
 #include "Generation.h"
 #include "Overlay.h"
@@ -411,6 +412,9 @@ struct Render12::Data {
     Slot slots[6];
     std::unique_ptr<FrayxelDx> fx;
     std::unique_ptr<FrayxelDx> pendingFx;
+    // 保持图至最后一个队列围栏完成，含异常退出和取消重建。
+    std::shared_ptr<LsGraph> ls;
+    com_ptr<ID3D11RenderTargetView> lsBridge[2];
     std::unique_ptr<Fsr3> fsr;
     Pipeline estimate, convert;
     Texture vectors, depth, scaled;
@@ -1089,7 +1093,7 @@ void Render12::prepareMode(const Config &cfg) {
         }
         a.alternate = a.graphics(cfg.scaleShader(), format);
     }
-    if (!cfg.fg || cfg.frayxel || cfg.fsrGenerate || isRife(cfg.model) || cfg.renderer != "dx12") {
+    if (!cfg.fg || cfg.lsPipeline == 1 || cfg.frayxel || cfg.fsrGenerate || isRife(cfg.model) || cfg.renderer != "dx12") {
         return;
     }
     int i = convolutionMode(cfg);
@@ -1130,6 +1134,52 @@ void Render12::input(ID3D11Texture2D *frame) {
         a.submit();
         a.used[i] = a.serial;
     }
+}
+
+bool Render12::prepareLsBridge(ID3D11Device* d) {
+    auto& a = *data;
+    for (int i = 0; i < 2; ++i) {
+        if (!a.lsBridge[i]) {
+            if (FAILED(d->CreateRenderTargetView(a.bridge[i].get(), nullptr, a.lsBridge[i].put()))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+ID3D11RenderTargetView* Render12::lsBridgeTarget() {
+    // 与普通输入共用同一对围栏，禁止在 DX12 用完前覆盖共享纹理。
+    captureTarget();
+    return data->lsBridge[1 - data->current].get();
+}
+
+std::shared_ptr<LsGraph> Render12::prepareLs(const Config& c, const LsWeights& weights) {
+    auto& a = *data;
+    if (!a.middle.res) {
+        a.middle = a.texture(4, a.w, a.h, DXGI_FORMAT_R8G8B8A8_UNORM, false, nullptr, true);
+    }
+    return makeLsGraph12(a.d.get(), c, a.w, a.h, weights, a.input[0].res.get(), a.input[1].res.get(),
+                         a.middle.res.get());
+}
+void Render12::lsInput(const std::shared_ptr<LsGraph>& graph, bool reset) {
+    auto& a = *data;
+    if (a.ls != graph) {
+        if (a.ls) {
+            a.wait(a.serial);
+        }
+        a.ls = graph;
+    }
+    a.begin();
+    lsFrame12(*graph, a.cmd.get(), a.current, reset);
+    a.submit();
+    a.used[a.current] = a.serial;
+}
+void Render12::lsGenerate(int phase) {
+    auto& a = *data;
+    a.begin();
+    lsPhase12(*a.ls, a.cmd.get(), phase);
+    a.submit();
 }
 
 void Render12::temporal(double dt) {

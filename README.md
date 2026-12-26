@@ -55,7 +55,16 @@ ChihayaScaling 为窗口化游戏、视频和桌面应用提供实时插帧与�
 
 仅支持 Windows x64 上已核对的 Steam 版 3.2.2.0（构建 19655272）和 3.3.0.0（构建 27515791）。`Lsfg.cpp` 的 `verifyLossless` 返回整数状态，安装检查集中在 `verifyInstallation`。程序比对 Steam 当前本地账号、`userdata` 和应用 993090 的安装清单 `LastOwner`。这些记录无法证明当前账号的购买授权。程序不读取登录令牌，不保存账号，也不随包提供 Lossless Scaling 文件。
 
-Windows 宿主必须嵌入 `ChihayaScaling.manifest` 的系统兼容性声明。可用 `--lsfg-check` 进行无窗口检查，包括 DLL 对 Windows 构建号 19041 的检查。初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
+原版 Windows 宿主必须嵌入 `ChihayaScaling.manifest` 的系统兼容性声明。可用 `--lsfg-check` 进行无窗口检查，包括 DLL 对 Windows 构建号 19041 的检查。初始化和每次启动会话都在独立子进程内检查 `Lossless.dll` 的 SHA-256、导出函数和初始化结果。该接口由 Lossless Scaling 负责捕获、缩放、插帧与输出，不能叠加 FlyHigh、HUD 保护或预览。版本不匹配时请切换到 FlyHigh。更新支持范围前需要重新核对接口。
+
+### 工作草案中的本地 LSFG 管线
+
+在 Windows x64 上选择「预览 - 最新」工作草案，启用已核验的 Steam 版 3.3.0.0，再打开「为性能优化」。选择 WGC、SDR、固定倍率和 LSFG 2、3.1 或 4.0，关闭 LS 系列缩放滤镜，即可用现有渲染器选项启动本地管线。程序从本机已核验的文件读取计算着色器，使用 ChihayaScaling 捕获、调度和呈现。建议先用 DX11 或 DX11 Enhanced。
+
+- DX11 Enhanced 使用 DX11 计算、DX12 呈现。设备允许时，Plus 直接写入共享呈现纹理。DX12 原生计算仍属实验选项，在部分像素上与 DX11 有明显差异。Vulkan 使用 DX11 计算和 CPU 中转呈现。
+- 本地会话中可在运行或暂停时切换普通模式和 Plus。若要使用原版宿主，停止会话并关闭「为性能优化」后重新启动。正式标准、旧版安装、LS 缩放、HDR 和自适应倍率保留原版路径。本地建图不可用时会尝试回到原版宿主并提示。
+- 引擎协议可在工作草案的 `start` 请求中显式传入 `"ls_native": true`，普通与 Plus 仍由 `plus_optimizations` 决定。成功时查看 `generation.ls_graph`、`generation.weight_hash`、`compute_api` 和 `present_api`。回退时查看 `ls_native_fallback`。没有有效分段计时的字段为 `null`。
+
 
 | 返回值 | 含义 |
 | --- | --- |

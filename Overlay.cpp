@@ -145,16 +145,24 @@ void updateStats(ID3D11Device *d, Overlay &o, const Config &c, const Json &s, co
     if (s.value("dedicated_mib", -1) >= 0) {
         memory = std::format("VRAM    {} MiB", s.value("dedicated_mib", 0));
     }
+    std::string gpuTime;
+    const char* generator = "FlyHigh";
+    if (c.implementationStandard == 2147483647 && c.lsPipeline == 1) {
+        generator = "LSFG";
+        gpuTime = std::format("1% {}  GPU —", low);
+    } else {
+        gpuTime = std::format("1% {}  GPU {:.1f}+{:.1f} ms", low, s.value("pair_ms", 0.), s.value("mid_ms", 0.));
+    }
     std::string lines[] = {
         std::format("{} {}  /  {} {} FPS", tr("input"), s.value("fps", 0), tr("output"), s.value("output_fps", 0)),
         ageLine,
-        std::format("1% {}  GPU {:.1f}+{:.1f} ms", low, s.value("pair_ms", 0.), s.value("mid_ms", 0.)),
+        gpuTime,
         std::format("{}   {} ms    ×{:.1f}", s.at("renderer").get<std::string>(), durationText("surface_ms"),
                     s.value("factor", 1.)),
         gpu,
         memory,
         std::format("Δ   {} ms", durationText("delay_ms")),
-        std::format("FlyHigh   {} FPS", s.value("generated_fps", 0))};
+        std::format("{}   {} FPS", generator, s.value("generated_fps", 0))};
     for (int i = 0; i < int(c.rows.size()) && (i == 0 || c.osd == 2); ++i) {
         auto text = wide(lines[c.rows[i]]);
         TextOutW(dib.dc, f / 2, f / 3 + i * f * 4 / 3, text.c_str(), int(text.size()));

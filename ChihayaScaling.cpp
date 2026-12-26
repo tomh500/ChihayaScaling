@@ -601,7 +601,27 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     auto usingFx = [&] {
         return fg.checked() && frameEngine.value() == 1;
     };
+    // 仅给已核验 3.3 的固定倍率会话开放现有渲染器。旧标准与 SDK 的偏好不改写。
+    auto localLs = [&] {
+        if (implementationStandard == 2147483647) {
+            if (hasLsfg4 && useLsfg() && !useLsScale() && !amdActive() && plus.checked() &&
+                api.value() == 0 && !hdr.checked() && mode.value() != 1 && mode.value() != 4) {
+                int id = modelId();
+                if (id == lsfg4Id) {
+                    return true;
+                } else if (id == firstLsfg) {
+                    return true;
+                } else if (id == lsfg2Index) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     auto usingVulkan = [&] {
+        if (localLs()) {
+            return renderer.value() == 3;
+        }
         if (useLsfg() || useLsScale()) {
             return false;
         }
@@ -1399,7 +1419,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         lsFixed.enabled(edit && useLsfg() && selectedModel == lsfg2Index);
         lsEnabled.enabled(edit && !checkingLsfg);
         standard.enabled(edit);
-        plus.enabled(!ls || edit);
+        bool canSwitch = !ls || edit;
+        if (implementationStandard == 2147483647 && running && !deadline && useLsfg()) {
+            std::lock_guard lock(host.mutex);
+            canSwitch = !host.usingLossless;
+        }
+        plus.enabled(canSwitch);
         bool fsr = amdActive();
         if (fsr && !fx) {
             if (renderer.value() != 2) {
@@ -1440,7 +1465,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool vulkan = usingVulkan();
         gpu.enabled(edit);
         bool canTransfer = edit && (api.value() == 1 || captureGpu.value() != 2);
-        renderer.enabled(local && !fx && !fsr);
+        renderer.enabled((local || (edit && localLs())) && !fx && !fsr);
         transfer.enabled(!vulkan && canTransfer && (fx || renderer.value() != 0));
         limit.enabled(!vulkan && canTransfer);
         fallback.enabled(edit && !vulkan);
@@ -1493,7 +1518,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         mode.enabled(fly || (local && rife));
         smart.enabled(advancedFg);
         motion.enabled((local && rife) || (fly && !smart.checked()));
-        // LSFG 直接把 Fast 交给 DLL，不受 FlyHigh 智能调节的限制。
+        // LSFG 由选定的计算图或原版宿主读取 Fast，不受 FlyHigh 智能调节的限制。
         fast.enabled((local && rife) || (edit && useLsfg()) || (fly && !smart.checked()));
         for (auto b : {&api, &full, &ratio, &sync}) {
             b->enabled(edit);
@@ -2004,9 +2029,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         }
     });
     plus.on_click([&] {
+        if (implementationStandard == 2147483647 && useLsfg() && !plus.enabled()) {
+            plus.checked(appSettings["PlusOptimizations"]);
+            return;
+        }
         if (!savePreference("PlusOptimizations", plus.checked())) {
             plus.checked(appSettings["PlusOptimizations"]);
             return;
+        }
+        if (implementationStandard == 2147483647 && useLsfg() && !running) {
+            update();
+            form.redraw();
         }
         // 倒计时内由 launch 读取最终偏好，已启动时只替换目标状态，避免在 UI 线程等待 GPU。
         if (!running || deadline) {
@@ -3167,6 +3200,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         r["auto_crop"] = autoCrop.checked() && !r["dxgi"].get<bool>() && r["crop"].is_null();
         r["plus_optimizations"] = plus.checked();
         r["implementation_standard"] = implementationStandard;
+        if (localLs()) {
+            r["ls_native"] = true;
+            r["renderer"] = cfg.at("Renderer");
+        }
         auto &item = targets.at(target->value() - 1);
         r["hwnd"] = item["hwnd"];
         r["pid"] = item["pid"];
@@ -3232,6 +3269,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             showInfo(tr(s.value("message", "idle")));
         } else if (state == "running") {
             if (s.value("renderer", "") == "lsfg") {
+                if (implementationStandard == 2147483647 && s.value("ls_native_fallback", false)) {
+                    plus.enabled(false);
+                    showInfo(tr("lsNativeFallback"));
+                    return;
+                }
                 if (s.value("output_idle", false)) {
                     showInfo(tr("lsIdle"));
                     return;
@@ -3418,6 +3460,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             const char *srHint = "srOff";
             if (mixed()) {
                 srHint = "engine.lsMix";
+            } else if (localLs()) {
+                srHint = "lsLocal";
+                if (renderer.value() == 2) {
+                    srHint = "lsDx12";
+                }
             } else if (useLsfg() && !useLsScale()) {
                 srHint = "lsScaleOff";
             } else if (amdActive()) {

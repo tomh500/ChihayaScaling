@@ -8,6 +8,7 @@
 #include "Phases.h"
 #include "Resource.h"
 #include "Generation.h"
+#include "LsGraph.h"
 #include "Render12.h"
 #include "Overlay.h"
 #include "Transfer.h"
@@ -614,7 +615,7 @@ static bool updateMode(Host &host, std::stop_token stop, Config &c, Network &net
         return false;
     }
     commit(next);
-    if (c.fg && !c.frayxel && !c.fsrGenerate) {
+    if (c.fg && !c.frayxel && !c.fsrGenerate && !c.lossless()) {
         selectKernel(net, convolutionMode(next));
     }
     c.plusOptimizations = next.plusOptimizations;
@@ -862,7 +863,7 @@ static ScaleFilter vulkanFilter(const Config &c) {
 
 // 硬件加速窗口的 GDI 客户区可能一直返回旧图。用 WGC 取帧，Vulkan 负责计算和呈现。
 // TODO: 验证多卡同步后用外部内存代替 CPU 中转。
-static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c, LsWeights& weights) {
     static const auto loader = LoadLibraryExW(L"vulkan-1.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!loader || (c.hdr && (!c.frayxel || !c.nativeHdr))) {
         throw std::runtime_error("engine.gpuInit");
@@ -889,7 +890,12 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     if (c.nativeHdr) {
         pixelBytes = 8;
     }
-    std::vector<unsigned char> current(size_t(w) * h * pixelBytes);
+    size_t cpuSize = size_t(w) * h * pixelBytes;
+    if (c.implementationStandard == 2147483647 && c.lsPipeline == 1) {
+        // LS 历史帧在显卡上。映射后的行跨度可直接交给 Vulkan，省去两块 CPU 帧缓冲。
+        cpuSize = 0;
+    }
+    std::vector<unsigned char> current(cpuSize);
     int skipped = 0;
     double resumeAfter = 0;
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -947,14 +953,39 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         }
     }
     VulkanOutput vk(host.vulkan, uintptr_t(output), w, h, !c.nosync && !c.vrr, scale, c.nativeHdr, selector);
-    if (c.frayxel) {
+    std::shared_ptr<LsGraph> ls, pendingLs;
+    Scaling copyLs;
+    Image generatedLs, outputLs;
+    if (c.implementationStandard == 2147483647 && c.lsPipeline == 1) {
+        // 保留 Windows Vulkan 现有的 CPU 中转。LS 的 DXBC 在 WGC 所在的 D3D11 设备上执行。
+        ls = makeLsGraph(d.get(), c, w, h, weights);
+        weights = {};
+        generatedLs.w = w;
+        generatedLs.h = h;
+        generatedLs.view.copy_from(lsOutput(*ls));
+        outputLs = image(d.get(), w, h, true);
+        copyLs = pipeline(d.get(), Config(Json{{"filter", 1}}), w, h, w, h);
+        resumeAfter = milliseconds();
+    } else if (c.frayxel) {
         vk.openFrayxel(c);
     } else if (c.fg) {
         net = loadNetwork(nullptr, w, h, c);
         vk.model(net, c);
     }
     auto filter = vulkanFilter(c);
-    std::vector<unsigned char> previous(size_t(w) * h * pixelBytes);
+    std::vector<unsigned char> previous(cpuSize);
+    auto presentLs = [&](ID3D11Texture2D* source) {
+        ctx->CopyResource(staging.get(), source);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &m));
+        try {
+            vk.present(m.pData, m.RowPitch, filter, c.strength);
+        } catch (...) {
+            ctx->Unmap(staging.get(), 0);
+            throw;
+        }
+        ctx->Unmap(staging.get(), 0);
+    };
     auto timer = frameTimer();
     bool have = false, paused = false;
     ClipGuard clip;
@@ -969,10 +1000,27 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
             host, stop, c, net,
             [&](const Config &next) {
                 vk.prepareMode(vulkanFilter(next));
+                if (ls) {
+                    LsWeights nextWeights;
+                    if (readLsWeights(next, host.lsfgLibrary, nextWeights)) {
+                        throw std::runtime_error("engine.lsGraph");
+                    }
+                    pendingLs = makeLsGraph(d.get(), next, w, h, nextWeights);
+                }
             },
             [&](const Config &next) {
                 filter = vulkanFilter(next);
+                if (pendingLs) {
+                    ls.swap(pendingLs);
+                    generatedLs.view = nullptr;
+                    generatedLs.view.copy_from(lsOutput(*ls));
+                    have = false;
+                    resumeAfter = milliseconds();
+                }
             });
+        if (pendingLs) {
+            pendingLs.reset();
+        }
         if (host.pause || IsIconic(hwnd) || (c.full && GetForegroundWindow() != hwnd)) {
             if (!paused || switched) {
                 surface->visible = false;
@@ -1006,16 +1054,18 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
         if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
             continue;
         }
-        ctx->CopyResource(staging.get(), cap.src.texture.get());
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
-        auto *pixels = current.data();
-        auto *src = static_cast<const unsigned char *>(mapped.pData);
-        for (int row = 0; row < h; ++row) {
-            std::memcpy(pixels + size_t(row) * w * pixelBytes, src + size_t(row) * mapped.RowPitch,
-                        size_t(w) * pixelBytes);
+        auto* pixels = current.data();
+        if (!ls) {
+            ctx->CopyResource(staging.get(), cap.src.texture.get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+            auto *src = static_cast<const unsigned char *>(mapped.pData);
+            for (int row = 0; row < h; ++row) {
+                std::memcpy(pixels + size_t(row) * w * pixelBytes, src + size_t(row) * mapped.RowPitch,
+                            size_t(w) * pixelBytes);
+            }
+            ctx->Unmap(staging.get(), 0);
         }
-        ctx->Unmap(staging.get(), 0);
         age += milliseconds() - begin;
         double dt = begin - last;
         if (have) {
@@ -1030,7 +1080,25 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
             }
         }
         bool presentReal = true;
-        if (c.frayxel) {
+        if (ls) {
+            if (dt < 1 || dt > 150) {
+                have = false;
+                factor = 1;
+            }
+            lsFrame(*ls, ctx.get(), cap.src.view.get(), !have);
+            for (int phase = 1; phase < factor; ++phase) {
+                if (host.pause || stop.stop_requested()) {
+                    break;
+                }
+                lsPhase(*ls, ctx.get(), phase);
+                draw(ctx.get(), copyLs, generatedLs, outputLs);
+                presentLs(outputLs.texture.get());
+                ++generated;
+                ++outputs;
+                waitMs(timer.get(), begin + phase * period / factor - milliseconds());
+            }
+            presentReal = !host.pause && !stop.stop_requested();
+        } else if (c.frayxel) {
             unsigned mask = vk.frayxel(pixels, begin, !have || dt < 1 || dt > 150, target);
             int before = generated;
             presentFrayxel(
@@ -1056,7 +1124,11 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
             }
         }
         if (presentReal) {
-            vk.present(pixels, w * pixelBytes, filter, c.strength);
+            if (ls) {
+                presentLs(cap.src.texture.get());
+            } else {
+                vk.present(pixels, w * pixelBytes, filter, c.strength);
+            }
             ++outputs;
         }
         surface->visible = !c.captureOnly;
@@ -1107,7 +1179,12 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"smart", false},
                            {"monitor_hz", hz},
                            {"target_fps", target}};
-            if (c.frayxel) {
+            if (ls) {
+                report["generation"] = lsStats(*ls);
+                report["compute_api"] = "D3D11";
+                report["gpu_pair_ms"] = report["gpu_mid_ms"] = nullptr;
+                report["pair_ms"] = report["mid_ms"] = nullptr;
+            } else if (c.frayxel) {
                 report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes());
             } else if (c.fg) {
                 report["generation"] = {{"model", net.model},          {"width", net.width},    {"height", net.height},
@@ -1127,9 +1204,21 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
 void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     // 会话配置归 worker 独占。重建时沿用最近成功提交的算法，按新尺寸和设备重新查调优结果。
     c.tunedUnit = false;
+    std::shared_ptr<LsGraph> ls;
+    int lsRoute = 0;
+    LsWeights weights;
+    if (c.implementationStandard == 2147483647 && c.lsPipeline == 1) {
+        if (readLsWeights(c, host.lsfgLibrary, weights)) {
+            throw std::runtime_error("engine.lsGraph");
+        }
+        lsRoute = selectLsGraph(c, weights);
+        if (!lsRoute) {
+            throw std::runtime_error("engine.lsGraph");
+        }
+    }
 #ifdef CHI_VULKAN
     if (c.renderer == "vulkan") {
-        return renderVulkan(stop, host, hwnd, pid, c);
+        return renderVulkan(stop, host, hwnd, pid, c, weights);
     }
 #endif
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1447,7 +1536,40 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             root / std::format("fh025-{:x}-{:x}-{:016x}-{}-{}-{}-{}x{}-{}-{}-{}.yml", gpu.VendorId, gpu.DeviceId,
                                gpuLuid, driver.QuadPart, c.renderer, model, a.w, a.h, motion.internal, c.fast, c.nativeHdr);
     }
-    if (c.fg && !c.frayxel && !c.fsrGenerate) {
+    Image lsView;
+    Scaling lsCopy;
+    Image bridge;
+    bool directLs = false;
+    bool pendingDirectLs = false;
+    auto prepareBridge = [&](const Config& next) {
+        if (next.renderer == "dx11-enhanced") {
+            if (next.plusOptimizations && output12->prepareLsBridge(d.get())) {
+                bridge.w = a.w;
+                bridge.h = a.h;
+                return true;
+            }
+            if (!middle.texture) {
+                middle = image(d.get(), a.w, a.h, true);
+            }
+        }
+        return false;
+    };
+    if (lsRoute) {
+        if (native) {
+            ls = output12->prepareLs(c, weights);
+        } else {
+            ls = makeLsGraph(d.get(), c, a.w, a.h, weights);
+            lsView.w = a.w;
+            lsView.h = a.h;
+            lsView.view.copy_from(lsOutput(*ls));
+        }
+        weights = {};
+        if (c.renderer == "dx11-enhanced") {
+            // 共享呈现纹理为 BGRA。模型输出为 RGBA，禁止跨格式 CopyResource。
+            directLs = prepareBridge(c);
+            lsCopy = pipeline(d.get(), Config(Json{{"filter", 1}}), a.w, a.h, a.w, a.h);
+        }
+    } else if (c.fg && !c.frayxel && !c.fsrGenerate) {
         loadGraph();
         if (!tuneFile.empty()) {
             try {
@@ -1652,6 +1774,10 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     };
     bool paused = false, visible = false, manual = false;
     auto start = Clock::now(), focus = start, observe = start, lastFrame = start;
+    if (ls && cap.pool) {
+        // 首次编译多组 PSO 可能超过一秒，不把建图前积压的帧提交到新图。
+        resumeAfter = milliseconds();
+    }
     auto timer = frameTimer();
     Cadence cadence;
     double displayMs = 0, lastArrival = 0, lastPointer = 0;
@@ -1675,6 +1801,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     const bool rebuildGraph = c.fg && !c.frayxel && !c.fsrGenerate && (isFsfg(c.model) || isRife(c.model));
     int rebuildFg2 = fg2ModeRebuild(c, net);
     std::unique_ptr<Network> pendingGraph;
+    std::shared_ptr<LsGraph> pendingLs;
     Pass alternate;
     c.tunedUnit = motion.tunedUnit;
     auto prepare = [&](const Config &next) {
@@ -1683,7 +1810,18 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         } else if ((c.filter == 3 || c.filter == 4) && !alternate.ps) {
             alternate = makePass(d.get(), next.scaleShader(), a.w, a.h, next.strength, next.nativeHdr);
         }
-        if (rebuildGraph) {
+        if (ls) {
+            LsWeights nextWeights;
+            if (readLsWeights(next, host.lsfgLibrary, nextWeights)) {
+                throw std::runtime_error("engine.lsGraph");
+            }
+            if (native) {
+                pendingLs = output12->prepareLs(next, nextWeights);
+            } else {
+                pendingLs = makeLsGraph(d.get(), next, a.w, a.h, nextWeights);
+                pendingDirectLs = prepareBridge(next);
+            }
+        } else if (rebuildGraph) {
             auto options = motion;
             options.plusOptimizations = next.plusOptimizations;
             auto *device = d.get();
@@ -1703,6 +1841,21 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         }
     };
     auto commit = [&](const Config &next) {
+        if (pendingLs) {
+            ls.swap(pendingLs);
+            if (cap.pool) {
+                resumeAfter = milliseconds();
+            }
+            if (!native) {
+                directLs = pendingDirectLs;
+                lsView.view = nullptr;
+                lsView.view.copy_from(lsOutput(*ls));
+            }
+            havePair = false;
+            meter = {};
+            guard = {};
+            budget = {};
+        }
         if (pendingGraph) {
             if (native) {
                 output12->commitModel();
@@ -1723,6 +1876,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     };
     while (!stop.stop_requested() && alive(hwnd, pid) && !surfaceRequest->closed) {
         bool switched = updateMode(host, stop, c, net, prepare, commit);
+        if (pendingLs) {
+            pendingLs.reset();
+        }
         if (pendingGraph) {
             // 用户再次点击、发出停止或者准备失败，当前会话仍持有完整的旧图。
             if (native) {
@@ -1872,6 +2028,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             output12->temporal(dt);
         }
         bool presentReal = true;
+        if (ls) {
+            if (native) {
+                output12->lsInput(ls, !havePair);
+            } else {
+                lsFrame(*ls, ctx.get(), a.view.get(), !havePair);
+            }
+        }
         if (c.frayxel) {
             auto mask = output12->frayxel(cap.pts, !havePair, meter.pair, meter.mid, target);
             slept = presentFrayxel(
@@ -1962,7 +2125,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             }
             double sceneBudget = std::clamp((period * 1.1 - age) * 0.15, 0., 1.5);
             bool cut = false;
-            if (factor > 1 && !c.fsrGenerate) {
+            if (factor > 1 && !c.fsrGenerate && !ls) {
                 if (native) {
                     cut = output12->cut(net, sceneBudget);
                 } else {
@@ -2010,7 +2173,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 }
                 FrameTime *query = nullptr;
                 ID3D11Query *split = nullptr;
-                if (!native && sample && (i == 1 || (i == 2 && net.linear))) {
+                if (!native && !ls && sample && (i == 1 || (i == 2 && net.linear))) {
                     query = sampleGpu(meter, d.get(), ctx.get());
                     if (query) {
                         query->extra = i == 2;
@@ -2021,7 +2184,20 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                         }
                     }
                 }
-                if (native && !c.fsrGenerate) {
+                if (ls) {
+                    if (native) {
+                        output12->lsGenerate(i);
+                    } else {
+                        lsPhase(*ls, ctx.get(), i);
+                        if (directLs) {
+                            bridge.target = nullptr;
+                            bridge.target.copy_from(output12->lsBridgeTarget());
+                            draw(ctx.get(), lsCopy, lsView, bridge);
+                        } else if (output12) {
+                            draw(ctx.get(), lsCopy, lsView, middle);
+                        }
+                    }
+                } else if (native && !c.fsrGenerate) {
                     output12->generate(net, i, factor, meter.pair, meter.mid, &meter.extra, sample);
                 } else if (!native) {
                     interpolate(ctx.get(), net, previous.view.get(), a.view.get(), scaling.vs.get(),
@@ -2035,7 +2211,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                 if (inactive() || stop.stop_requested()) {
                     break;
                 }
-                present(middle);
+                if (ls && !output12) {
+                    present(lsView);
+                } else if (directLs) {
+                    present(bridge);
+                } else {
+                    present(middle);
+                }
                 if (i == 1 && net.pairSlices > 1) {
                     ++pairsSliced;
                 }
@@ -2103,7 +2285,7 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
         if (c.fg) {
             net.previousPair = generated > before;
             lastArrival = arrival;
-            if (!native) {
+            if (!native && !ls) {
                 std::swap(previous, a);
             }
             havePair = true;
@@ -2324,7 +2506,13 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                    {"pair_ms", meter.pair},
                                    {"mid_ms", meter.mid}};
             }
-            if (c.frayxel) {
+            if (ls) {
+                report["generation"] = lsStats(*ls);
+                report["generation"]["direct_bridge"] = directLs;
+                // 常规卷积计时器的分界与本地图不同，缺失的时间不能报成 0。
+                report["gpu_pair_ms"] = report["gpu_mid_ms"] = report["gpu_extra_ms"] = nullptr;
+                report["pair_ms"] = report["mid_ms"] = nullptr;
+            } else if (c.frayxel) {
                 report["generation"] = c.frayxelStats(a.w, a.h, output12->frayxelBytes());
                 report["generation"]["input_path"] = output12->frayxelInput();
             } else if (c.fsrGenerate) {
