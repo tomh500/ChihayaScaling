@@ -1677,14 +1677,13 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     if (cfg.nativeHdr) {
         render.op |= 32;
     }
-    if (cfg.anchor == "hold") {
-        render.op |= 64;
-    }
-    if (cfg.anchor == "contours") {
+    if (net.draftFsfg && cfg.staticHud) {
+        // 三份已核验的图只有相位输出 flow_tq，不能将它当作 Anchor 的帧对光流。
+        // 保留块邻域锁。旧版 64 位的 Hold 近似会放大只有一次运动证据的区域。
         render.op |= 128;
-    }
-    if (net.draftFsfg && cfg.staticHud && cfg.anchor == "off") {
-        // protect 的 128 位仅启用邻域锁。关闭 Anchor 后，静态保护仍需要锁住刚变化的 HUD 数字。
+    } else if (cfg.anchor == "hold") {
+        render.op |= 64;
+    } else if (cfg.anchor == "contours") {
         render.op |= 128;
     }
     if (manifest.at("meta").value("render_sampling", "") == "bicubic") {

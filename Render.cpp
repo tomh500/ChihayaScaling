@@ -2569,6 +2569,12 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                                             {"linear", net.linear}};
                 if (net.draftFsfg && c.implementationStandard == 2147483647 && c.model == net.model) {
                     report["generation"]["dropped"] = c.droppedOptions;
+                    if (c.staticHud && c.anchor != "off") {
+                        report["generation"]["anchor"] = "off";
+                        report["generation"]["dropped"].push_back(
+                            {{"option", "static_protection.anchor"},
+                             {"needs", Json::array({"four-channel pair motion (flow or flowf)"})}});
+                    }
                     if (net.hudWords) {
                         report["generation"]["hud_bitplane_bytes"] = net.hudWords * 4;
                     }
