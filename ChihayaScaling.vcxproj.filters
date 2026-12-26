@@ -87,6 +87,7 @@
     <None Include="ChihayaScaling.manifest"><Filter>资源文件</Filter></None>
     <None Include="Scene.hlsl"><Filter>源文件</Filter></None>
     <None Include="Generation.hlsl"><Filter>源文件</Filter></None>
+    <None Include="ChihayaRT.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationPlus.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationLiteCo8.hlsl"><Filter>源文件</Filter></None>
     <None Include="GenerationLiteSpatial.hlsl"><Filter>源文件</Filter></None>

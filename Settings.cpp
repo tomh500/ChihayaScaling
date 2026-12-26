@@ -853,6 +853,12 @@ Config::Config(const Json &j) {
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
+    if (fg && implementationStandard == 2147483647) {
+        if (rtScale(implementationStandard, model)) {
+            // TODO: 逐档核验最终清单、图及权重 SHA-256，再按后端接入独立管线。
+            throw std::runtime_error("engine.rtPending");
+        }
+    }
     if (fg && isRife(model)) {
         // Vulkan 图目前只注册了 FlyHigh 和 FSFG 的内核。
         require(renderer != "vulkan");

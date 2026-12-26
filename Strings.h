@@ -257,6 +257,7 @@ inline constexpr Translation dictionary[] = {
     {"engine.gpuError", "GPU initialization or rendering failed", "GPU 初始化或渲染异常"},
     {"engine.inactive", "No active session", "没有运行中的会话"},
     {"engine.model", "Could not load the frame generation model", "加载插帧模型失败"},
+    {"engine.rtPending", "Chihaya RT model weights have not been verified yet.", "Chihaya RT 模型权重尚未完成验证。"},
     {"fluxEngine", "FluxScale (Experimental)", "FluxScale（实验性）"},
     {"rifeEngine", "RIFE · Video", "RIFE · 视频专用"},
     {"engine.rifeModel", "Could not load RIFE. Check manifest.json and weights.bin in the model folder.", "无法加载 RIFE，请检查模型目录中的 manifest.json 和 weights.bin。"},

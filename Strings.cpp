@@ -238,6 +238,7 @@ static const Words japanese = {
     {"engine.gpuError", "GPU の初期化または描画に失敗しました"},
     {"engine.inactive", "実行中の処理はありません"},
     {"engine.model", "FlyHigh モデルを読み込めませんでした"},
+    {"engine.rtPending", "Chihaya RT モデルの重みはまだ検証されていません。"},
     {"rifeEngine", "RIFE · 動画用"},
     {"engine.rifeModel", "RIFE を読み込めません。モデルフォルダーの manifest.json と weights.bin を確認してください。"},
     {"engine.lsfgMissing", "対応する Steam 版 Lossless Scaling が見つかりません。別のモデルを選択してください"},

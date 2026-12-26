@@ -325,6 +325,7 @@
     <None Include="ChihayaScaling.manifest" />
     <None Include="Scene.hlsl" />
     <None Include="Generation.hlsl" />
+    <None Include="ChihayaRT.hlsl" />
     <None Include="GenerationPlus.hlsl" />
     <None Include="GenerationLiteCo8.hlsl" />
     <None Include="GenerationLiteSpatial.hlsl" />

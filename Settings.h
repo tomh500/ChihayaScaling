@@ -13,6 +13,43 @@ inline bool isFsfg(std::string_view model) {
 inline bool isRife(std::string_view model) {
     return model == "rife-v4.22-lite" || model == "rife-v4.26";
 }
+// 只描述 chihaya.rt.motion.v2 的采样网格，不表示训练权重已经可用。
+struct RtGrid {
+    int w = 0, h = 0, stride = 0;
+};
+inline int rtScale(int standard, std::string_view model) {
+    if (standard != 2147483647) {
+        return 0;
+    }
+    if (model == "Chihaya-sq") {
+        return 2;
+    } else if (model == "Chihaya-lemoe") {
+        return 3;
+    } else if (model == "Chihaya-yaoxi") {
+        return 4;
+    } else if (model == "Chihaya-tsuki") {
+        return 5;
+    }
+    return 0;
+}
+inline RtGrid rtGrid(int standard, std::string_view model, int w, int h) {
+    int scale = rtScale(standard, model);
+    if (!scale || w < 2 || h < 2 || w > 16384 || h > 16384) {
+        return {};
+    }
+    int stride = 2;
+    if (scale == 5) {
+        stride = 1;
+    }
+    auto axis = [scale](int n) {
+        int groups = (n * scale + 128) / 256;
+        if (groups < 1) {
+            groups = 1;
+        }
+        return groups * 32;
+    };
+    return {axis(w), axis(h), stride};
+}
 inline bool isLsfg(std::string_view model) {
     return model == "lsfg" || model == "lsfg2" || model == "lsfg4";
 }
