@@ -36,6 +36,9 @@ struct ClipGuard {
     void updateLossless(HWND, DWORD, bool);
     POINT last{LONG_MIN, LONG_MIN};
     void update(HWND, HWND, const Config&, Overlay&, int, int);
+    void updateCommon(HWND, HWND, const Config&, Overlay&, int, int);
+    void updateDraft(HWND, HWND, const Config&, Overlay&, int, int);
+    void showPointer(HWND, const Config&, Overlay&, int, int, const CURSORINFO&, const RECT&, float, float, bool);
     void suspend();
     void restore();
     ~ClipGuard();

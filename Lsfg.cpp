@@ -739,12 +739,19 @@ int isolated(fs::path& library, std::stop_token stop = {}, Host* host = nullptr,
         c.adaptive = cfg->adaptive || cfg->pacer;
         c.target = float(cfg->target);
         c.followRefresh = cfg->fg && cfg->followRefresh;
-        // 草案只由父进程持有限制。子进程退出或被终止时，DLL 无需恢复桌面状态。
-        if (cfg->implementationStandard == 2147483647) {
+        int version = cfg->implementationStandard;
+        if (version == 100) {
+            c.clip = cfg->clip;
+        } else if (version == 101) {
+            c.clip = cfg->clip;
+        } else if (version == 102) {
+            c.clip = cfg->clip;
+        } else if (version == 103) {
+            c.clip = cfg->clip;
+        } else if (version == 2147483647) {
+            // 子进程被强杀时没机会解锁，改由父进程管。
             manageCursor = cfg->clip;
             c.clip = false;
-        } else {
-            c.clip = cfg->clip;
         }
         c.nosync = cfg->nosync;
         c.vrr = cfg->vrr;
