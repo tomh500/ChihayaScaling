@@ -2578,6 +2578,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
                     if (net.hudWords) {
                         report["generation"]["hud_bitplane_bytes"] = net.hudWords * 4;
                     }
+                    if (net.pinWords) {
+                        report["generation"]["lite_pin_bytes"] = net.pinWords * 4;
+                    }
                     report["gpu_timing_valid"] = meter.timing.valid;
                     report["gpu_timing_invalid"] = meter.timing.invalid;
                     if (!meter.extra) {

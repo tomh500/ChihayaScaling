@@ -118,7 +118,7 @@ com_ptr<ID3D11Buffer> buffer(ID3D11Device *d, UINT bytes, UINT flags, const void
     check(d->CreateBuffer(&desc, source, result.put()));
     return result;
 }
-com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = IDR_GENERATION) {
+com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = IDR_GENERATION, bool litePin = false) {
     auto res = FindResourceW(nullptr, MAKEINTRESOURCEW(resource), RT_RCDATA);
     com_ptr<ID3DBlob> code, errors;
     const D3D_SHADER_MACRO options[] = {{"OUTPUT_PIXEL", "1"}, {nullptr, nullptr}};
@@ -127,6 +127,10 @@ com_ptr<ID3DBlob> shader(const char *name, bool pixel = false, int resource = ID
     if (pixel) {
         defines = options;
         target = "ps_5_0";
+    }
+    const D3D_SHADER_MACRO pinOptions[] = {{"OUTPUT_PIXEL", "1"}, {"FSFG_LITE_PIN", "1"}, {nullptr, nullptr}};
+    if (litePin && pixel) {
+        defines = pinOptions;
     }
     check(D3DCompile(LockResource(LoadResource(nullptr, res)), SizeofResource(nullptr, res), name, defines, nullptr,
                      name, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.put(), errors.put()));
@@ -926,6 +930,18 @@ static Network flyHighGraph(ID3D11Device *d, int width, int height, const Config
     const std::string_view raw(reinterpret_cast<const char *>(half.data()), 2ull * n);
     if (draft) {
         net.draftFsfg = draftFsfgMode(cfg, raw, graphHash, manifestHash);
+        if (cfg.model == "fsfg-lite" && net.draftFsfg == 21) {
+            if (d && cfg.renderer == "dx11-enhanced" && !cfg.plusOptimizations && cfg.fast && cfg.pin &&
+                cfg.factor == 4 && !cfg.pacer && !cfg.adaptive && !cfg.hdr && !cfg.autotune &&
+                experiment(L"CHIHAYA_LITE_PIN_PAIRS")) {
+                net.pinWords = width * height + ((width + 15) / 16) * ((height + 15) / 16);
+                auto pin = buffer(d, net.pinWords * 4, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+                check(d->CreateUnorderedAccessView(pin.get(), nullptr, net.pinOutput.put()));
+                check(d->CreateShaderResourceView(pin.get(), nullptr, net.pinInput.put()));
+                auto cs = shader("litePinStats");
+                check(d->CreateComputeShader(cs->GetBufferPointer(), cs->GetBufferSize(), nullptr, net.pinStats.put()));
+            }
+        }
         if (net.draftFsfg && cfg.fast && cfg.staticHud && !cfg.nativeHdr &&
             experiment(L"CHIHAYA_FSFG_HUD_BITS")) {
             net.hudWords = 7 * ((width + 31) / 32) * height;
@@ -1958,6 +1974,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     net.streamBytes = net.arenaBytes + weights.size() * sizeof(float) +
                       uint64_t(width) * height * (pixelBytes + !cfg.regions.empty());
     net.streamBytes += net.hudWords * 4;
+    net.streamBytes += net.pinWords * 4;
     if (!d) {
         render.offset = !cfg.regions.empty();
         return net;
@@ -2072,7 +2089,7 @@ Network loadNetwork(ID3D11Device *d, int width, int height, const Config &cfg, c
     if (net.renderMode == 4) {
         entry = "generateFg2TwoPlus";
     }
-    auto ps = shader(entry, true);
+    auto ps = shader(entry, true, IDR_GENERATION, net.pinWords != 0);
     check(d->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, net.generate.put()));
     D3D11_SAMPLER_DESC sd{};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -2276,6 +2293,16 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     if (net.history && phase == 1) {
         detectHud(ctx, net, w, h);
     }
+    if (net.pinWords && phase == 1) {
+        auto params = net.output.get();
+        auto output = net.pinOutput.get();
+        ctx->CSSetConstantBuffers(0, 1, &params);
+        ctx->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
+        ctx->CSSetShader(net.pinStats.get(), nullptr, 0);
+        ctx->Dispatch((w + 15) / 16, (h + 15) / 16, 1);
+        output = nullptr;
+        ctx->CSSetUnorderedAccessViews(1, 1, &output, nullptr);
+    }
     auto arena = net.arena.get();
     ctx->CSSetUnorderedAccessViews(0, 1, &arena, nullptr);
     // 三倍和四倍插帧只需重算依赖时间的部分。
@@ -2321,6 +2348,10 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     ctx->VSSetShader(vs, nullptr, 0);
     ctx->PSSetShader(net.generate.get(), nullptr, 0);
     ctx->PSSetShaderResources(0, 6, input);
+    if (net.pinWords) {
+        auto pin = net.pinInput.get();
+        ctx->PSSetShaderResources(6, 1, &pin);
+    }
     ctx->PSSetSamplers(0, 1, &sampler);
     ID3D11Buffer *params[] = {net.output.get(), net.time.get()};
     ctx->PSSetConstantBuffers(0, 2, params);
@@ -2330,6 +2361,9 @@ void interpolate(ID3D11DeviceContext *ctx, Network &net, ID3D11ShaderResourceVie
     ctx->Draw(3, 0);
     ID3D11ShaderResourceView *none[6]{};
     ctx->PSSetShaderResources(0, 6, none);
+    if (net.pinWords) {
+        ctx->PSSetShaderResources(6, 1, none);
+    }
     ctx->CSSetShaderResources(0, 3, none);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }

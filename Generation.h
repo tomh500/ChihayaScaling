@@ -91,6 +91,10 @@ struct Network {
     std::string weightHash;
     int draftFsfg = 0;
     UINT hudWords = 0;
+    UINT pinWords = 0;
+    com_ptr<ID3D11ComputeShader> pinStats;
+    com_ptr<ID3D11UnorderedAccessView> pinOutput;
+    com_ptr<ID3D11ShaderResourceView> pinInput;
     bool rife = false;
     Args render;
     std::vector<float> rawWeights;

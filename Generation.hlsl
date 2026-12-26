@@ -1192,6 +1192,65 @@ float3 sampleFrame(Texture2D<float4> frame,float2 uv) {
     return (row*y.y+col*x.y)/(y.y+x.y*(1-y.y));
 }
 // 仅在两张源图形变后存在差异时计算 FH_Pin 的 5×5 邻域统计量。
+#if !defined(CHI_SPIRV) && !defined(OUTPUT_PIXEL)
+// FSFG Lite 的 16x16 输出块共享带两像素边缘的一对输入。
+groupshared float2 pinPatch[400];
+groupshared uint pinActive;
+[numthreads(16, 16, 1)]
+void litePinStats(uint3 tid : SV_DispatchThreadID, uint3 group : SV_GroupID, uint li : SV_GroupIndex) {
+    if (li == 0) {
+        pinActive = 0;
+    }
+    for (uint i = li; i < 400; i += 256) {
+        int2 p = pixel(int2(group.xy * 16) + int2(i % 20, i / 20) - 2);
+        float3 a = first[p].rgb, b = second[p].rgb;
+        pinPatch[i] = float2(dot(abs(a - b), 1.0 / 3), dot(a + b, 1.0 / 6));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (tid.x < uint(width) && tid.y < uint(height)) {
+        uint x = li % 16, y = li / 16;
+        float es = 0, f = 0;
+        if (pinPatch[(y + 2) * 20 + x + 2].x < 0.1) {
+            float sum = 0, sq = 0;
+            [unroll]
+            for (uint k = 0; k < 25; ++k) {
+                float2 v = pinPatch[(y + k / 5) * 20 + x + k % 5];
+                es += v.x;
+                sum += v.y;
+                sq += v.y * v.y;
+            }
+            es *= 0.04;
+            float sd = sqrt(max(sq / 25 - sum * sum / 625, 0));
+            f = saturate((0.02 - es) / 0.01) * saturate((sd - 0.02) / 0.02);
+        }
+        uint2 packed = uint2(round(saturate(float2(es * 16, f)) * 65535));
+        hudState[tid.y * width + tid.x] = packed.x | (packed.y << 16);
+        if (packed.y != 0) {
+            InterlockedOr(pinActive, 1u << ((y / 2) * 4 + x / 4));
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (li == 0) {
+        uint tw = (uint(width) + 15u) >> 4;
+        hudState[width * height + group.y * tw + group.x] = pinActive;
+    }
+}
+#endif
+#ifdef FSFG_LITE_PIN
+StructuredBuffer<uint> pinData : register(t6);
+float pinWeight(int2 p, float error) {
+    uint tw = (uint(width) + 15u) >> 4;
+    uint block = width * height + (uint(p.y) >> 4) * tw + (uint(p.x) >> 4);
+    uint bit = ((p.y & 15) >> 1) * 4 + ((p.x & 15) >> 2);
+    [branch]
+    if (error <= 0.01 || (pinData[block] & (1u << bit)) == 0) {
+        return 0;
+    }
+    uint v = pinData[p.y * width + p.x];
+    float es = float(v & 65535u) / (16 * 65535);
+    return saturate((error - 3 * es - 0.01) / 0.01) * (float(v >> 16) / 65535);
+}
+#else
 float pinWeight(int2 p,float error) {
     if(error<=0.01 || dot(abs(first[p].rgb-second[p].rgb),1.0/3)>=0.1)return 0;
     float es=0,s1=0,s2=0;
@@ -1207,6 +1266,7 @@ float pinWeight(int2 p,float error) {
     float factor=saturate((0.02-es)/0.01)*saturate((sd-0.02)/0.02);
     return saturate((error-3*es-0.01)/0.01)*factor;
 }
+#endif
 
 float inside(float2 uv) {
     float2 edge=min(uv,1-uv)*float2(width,height);
