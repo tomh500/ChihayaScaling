@@ -1207,7 +1207,7 @@ static bool aboutImage(ui::Window &win, bool visible, int resource, int x, int y
                        std::function<void()> *action = nullptr) {
     using Microsoft::WRL::ComPtr;
     const bool app = resource == IDR_AVATAR;
-    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY;
+    const bool chart = resource == IDR_COMPARISON || resource == IDR_CONSISTENCY || resource == IDR_COMPARISON_LATEST;
     int id = 0x5c12;
     if (chart) {
         id = 0x5c13;
@@ -1375,6 +1375,8 @@ bool showComparison(ui::Window &win, int x, int y, int width, int height, int ch
     int resource = IDR_COMPARISON;
     if (chart == 1) {
         resource = IDR_CONSISTENCY;
+    } else if (chart == 2) {
+        resource = IDR_COMPARISON_LATEST;
     }
     return aboutImage(win, true, resource, x, y, width, height, false);
 }

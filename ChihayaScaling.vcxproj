@@ -283,6 +283,7 @@
     <None Include="PRIVACY.txt" />
     <Image Include="ChihayaScaling.png" />
     <Image Include="ComparisonEmbedded.png" />
+    <Image Include="ComparisonLatest.png" />
     <Image Include="ConsistencyEmbedded.png" />
     <Image Include="QualificationEmbedded.jpg" />
     <ClInclude Include="VulkanOutput.h" />

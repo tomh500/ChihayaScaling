@@ -967,7 +967,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         });
         shade->opacity(.32).enabled(false);
         centerDialog(win, *shade, *licenses);
-        bool loaded = showComparison(*licenses, 24, 62, w, h, chart);
+        int imageChart = chart;
+        // 新模型展示图仅随工作草案切换，正式标准保留原图。
+        if (implementationStandard == 2147483647) {
+            if (chart == 0) {
+                imageChart = 2;
+            }
+        }
+        bool loaded = showComparison(*licenses, 24, 62, w, h, imageChart);
         licenses->on_paint([&, bounds, loaded, title](ui::Canvas &c) {
             c.fill_rect({{0, 0}, bounds}, surface);
             c.font({face, 20, true}).draw_text({{24, 16}, {bounds.width - 48, 34}}, title, ink);
