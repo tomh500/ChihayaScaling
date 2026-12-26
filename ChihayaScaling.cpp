@@ -24,6 +24,7 @@ static_assert(requires(NinaUI::ComboBox& box) {
 namespace chihaya {
 #ifdef CHI_PREVIEW_BUILD
 int chihayaInteropProbe(const Json &request);
+int chihayaReviewProbe();
 static int chihayaIntegrationProbe() {
     ui::Application application;
     Json result;
@@ -4380,6 +4381,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
 #ifdef CHI_PREVIEW_BUILD
         if (mode == L"--chihaya-integration-probe") {
             return chihayaIntegrationProbe();
+        }
+        if (mode == L"--chihaya-review-probe") {
+            return chihayaReviewProbe();
         }
         if (mode == L"--chihaya-interop-probe") {
             Json q;

@@ -1220,6 +1220,100 @@ struct RtSession {
         value = next;
     }
 };
+static bool useChihayaRenderer(const Config &c) {
+    if (c.implementationStandard != 2147483647) {
+        return false;
+    }
+    // 关闭插帧或仅捕获时保留普通缩放链，不因保留模型选择而进入 CUDA。
+    if (!c.fg || c.captureOnly) {
+        return false;
+    }
+    if (c.model == "Chihaya-sq") {
+        return true;
+    } else if (c.model == "Chihaya-lemoe") {
+        return true;
+    } else if (c.model == "Chihaya-yaoxi") {
+        return true;
+    } else if (c.model == "Chihaya-tsuki") {
+        return true;
+    }
+    return false;
+}
+static HMONITOR chihayaOutputMonitor(HMONITOR monitor, const std::string &screen) {
+    POINT p{};
+    if (sscanf_s(screen.c_str(), "%ld,%ld", &p.x, &p.y) == 2) {
+        return MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    }
+    return monitor;
+}
+static void chihayaStats(ID3D11Device *d, Overlay &overlay, const Config &c, int renderer,
+    const Json &report, const std::deque<double> &intervals) {
+    if (!c.osd) {
+        return;
+    }
+    if (renderer == 1) {
+        updateStats(d, overlay, c, report, intervals);
+    } else if (renderer == 2) {
+        updateStats(nullptr, overlay, c, report, intervals);
+    } else if (renderer == 3) {
+        updateStats(nullptr, overlay, c, report, intervals);
+    }
+}
+int chihayaReviewProbe() {
+    Config c(Json{{"fg", false}});
+    c.implementationStandard = 2147483647;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        c.model = model;
+        c.fg = false;
+        if (useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya scaling-only dispatch");
+        }
+        c.fg = true;
+        if (!useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya generation dispatch");
+        }
+        c.captureOnly = true;
+        if (useChihayaRenderer(c)) {
+            throw std::runtime_error("Chihaya capture-only dispatch");
+        }
+        c.captureOnly = false;
+    }
+    auto monitor = MonitorFromPoint(POINT{}, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(monitor, &mi)));
+    auto selection = std::format("{},{}", mi.rcMonitor.left + 1, mi.rcMonitor.top + 1);
+    if (chihayaOutputMonitor(nullptr, selection) != monitor || chihayaOutputMonitor(monitor, "") != monitor) {
+        throw std::runtime_error("Chihaya output monitor selection");
+    }
+    com_ptr<ID3D11Device> d;
+    check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, nullptr));
+    c.osd = 2;
+    Json report{{"renderer", "dx11"}, {"fps", 60}, {"output_fps", 120},
+        {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr}};
+    for (int renderer : {1, 2, 3}) {
+        Overlay overlay;
+        chihayaStats(d.get(), overlay, c, renderer, report, {16.7, 16.5});
+        if (!overlay.stats.w || !overlay.stats.h) {
+            throw std::runtime_error("Chihaya statistics layer dimensions");
+        }
+        if (renderer == 1) {
+            if (!overlay.stats.texture || !overlay.stats.view) {
+                throw std::runtime_error("Chihaya DX11 statistics texture");
+            }
+        } else {
+            if (overlay.stats.pixels.empty() || !overlay.stats.revision) {
+                throw std::runtime_error("Chihaya D3D12 statistics pixels");
+            }
+        }
+    }
+    std::cout << Json{{"ok", true}, {"scope", "PR24 fixes only"}, {"cuda_model_execution", false},
+        {"scaling_only_dispatch", true}, {"selected_monitor_resolution", true},
+        {"statistics_layer_backends", {"dx11", "dx11-enhanced", "dx12"}},
+        {"multi_monitor_fullscreen_experience_verified", false}}.dump() << std::endl;
+    return 0;
+}
 // 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
 static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
@@ -1304,7 +1398,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     auto surface = std::make_shared<Surface>();
     MONITORINFO mi{};
     mi.cbSize = sizeof mi;
-    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(monitor, &mi)));
+    // 捕获适配器仍取源窗口；只把用户选择的显示器用于输出边界。
+    auto outputMonitor = chihayaOutputMonitor(monitor, c.screen);
+    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(outputMonitor, &mi)));
     surface->bounds = mi.rcMonitor;
     surface->source = hwnd;
     surface->full = c.full;
@@ -1431,6 +1527,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     int frames = 0, generated = 0, skipped = 0;
     uint64_t sequence = 0;
     double last = 0, resumeAfter = 0, started = milliseconds();
+    double statsAt = started - 250;
+    std::deque<double> intervals;
     RECT client{};
     GetClientRect(hwnd, &client);
     while (!stop.stop_requested() && alive(hwnd, pid) && !surface->closed) {
@@ -1452,6 +1550,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                     c.plusOptimizations = q.plus;
                     host.switchError.clear();
                     have = false;
+                    intervals.clear();
                 }
             } catch (const std::exception &e) {
                 std::lock_guard lock(host.mutex);
@@ -1468,6 +1567,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 clip.restore();
                 have = false;
                 chihayaCudaReset(session.value);
+                intervals.clear();
                 publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations}});
                 paused = true;
             }
@@ -1503,6 +1603,12 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double dt = cap.pts - last;
         last = cap.pts;
         bool pair = have && dt >= 1 && dt <= 150;
+        if (pair) {
+            intervals.push_back(dt);
+            if (intervals.size() > 240) {
+                intervals.pop_front();
+            }
+        }
         std::array<ChihayaCudaImage, 2> input{};
         input[0].texture = cap.src.texture.get();
         if (pair) {
@@ -1572,12 +1678,20 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         ++sequence;
         ++frames;
         auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
-        publish(host, {{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
+        double now = milliseconds();
+        Json report{{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
             {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
             {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
-            {"fps", 1000. * frames / std::max(1., milliseconds() - started)},
+            {"fps", 1000. * frames / std::max(1., now - started)},
+            {"output_fps", 1000. * (frames + generated) / std::max(1., now - started)},
+            {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
             {"plus_optimizations", c.plusOptimizations}, {"generation", dispatch},
-            {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}});
+            {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
+        if (now - statsAt >= 250) {
+            chihayaStats(d.get(), overlay, c, renderer, report, intervals);
+            statsAt = now;
+        }
+        publish(host, std::move(report));
     }
     clip.restore();
     if (dx12) {
@@ -1879,16 +1993,8 @@ int chihayaInteropProbe(const Json &request) {
 #endif
 void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
 #if defined(CHI_PREVIEW_BUILD)
-    if (c.implementationStandard == 2147483647) {
-        if (c.model == "Chihaya-sq") {
-            return renderChihaya(stop, host, hwnd, pid, c);
-        } else if (c.model == "Chihaya-lemoe") {
-            return renderChihaya(stop, host, hwnd, pid, c);
-        } else if (c.model == "Chihaya-yaoxi") {
-            return renderChihaya(stop, host, hwnd, pid, c);
-        } else if (c.model == "Chihaya-tsuki") {
-            return renderChihaya(stop, host, hwnd, pid, c);
-        }
+    if (useChihayaRenderer(c)) {
+        return renderChihaya(stop, host, hwnd, pid, c);
     }
 #endif
     // 会话配置归 worker 独占。重建时沿用最近成功提交的算法，按新尺寸和设备重新查调优结果。
