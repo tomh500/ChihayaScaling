@@ -7,6 +7,33 @@
 
 namespace chihaya {
 #ifdef CHI_PREVIEW_BUILD
+int chihayaInactiveFilterProbe() {
+    int cases = 0;
+    for (int model : {5, 6, 7, 8}) {
+        for (const char *renderer : {"dx11", "dx11-enhanced", "dx12", "vulkan"}) {
+            int backend = 0;
+            if (std::string_view(renderer) == "vulkan") {
+                backend = 1;
+            }
+            Json profile{{"FrameEngine", model}, {"Generate", true}, {"SuperResolutionEnabled", true},
+                {"Filter", firstLsFilter}, {"Renderer", renderer}, {"Backend", backend}};
+            auto original = profile;
+            auto q = request(profile, 2147483647);
+            std::string expectedBackend = "dx12";
+            if (backend == 1) {
+                expectedBackend = "vulkan";
+            }
+            if (q.at("renderer") != renderer || q.at("backend") != expectedBackend || q.at("filter") != 1 ||
+                q.at("chihaya_scale") != 2 || profile != original) {
+                throw std::runtime_error("Chihaya inactive LS filter changed the renderer");
+            }
+            ++cases;
+        }
+    }
+    std::cout << Json{{"ok", true}, {"scope", "Chihaya inactive LS filter renderer contract"}, {"cases", cases},
+        {"cuda_model_execution", false}, {"saved_profile_preserved", true}}.dump() << std::endl;
+    return 0;
+}
 int chihayaEffectiveRequestProbe() {
     int cases = 0;
     for (int model : {5, 6, 7, 8}) {

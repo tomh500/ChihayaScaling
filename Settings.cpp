@@ -293,7 +293,13 @@ Json request(const Json &profile, int standard) {
             rt = true;
         }
     }
-    if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
+    bool lsScale = lsFilter(filter);
+    if (standard == 2147483647) {
+        if (rt && s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
+            lsScale = false;
+        }
+    }
+    if (!fx && (lsScale || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
         s["Renderer"] = "auto";
         s["Backend"] = 0;
     }
