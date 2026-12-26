@@ -6,6 +6,7 @@
 namespace chihaya {
 using Words = std::unordered_map<std::string_view, std::string_view>;
 static const Words japanese = {
+    {"christmasGreeting", "メリークリスマス！"},
     {"crop", "枠の切り抜き"},
     {"cropAuto", "ウィンドウ枠を自動で切り抜く"},
     {"cropOnStart", "開始時に自動で切り抜く"},
@@ -19,6 +20,7 @@ static const Words japanese = {
     {"standard011", "ChihayaScaling 0.1.1 標準 (FluxScale 0.2.8)"},
     {"standard012", "ChihayaScaling 0.1.2 標準 (FluxScale 0.2.9)"},
     {"standard013", "ChihayaScaling 0.1.3 標準 (FluxScale 0.2.9)"},
+    {"standard014", "ChihayaScaling 0.1.4 標準 (FluxScale 0.2.10)"},
     {"standardPreview", "プレビュー - 最新 ChihayaScaling 作業草案 (FluxScale Latest)"},
     {"engine.standardUnavailable", "このバージョンでは過去の標準をまだ完全に復元していません。0.1.2、0.1.3 またはプレビューを選んでください。"},
     {"standardNextStart", "次のセッション開始時に適用"},
@@ -60,6 +62,7 @@ static const Words japanese = {
     {"motionLabel", "動き推定解像度"},
     {"filterLabel", "拡大方式"},
     {"fxStandard", "標準"},
+    {"fxBalanced", "バランス"},
     {"fxPerformance", "パフォーマンス"},
     {"fxBackend", "バックエンド"},
     {"fxWide", "広範囲の動き"},
@@ -235,6 +238,13 @@ static const Words japanese = {
     {"engine.gpuError", "GPU の初期化または描画に失敗しました"},
     {"engine.inactive", "実行中の処理はありません"},
     {"engine.model", "FlyHigh モデルを読み込めませんでした"},
+    {"engine.rtPending", "Chihaya RT と現在のレンダラーとの相互運用はまだ検証されていません。"},
+    {"engine.rtMode", "Chihaya にはプレビュー、SDR、固定 2x/4x と対応 CUDA リソースが必要です。"},
+    {"engine.rtResources", "対応する ChihayaCUDA リソースと CUDA 12 が必要です。"},
+    {"chihayaSq", "Chihaya-3.5 SQ"},
+    {"chihayaLemoe", "Chihaya-3.5 Lemoe"},
+    {"chihayaYaoxi", "Chihaya-3.5 Yaoxi"},
+    {"chihayaTsuki", "Chihaya-3.5 Tsuki"},
     {"rifeEngine", "RIFE · 動画用"},
     {"engine.rifeModel", "RIFE を読み込めません。モデルフォルダーの manifest.json と weights.bin を確認してください。"},
     {"engine.lsfgMissing", "対応する Steam 版 Lossless Scaling が見つかりません。別のモデルを選択してください"},
@@ -374,6 +384,7 @@ static const Words japanese = {
     {"keys", "ホットキー"},
     {"toggle", "開始 / 停止"},
     {"osdKey", "監視表示の切り替え"},
+    {"autoGrabKey", "自動取得"},
     {"registered", "ホットキーを {0} 件登録しました"},
     {"disabled", "ホットキー無効"},
     {"invalid", "{0} は無効または予約済みです"},
@@ -409,6 +420,9 @@ static const Words japanese = {
     {"saveFailed", "設定を書き込めませんでした。"},
     {"engine.capture", "映像を取得できませんでした。"},
     {"engine.pending", "この設定はまだ利用できません。"},
+    {"engine.galaxyFlags", "星系整合包のウィンドウフラグに対応していません。連携プロトコルのバージョンを確認してください。"},
+    {"engine.galaxyScale", "星系整合包でゲーム内の超解像が有効です。Lossless Scaling の超解像をオフにしてください。"},
+    {"engine.galaxyIdle", "選択した処理は星系整合包で実行済みです。外部処理は不要です。"},
 };
 
 std::string_view katakanaEnglish(std::string_view word) {

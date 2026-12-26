@@ -109,6 +109,124 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
     }
 }
 
+static int startStandard(const Json& request) {
+    if (request.contains("implementation_standard")) {
+        return readImplementationStandard(request.at("implementation_standard"), -1);
+    }
+    return defaultImplementationStandard();
+}
+
+static uintptr_t galaxyWindowFlags(HWND hwnd, DWORD pid) {
+    // 整合包只在游戏窗口发布已生效的功能位。标题、Java 路径和游戏配置都不能单独触发协作。
+    auto flags = reinterpret_cast<uintptr_t>(GetPropW(hwnd, L"ChihayaScaling.GalaxyPack2027.MC1710.v1"));
+    if (!flags) {
+        return 0;
+    }
+    auto exe = program(pid).filename();
+    if (_wcsicmp(exe.c_str(), L"javaw.exe") && _wcsicmp(exe.c_str(), L"java.exe")) {
+        return 0;
+    }
+    if (!alive(hwnd, pid)) {
+        throw std::runtime_error("engine.closed");
+    }
+    return flags;
+}
+
+static Config galaxyConfig(const Json& request, uintptr_t flags) {
+    if (!flags || startStandard(request) != 2147483647) {
+        return Config(request);
+    }
+    constexpr uintptr_t sr = 1, fg = 2, lowLatency = 4;
+    if (flags & ~(sr | fg | lowLatency)) {
+        throw std::runtime_error("engine.galaxyFlags");
+    }
+
+    bool generate = request.value("fg", false);
+    bool captureOnly = request.value("capture_only", false) && !generate &&
+                       !request.value("full", false) && !request.value("dxgi", false);
+    bool suppressScale = (flags & sr) && !captureOnly;
+    bool suppressGeneration = (flags & fg) && generate;
+    Json session;
+    const Json* effective = &request;
+    if (suppressScale || suppressGeneration) {
+        session = request;
+        effective = &session;
+    }
+    if (suppressScale) {
+        // LS 缩放由外部 DLL 管理，去掉滤镜会一并失去其输出尺寸设置。
+        if (lsFilter(request.value("filter", 0))) {
+            throw std::runtime_error("engine.galaxyScale");
+        }
+        session["fsr3_upscale"] = false;
+        session["filter"] = 1;
+        session["sharp"] = false;
+        session["nearest"] = false;
+        session["strength"] = 0;
+        // 游戏已经超分时，只归一化本次有效管线，保留玩家原配置和候选选择。
+        auto model = request.value("model", "");
+        if (model == "Chihaya-sq") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-lemoe") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-yaoxi") {
+            session["chihaya_scale"] = 1;
+        } else if (model == "Chihaya-tsuki") {
+            session["chihaya_scale"] = 1;
+            if (request.value("chihaya_sr_weights", "base") == "stills-only-addition") {
+                // 此候选只允许 SR2；SR 已由游戏接管时不应校验或加载该闲置候选。
+                session["chihaya_sr_weights"] = "base";
+            }
+        }
+    }
+    if (suppressGeneration) {
+        session["fg"] = false;
+        session["capture_only"] = false;
+        session["fsr3_generate"] = false;
+        session["pacer"] = false;
+        session["adaptive"] = false;
+        session["autotune"] = false;
+        session["warmup"] = false;
+    }
+    // 仅解析生效请求，避免为已由游戏接管的管线做后端选择和兼容性检查。
+    Config next(*effective);
+    if ((suppressScale || suppressGeneration) && !next.fg && !next.fsrUpscale && !next.scaling &&
+        (next.filter == 1 || (next.filter == 0 && !next.sharp))) {
+        throw std::runtime_error("engine.galaxyIdle");
+    }
+    if ((flags & lowLatency) && !next.dxgi && !next.lossless()) {
+        next.queue = std::min(next.queue, 2);
+        next.latency = 1;
+    }
+    return next;
+}
+
+#ifdef CHI_PREVIEW_BUILD
+int chihayaGalaxyReviewProbe() {
+    int cases = 0;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        for (bool plus : {false, true}) {
+            for (const char *weights : {"base", "extra8", "stills-only-addition"}) {
+                if (std::string_view(weights) == "stills-only-addition" && std::string_view(model) != "Chihaya-tsuki") {
+                    continue;
+                }
+                Json request{{"implementation_standard", 2147483647}, {"model", model}, {"fg", true},
+                    {"renderer", "dx11"}, {"factor", 2}, {"filter", 1}, {"plus_optimizations", plus},
+                    {"chihaya_scale", 2}, {"chihaya_sr_weights", weights}};
+                auto original = request;
+                auto c = galaxyConfig(request, 1);
+                if (c.rtUpscale != 1 || !c.fg || c.model != model || c.plusOptimizations != plus || request != original) {
+                    throw std::runtime_error("Chihaya Galaxy SR suppression");
+                }
+                ++cases;
+            }
+        }
+    }
+    std::cout << Json{{"ok", true}, {"scope", "PR24 game-owned Chihaya SR suppression only"},
+        {"cases", cases}, {"cuda_model_execution", false}, {"saved_request_preserved", true}}.dump() << std::endl;
+    return 0;
+}
+#endif
+
 Json command(Host& host, const Json& r) {
     if (!r.contains("command") || !r.at("command").is_string()) {
         throw std::runtime_error("missing command");
@@ -160,7 +278,11 @@ Json command(Host& host, const Json& r) {
         if (cmd == "snapshot") {
             return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
         }
-        Config cfg(r);
+        uintptr_t flags = 0;
+        if (startStandard(r) == 2147483647) {
+            flags = galaxyWindowFlags(hwnd, DWORD(pid));
+        }
+        Config cfg = galaxyConfig(r, flags);
         int standard = cfg.implementationStandard;
         if (standard == 100) {
             throw std::runtime_error("engine.standardUnavailable");
@@ -171,7 +293,7 @@ Json command(Host& host, const Json& r) {
         } else if (standard == 103) {
             // 0.1.3 使用已经集成的正式修复，未通过的候选不随版本号启用。
         } else if (standard == 2147483647) {
-            // 工作草案只在各模型、后端自己的分支中准入新实现。
+            // 窗口协作已在构造本次会话前生效。
         }
 
         if (cfg.hdr && cfg.dxgi) {

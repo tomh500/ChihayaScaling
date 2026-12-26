@@ -10,6 +10,8 @@ find_package(X11 REQUIRED COMPONENTS Xcomposite Xext)
 find_package(Threads REQUIRED)
 find_package(Vulkan REQUIRED)
 add_executable(ChihayaScaling LinuxMain.cpp VulkanOutput.cpp)
+# Windows 开发会话的 ChihayaCuda.cpp / ChihayaVulkan.cpp 与对应公共头
+# 由 VS 工程管理，不加入本机 Linux g++ 目标；原生 Linux 尚无 CUDA 接入。
 find_program(CHI_GLSLANG NAMES glslangValidator glslang)
 set(filters_default OFF)
 if(CHI_GLSLANG)

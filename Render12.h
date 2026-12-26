@@ -5,6 +5,7 @@
 
 namespace chihaya {
 struct Network;
+struct FsfgTiming;
 struct Overlay;
 struct PhasePlan;
 struct Render12 {
@@ -25,11 +26,14 @@ struct Render12 {
     bool cut(Network&, double);
     void reset();
     void finish();
-    void generate(Network&, int, int, double&, double&, double* extra = nullptr, bool sample = true);
+    void readTimings(double&, double&, double*, FsfgTiming*);
+    void generate(Network&, int, int, double&, double&, double* extra = nullptr, bool sample = true,
+                  FsfgTiming* timing = nullptr);
     unsigned frayxel(double pts,bool reset,double& pair,double& mid,double target);
     const PhasePlan& frayxelPlan() const;
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
+    bool frayxelBalancedActive() const;
     const char* frayxelInput() const;
     void output(bool generated, Overlay&, HWND, bool);
 };

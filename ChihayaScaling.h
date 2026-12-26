@@ -17,10 +17,13 @@ fs::path gamePath(const fs::path& dir, std::wstring name, bool unique);
 void exportProfiles(const fs::path& path, const std::vector<fs::path>& files);
 void exportYaml(const fs::path& path, const Json& data);
 bool migrateProfiles(const fs::path& dir);
-fs::path restoreProfiles(const fs::path& dir, const fs::path& path);
+fs::path restoreProfiles(const fs::path& dir, const fs::path& path, int standard = defaultImplementationStandard());
 Json adapters();
 Json screens();
 std::string sha256(std::string_view);
+#if defined(_WIN32) && defined(CHI_PREVIEW_BUILD)
+int chihayaCudaHost();
+#endif
 inline std::string titleKey(std::string_view title) { return sha256(title); }
 std::pair<UINT, UINT> parseKey(std::string);
 fs::path profilesDir();

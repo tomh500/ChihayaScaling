@@ -1,26 +1,12 @@
 #pragma once
-#include <fstream>
+#include "Frayxel.h"
 
 namespace chihaya {
-inline bool frayxelFineFile(const fs::path &path, std::string_view expected) {
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) {
-        return false;
-    }
-    auto size = input.tellg();
-    if (size <= 0 || size > 32 * 1024 * 1024) {
-        return false;
-    }
-    std::string bytes(size_t(size), '\0');
-    input.seekg(0);
-    if (!input.read(bytes.data(), std::streamsize(size))) {
-        return false;
-    }
-    return sha256(bytes) == expected;
-}
-
 // 初始化时核对模型、设备及两个独立 DLL。未知文件保持原版实现。
 inline int frayxelStandardFineMode(const Config &c, ID3D12Device *d, const fs::path &root, int w, int h) {
+    if (c.fxBalanced) {
+        return 0;
+    }
     std::string_view model = "standard";
     if (c.fxAi) {
         model = "ai";

@@ -37,6 +37,6 @@ Linux 使用 `glslangValidator` 将项目已有的 `Scaling.hlsl` 编译成 SPIR
 | `--smoke` | 自建 160×90 X11 窗口，两次改变右半区域颜色，检查 320×180 输出左右像素和源窗口销毁。XComposite 生效。 |
 | `--test-playback` | 两种包均通过后台采集和停止检查，MIT-SHM 已启用。该用例覆盖后续增加的线程及共享内存路径。 |
 | `--test-filters` | G++ 15.2.0，WSLg，llvmpipe，启用 Khronos 验证层。每次改变上半部色块并检查下半部 48 到 192 的灰阶边缘。2 倍输出坐标 (159,135) 的蓝通道依次为自适应锐化 77、Lanczos Plus 79、双三次 77、EASU + RCAS 64、NIS 78。此测试只验证局部像素，未证明整图一致。 |
-| Windows x64 Release | RTX 5070，GDI 捕获、Vulkan 计算及呈现。`tests/Smoke.ps1 -Configuration Release -Renderer vulkan -PlusOptimizations -NoCursor -SkipCore -Model flyhighfg2s` 验证启动、暂停、恢复、调整源窗口尺寸和关闭。另用 `-Motion 2,3,4` 采样运动方块。 |
+| Windows x64 Release | RTX 5070，GDI 捕获、Vulkan 计算及呈现。验证启动、暂停、恢复、调整源窗口尺寸和关闭。另用 `-Motion 2,3,4` 采样运动方块。 |
 
 WSL Vulkan 只枚举到 llvmpipe CPU 设备。以上结果只用于功能验证。98% 性能目标尚未验证。后续需在同一物理显卡上，使用相同的输入序列、分辨率、倍率、同步策略和相同算法（如 Windows Plus `filter=1` 与 Linux 双线性），比较相同稳态时间内的有效输出帧吞吐量。不能把本次 EASU 运行数据和 Linux 双线性数据直接相除，也不能用被刷新率封顶的数据推断最大吞吐量。

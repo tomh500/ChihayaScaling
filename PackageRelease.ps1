@@ -143,8 +143,9 @@ if ([version]$StoreVersion -le $highestStoreVersion) {
     throw "Store package version must exceed locally allocated $highestStoreVersion. Reuse the existing package without rebuilding, or choose a new package number."
 }
 $standards = & $exe --standards | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0 -or $standards.default -ne $standards.latest_release) {
-    throw 'A formal package must default to the latest Release standard.'
+$selected = @($standards.standards | Where-Object { $_.release -eq $Version -and $_.available })
+if ($LASTEXITCODE -ne 0 -or $selected.Count -ne 1 -or $standards.default -ne $selected[0].id) {
+    throw "The default standard must match the selected Release $Version."
 }
 
 if (!$NonInteractive) {
@@ -192,7 +193,24 @@ foreach ($file in $files) {
     }
     CopyPayload $file.FullName (Join-Path $payload $file.Name)
 }
-foreach ($folder in 'models', 'licenses') {
+$folders = @('models', 'licenses')
+if ($standards.draft_frayxel -eq '0.8.1') {
+    $runtimeFiles = @('frayxel_gpu.dll', 'frayxel_d3d12.dll', 'models/frayxel/motion.json', 'LICENSE-Frayxel.txt')
+    if (Test-Path -LiteralPath "$Source/frayxel_vk.dll") {
+        $runtimeFiles += 'frayxel_vk.dll'
+    }
+    foreach ($file in $runtimeFiles) {
+        $runtimeFile = Join-Path "$Source/frayxel081" $file
+        if (!(Test-Path -LiteralPath $runtimeFile -PathType Leaf)) {
+            throw "Required draft runtime file is missing: $runtimeFile"
+        }
+        if ($file.EndsWith('.dll')) {
+            RequireX64 $runtimeFile
+        }
+    }
+    $folders += 'frayxel081'
+}
+foreach ($folder in $folders) {
     $from = Join-Path $Source $folder
     if (!(Test-Path -LiteralPath $from -PathType Container)) {
         throw "Required payload folder is missing: $from"

@@ -18,7 +18,7 @@
 #include "VulkanGraph.h"
 #include "Frayxel.h"
 #include <format>
-#include "build/frayxel075-src/native/frayxel_rt_vk.h"
+#include "build/frayxel081-src/native/frayxel_rt_vk.h"
 #ifdef _WIN64
 static_assert(sizeof(FxRtInputVk) == 104);
 #endif
@@ -192,6 +192,9 @@ uint64_t VulkanOutput::frayxelBytes() const {
     }
     return 0;
 }
+bool VulkanOutput::frayxelBalancedActive() const {
+    return state->fx->balancedActive;
+}
 void VulkanOutput::openFrayxel(const Config& c) {
     auto& s=*state;
     VkPhysicalDeviceFeatures features{};
@@ -201,12 +204,17 @@ void VulkanOutput::openFrayxel(const Config& c) {
     }
     auto& f=*(s.fx=std::make_unique<FrayxelVk>());
     f.device=s.device;
+    f.sdk = Frayxel::sdkFor(c.implementationStandard);
     f.load(L"frayxel_vk.dll","fxGetRealtimeApiVulkan",f.api);
     FxRtCaps caps{sizeof caps};
     f.check(f.api.getCaps(s.physical,s.device,s.owner->family,&caps));
     auto cfg=f.options(c,caps,s.input.width,s.input.height);
     f.phaseFunction("fxRecordPhasesVulkan",f.recordPhases);
-    f.check(f.api.create(s.physical,s.device,s.owner->family,&cfg,0,&f.stream));
+    int rc = f.api.create(s.physical,s.device,s.owner->family,&cfg,0,&f.stream);
+    if (f.retryStandard(rc, cfg, "Frayxel Balanced unsupported on Vulkan GPU; falling back to Standard\n")) {
+        rc = f.api.create(s.physical,s.device,s.owner->family,&cfg,0,&f.stream);
+    }
+    f.created(rc, cfg, f.stream);
     uint32_t flags{};
     auto format = VK_FORMAT_R8G8B8A8_UNORM;
     if (c.nativeHdr) {

@@ -1,6 +1,16 @@
 # 工作目录
 _work/
 
+# Local validation scripts. Keep only the existing build and packaging entry points.
+*.ps1
+*.psm1
+*.psd1
+!/Package.ps1
+!/PackageRelease.ps1
+!/PrepareFrayxel.ps1
+!/PrepareModels.ps1
+!/VulkanShaders.ps1
+
 # 操作系统和编辑器
 .DS_Store
 Thumbs.db

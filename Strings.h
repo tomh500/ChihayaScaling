@@ -23,6 +23,7 @@ inline constexpr const char* fluxNotice[]={
 };
 struct Translation { const char *key, *en, *zh; };
 inline constexpr Translation dictionary[] = {
+    {"christmasGreeting","Merry Christmas!","圣诞快乐！"},
     {"crop","Border crop","边框裁剪"},
     {"cropAuto","Automatically crop window borders","自动裁剪窗口边框"},
     {"cropOnStart","Auto crop on start","启动时自动裁剪"},
@@ -38,7 +39,7 @@ inline constexpr Translation dictionary[] = {
     {"standard013","ChihayaScaling 0.1.3 standard (FluxScale 0.2.9)","ChihayaScaling 0.1.3 标准 (FluxScale 0.2.9)"},
     {"standardPreview","Preview - Latest ChihayaScaling working draft (FluxScale Latest)",
      "预览 - 最新 ChihayaScaling 工作草案中的功能 (FluxScale Latest)"},
-    // {"standard014","ChihayaScaling 0.1.4 standard (FluxScale ...)","ChihayaScaling 0.1.4 标准 (FluxScale ...)"},
+    {"standard014","ChihayaScaling 0.1.4 standard (FluxScale 0.2.10)","ChihayaScaling 0.1.4 标准 (FluxScale 0.2.10)"},
     {"engine.standardUnavailable","This historical standard has not been restored in this build.",
      "此版本尚未恢复该历史标准的完整执行链，请选择 0.1.2、0.1.3 或预览标准。"},
     {"standardNextStart","Applies when the next session starts","下次启动会话时生效"},
@@ -79,6 +80,7 @@ inline constexpr Translation dictionary[] = {
     {"referenceVersion","Reference version","对照版本"},
     {"modelLabel","Model","模型"},
     {"fxStandard","Standard","标准"},
+    {"fxBalanced","Balanced","均衡"},
     {"fxPerformance","Performance","性能"},
     {"fxWide","Wide motion","大范围运动"},
     {"fxPixel","Pixel art","像素画"},
@@ -255,6 +257,13 @@ inline constexpr Translation dictionary[] = {
     {"engine.gpuError", "GPU initialization or rendering failed", "GPU 初始化或渲染异常"},
     {"engine.inactive", "No active session", "没有运行中的会话"},
     {"engine.model", "Could not load the frame generation model", "加载插帧模型失败"},
+    {"engine.rtPending", "Chihaya RT has not been validated with this renderer yet.", "Chihaya RT 尚未完成与当前渲染器的互操作验证。"},
+    {"engine.rtMode", "Chihaya requires Latest, SDR, fixed 2x/4x and matching CUDA resources.", "Chihaya 需要工作草案、SDR、固定 2x/4x 和匹配的 CUDA 资源。"},
+    {"engine.rtResources", "Matching ChihayaCUDA resources and CUDA 12 are required.", "需要匹配的 ChihayaCUDA 资源和 CUDA 12。"},
+    {"chihayaSq", "Chihaya-3.5 SQ", "Chihaya-3.5 SQ"},
+    {"chihayaLemoe", "Chihaya-3.5 Lemoe", "Chihaya-3.5 Lemoe"},
+    {"chihayaYaoxi", "Chihaya-3.5 Yaoxi", "Chihaya-3.5 Yaoxi"},
+    {"chihayaTsuki", "Chihaya-3.5 Tsuki", "Chihaya-3.5 Tsuki"},
     {"fluxEngine", "FluxScale (Experimental)", "FluxScale（实验性）"},
     {"rifeEngine", "RIFE · Video", "RIFE · 视频专用"},
     {"engine.rifeModel", "Could not load RIFE. Check manifest.json and weights.bin in the model folder.", "无法加载 RIFE，请检查模型目录中的 manifest.json 和 weights.bin。"},
@@ -393,6 +402,7 @@ inline constexpr Translation dictionary[] = {
     {"keys", "Global hotkeys", "全局快捷键"},
     {"toggle", "Start / stop", "启动 / 停止"},
     {"osdKey", "Toggle overlay", "显示 / 隐藏监控"},
+    {"autoGrabKey", "Auto grab", "自动抓取"},
     {"registered", "Global hotkeys registered: {0}", "已注册 {0} 个全局快捷键"},
     {"disabled", "Hotkeys disabled", "未启用快捷键"},
     {"invalid", "{0} is invalid or reserved", "{0} 格式无效或为保留键"},
@@ -428,6 +438,12 @@ inline constexpr Translation dictionary[] = {
     {"saveFailed","Could not write the profile.","无法写入配置文件。"},
     {"engine.capture","Capture failed.","捕获失败。"},
     {"engine.pending","This option is not available in the C++ port yet.","此选项尚未移植到 C++。"},
+    {"engine.galaxyFlags", "The Galaxy modpack sent unsupported window flags. Check the integration version.",
+     "星系整合包发送了不支持的窗口标记，请检查协作协议版本。"},
+    {"engine.galaxyScale", "In-game upscaling is active in the Galaxy modpack. Turn off Lossless Scaling upscaling.",
+     "星系整合包已启用游戏内超分，请关闭小黄鸭超分。"},
+    {"engine.galaxyIdle", "The Galaxy modpack already handles the requested effects. No external processing remains.",
+     "星系整合包已处理所选效果，无需启动外部处理。"},
 };
 std::string tr(std::string_view key);
 std::string_view katakanaEnglish(std::string_view word);

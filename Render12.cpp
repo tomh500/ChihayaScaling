@@ -10,8 +10,8 @@
 #include <d3d12.h>
 #include <d3d11on12.h>
 #include "Frayxel.h"
-#include "build/frayxel075-src/native/frayxel_rt_d3d11.h"
-#include "build/frayxel075-src/native/frayxel_rt_d3d12.h"
+#include "build/frayxel081-src/native/frayxel_rt_d3d11.h"
+#include "build/frayxel081-src/native/frayxel_rt_d3d12.h"
 #ifdef _WIN64
 static_assert(sizeof(FxRtInput11) == 80);
 static_assert(sizeof(FxRtInput12) == 96);
@@ -89,6 +89,8 @@ struct FrayxelDx : Frayxel {
     int standardRing = 0;
     int standardFine = 0;
     int performanceAnchor = 0;
+    bool draftGpu = false;
+    int draftInput = 0;
     int standardSlot = 0;
     UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
@@ -99,6 +101,9 @@ struct FrayxelDx : Frayxel {
         return L'0';
     }
     bool wantsTrial(const Config &c, int w, int h) const {
+        if (sdk == 81 || c.fxBalanced) {
+            return false;
+        }
         if (!c.plusOptimizations || c.renderer != "dx12" || factor != 2 || c.hdr || c.fxWide ||
             c.fxPixel || w < 64 || h < 64) {
             return false;
@@ -122,10 +127,84 @@ struct FrayxelDx : Frayxel {
         return false;
     }
     UINT64 pendingFence{};
+    // 0.8.1 的二进制在 load 中校验，AI 还须通过 motion.json 校验和 4608 步检查。
+    // 固定本次候选的 DLL 摘要，依赖换版时不继承其输入策略。
+    int inputMode081(const Config &c, int w, int h) const {
+        if (c.implementationStandard != 2147483647 || sdk != 81 || !draftGpu ||
+            !c.fg || !c.frayxel || c.renderer != "dx12" || w != 1280 || h != 720 ||
+            c.factor != 2 || c.adaptive || c.hdr || c.nativeHdr || c.fxWide || c.fxPixel || c.fxBalanced) {
+            return 0;
+        }
+        if (c.fxAi) {
+            if (!c.fx11 || c.fxPerformance || !midpoint4608 || api11.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_gpu_081) != "9B155BF274B1E8031F2E2A7B04671F5ECB9F50D001A1E38D520C460482FDC70C") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_AI_COPY_PLUS") == L'1') {
+                    return 6;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_AI_COPY_NORMAL") == L'1') {
+                return 5;
+            }
+        } else if (c.fxPerformance) {
+            if (c.fx11 || api12.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_d3d12_081) != "103BA7CECA22A717C9433B61D86E2E4D25DAE2094AEBA722E87BEEE07B3A6F22") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_PERFORMANCE_DIRECT_PLUS") == L'1') {
+                    return 4;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_PERFORMANCE_DIRECT_NORMAL") == L'1') {
+                return 3;
+            }
+        } else if (!c.fxAi && !c.fxPerformance && !c.fxBalanced) {
+            if (c.fx11 || api12.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_d3d12_081) != "103BA7CECA22A717C9433B61D86E2E4D25DAE2094AEBA722E87BEEE07B3A6F22") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_STANDARD_DIRECT_PLUS") == L'1') {
+                    return 2;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_STANDARD_DIRECT_NORMAL") == L'1') {
+                return 1;
+            }
+        }
+        return 0;
+    }
     com_ptr<ID3D11Resource> capture[2];
     com_ptr<ID3D11ShaderResourceView> captureView[2];
     // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
     void selectInput(const Config &c, const Texture (&frames)[2]) {
+        if (sdk == 81) {
+            draftInput = inputMode081(c, frames[0].w, frames[0].h);
+            if (!draftInput) {
+                return;
+            }
+            if (c.fxAi) {
+                // On12 仍使用原 RGBA8 包装。Plus 将转换和 SDK Flush 共用一次围栏。
+                fullCopy = true;
+                queued = draftInput == 6;
+                return;
+            }
+            // 两张捕获纹理在同一队列中轮换。只有驱动与 SDK 都支持输入时才跳过转换。
+            auto format = frames[0].res->GetDesc().Format;
+            if (format != bgra && format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+                return;
+            }
+            uint32_t flags{};
+            if (s12 && frames[1].res->GetDesc().Format == format &&
+                api12.queryFormat(s12, format, &flags) == FXRT_OK && (flags & FX_SDR_INPUT)) {
+                directInput = true;
+                queued = c.plusOptimizations;
+            }
+            return;
+        }
+        if (c.fxBalanced) {
+            return;
+        }
         // Frayxel 的模型由两个标志编码，c.model 保存的是另一套插帧器的名称。
         std::string_view model = "standard";
         if (c.fxAi) {
@@ -227,6 +306,7 @@ struct FrayxelDx : Frayxel {
         }
     }
     void open(ID3D12Device *d, ID3D12CommandQueue *queue, const Config &c, int w, int h) {
+        sdk = sdkFor(c.implementationStandard);
         FxRtCaps caps{sizeof caps};
         uint32_t flags{};
         auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -234,8 +314,10 @@ struct FrayxelDx : Frayxel {
             rgba = DXGI_FORMAT_R16G16B16A16_FLOAT;
         }
         if (!c.fx11) {
-            standardFine = frayxelStandardFineMode(c, d, root(), w, h);
-            performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            if (sdk == 75) {
+                standardFine = frayxelStandardFineMode(c, d, root(), w, h);
+                performanceAnchor = frayxelPerformanceAnchorMode(c, d, root(), w, h);
+            }
             if (standardFine == 1 || performanceAnchor == 1) {
                 try {
                     if (performanceAnchor == 1) {
@@ -264,9 +346,13 @@ struct FrayxelDx : Frayxel {
                 // 保留标准搜索核，仅缩小光流网格，细线与遮挡边界需另验。
                 cfg.options |= FXRT_HALF_FLOW;
             }
-            Frayxel::check(api12.create(queue, &cfg, 0, &s12));
+            int rc = api12.create(queue, &cfg, 0, &s12);
+            if (retryStandard(rc, cfg, "Frayxel Balanced unsupported on DX12 GPU; falling back to Standard\n")) {
+                rc = api12.create(queue, &cfg, 0, &s12);
+            }
+            created(rc, cfg, s12);
             Frayxel::check(api12.queryFormat(s12, rgba, &flags));
-            if (api12.abiVersion == FXRT_ABI_V2) {
+            if (sdk == 75 && api12.abiVersion == FXRT_ABI_V2) {
                 standardRing = frayxelStandardRingMode(c, d, library, w, h);
             }
         } else {
@@ -281,7 +367,13 @@ struct FrayxelDx : Frayxel {
             std::vector<float> weights;
             if (c.fxAi) {
                 try {
-                    auto model = readDocument(root() / "models/frayxel/motion.json", 65536);
+                    auto path = sdkRoot() / "models/frayxel/motion.json";
+                    if (sdk == 81) {
+                        if (!frayxelFineFile(path, "4CE11857B4AD32590DD545B908399BB71D8D4AFAC4078461C24F98286959CA50")) {
+                            throw std::runtime_error("weight");
+                        }
+                    }
+                    auto model = readDocument(path, 65536);
                     auto &values = model.at("weights");
                     if (model.at("schema") != "frayxel-dis-midpoint-v1" || values.at("w").size() != 8) {
                         throw std::runtime_error("schema");
@@ -320,7 +412,11 @@ struct FrayxelDx : Frayxel {
                 // dev13 模型禁止 HALF_FLOW，保留 121 个参数并切换运动搜索核。
                 cfg.shaderVariant = FXRT_PERFORMANCE;
             }
-            Frayxel::check(api11.create(dev.get(), &cfg, &s11));
+            int rc = api11.create(dev.get(), &cfg, &s11);
+            if (retryStandard(rc, cfg, "Frayxel Balanced unsupported on DX11 GPU; falling back to Standard\n")) {
+                rc = api11.create(dev.get(), &cfg, &s11);
+            }
+            created(rc, cfg, s11);
             Frayxel::check(api11.queryFormat(s11, rgba, &flags));
             for (unsigned i = 0; i < factor; ++i) {
                 D3D11_RESOURCE_FLAGS bind{};
@@ -395,7 +491,7 @@ struct Render12::Data {
     com_ptr<ID3D12RootSignature> graph, blit;
     com_ptr<ID3DBlob> vs;
     Pipeline scale, alternate, rcas, pack, unpack, overlay, generate, kernels[std::size(graphKernels)], detector[4],
-        hud[2];
+        hud[2], bits[3];
     Texture input[2], encoded[2], middle, temp, hdr, back[2], mask;
     Resource weights, arena, history, stats, zeros, readback, coefficients;
     Resource nextWeights, nextArena;
@@ -841,6 +937,11 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
             fx.images[i] = a.texture(ids[i], w, h, rgba, false, nullptr, i != 0);
         }
         fx.open(d, a.queue.get(), cfg, w, h);
+        if (cfg.implementationStandard == 2147483647 && fx.sdk == 81 && adapter) {
+            DXGI_ADAPTER_DESC descGpu{};
+            fx.draftGpu = SUCCEEDED(adapter->GetDesc(&descGpu)) && descGpu.VendorId == 0x10de &&
+                          descGpu.DeviceId == 0x2f04;
+        }
         fx.selectInput(cfg, a.input);
     }
     if (cfg.fsr3()) {
@@ -968,6 +1069,11 @@ void Render12::prepareModel(Network &net) {
         if (c.staticHud) {
             a.hud[0] = a.compute("detectHud");
             a.hud[1] = a.compute("lockHud");
+            if (net.hudWords) {
+                a.bits[0] = a.compute("fsfgChanges");
+                a.bits[1] = a.compute("fsfgAges");
+                a.bits[2] = a.compute("fsfgLock");
+            }
         }
         if (c.scene) {
             const char *steps[] = {"compare", "cells", "movement", "summarize"};
@@ -983,7 +1089,7 @@ void Render12::prepareModel(Network &net) {
         }
         UINT cells = 1;
         if (c.staticHud) {
-            cells = a.w * a.h + ((a.w + 7) / 8) * ((a.h + 7) / 8);
+            cells = a.w * a.h + ((a.w + 7) / 8) * ((a.h + 7) / 8) + net.hudWords;
         }
         a.history = a.buffer(cells * 4, D3D12_HEAP_TYPE_DEFAULT, uav, true);
         a.zeros = a.upload(std::vector<UINT>(std::max(10u, cells)).data(), std::max(10u, cells) * 4);
@@ -999,6 +1105,11 @@ void Render12::prepareModel(Network &net) {
     auto weights = a.buffer(bytes, D3D12_HEAP_TYPE_DEFAULT, dest);
     auto upload = a.upload(net.rawWeights.data(), bytes);
     a.wait(a.serial);
+    // 已运行的会话复用历史缓冲，热切换不能扩大它。
+    if (net.hudWords && !a.bits[0]) {
+        net.streamBytes -= net.hudWords * 4;
+        net.hudWords = 0;
+    }
     a.begin();
     if (!a.mask.res) {
         if (c.regions.empty()) {
@@ -1062,14 +1173,15 @@ void Render12::prepareMode(const Config &cfg) {
     int ring = 0;
     int fine = 0;
     int performance = 0;
-    if (a.fx && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
+    if (a.fx && a.fx->sdk == 75 && a.fx->s12 && a.fx->api12.abiVersion == FXRT_ABI_V2) {
         ring = frayxelStandardRingMode(cfg, a.d.get(), a.fx->library, a.w, a.h);
         fine = frayxelStandardFineMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
         performance = frayxelPerformanceAnchorMode(cfg, a.d.get(), Frayxel::root(), a.w, a.h);
     }
     if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) ||
                  a.fx->standardRing != ring || a.fx->standardFine != fine ||
-                 a.fx->performanceAnchor != performance)) {
+                 a.fx->performanceAnchor != performance ||
+                 a.fx->draftInput != a.fx->inputMode081(cfg, a.w, a.h))) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1079,6 +1191,7 @@ void Render12::prepareMode(const Config &cfg) {
             next->images[i] = a.fx->images[i];
         }
         next->open(a.d.get(), a.queue.get(), cfg, a.w, a.h);
+        next->draftGpu = a.fx->draftGpu;
         next->selectInput(cfg, a.input);
         a.pendingFx = std::move(next);
     }
@@ -1226,18 +1339,30 @@ bool Render12::cut(Network &net, double budgetMs) {
     return result;
 }
 
-void Render12::generate(Network &net, int phase, int factor, double &pair, double &mid, double *extra, bool sample) {
+void Render12::readTimings(double &pair, double &mid, double *extra, FsfgTiming *timing) {
     auto &a = *data;
-    a.begin();
-    auto cmd = a.cmd.get();
     for (auto &slot : a.slots) {
-        if (!slot.pending || slot.done > a.done->GetCompletedValue()) {
+        if (!slot.pending) {
+            continue;
+        }
+        auto done = a.done->GetCompletedValue();
+        if (timing && done == UINT64_MAX) {
+            throw std::runtime_error("engine.lost");
+        }
+        if (slot.done > done) {
             continue;
         }
         slot.pending = false;
+        if (timing && !a.frequency) {
+            ++timing->invalid;
+            continue;
+        }
         void *ptr;
         check(slot.timing->Map(0, nullptr, &ptr));
         auto ticks = static_cast<UINT64 *>(ptr);
+        if (timing) {
+            timing->record(ticks[0], ticks[1], ticks[2], a.frequency, slot.extra);
+        }
         auto smooth = [&](double &old, UINT64 delta) {
             double value = 1000. * delta / a.frequency;
             if (old) {
@@ -1254,6 +1379,14 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
         }
         slot.timing->Unmap(0, nullptr);
     }
+}
+
+void Render12::generate(Network &net, int phase, int factor, double &pair, double &mid, double *extra, bool sample,
+                        FsfgTiming *timing) {
+    auto &a = *data;
+    a.begin();
+    auto cmd = a.cmd.get();
+    readTimings(pair, mid, extra, timing);
     // 两张命令列表共用一段时间戳，等第二张画完中间帧才读回。
     const bool sliced = phase == 1 && net.pairSlices > 1;
     const int timingIndex = (a.index + int(sliced)) % 6;
@@ -1290,10 +1423,18 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
         }
         cmd->SetComputeRoot32BitConstants(0, 20, &net.render, 0);
         cmd->SetComputeRootDescriptorTable(9, a.view(26));
-        for (auto &pipeline : a.hud) {
+        auto dispatch = [&](Pipeline &pipeline, int cols) {
             cmd->SetPipelineState(pipeline.get());
-            cmd->Dispatch((a.w + 7) / 8, (a.h + 7) / 8, 1);
+            cmd->Dispatch((a.w + cols - 1) / cols, (a.h + 7) / 8, 1);
             a.barrier(a.history);
+        };
+        if (net.hudWords) {
+            dispatch(a.bits[0], 32);
+            dispatch(a.bits[1], 256);
+            dispatch(a.bits[2], 8);
+        } else {
+            dispatch(a.hud[0], 8);
+            dispatch(a.hud[1], 8);
         }
     }
     size_t begin = 0;
@@ -1328,7 +1469,7 @@ void Render12::generate(Network &net, int phase, int factor, double &pair, doubl
             a.barrier(a.arena);
         }
     }
-    if (net.phaseStart == int(net.plan.size())) {
+    if (net.phaseStart == int(net.plan.size()) && (!timing || phase == 1)) {
         mark(1);
     }
     if (net.linear) {
@@ -1443,6 +1584,9 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
             // 本会话关闭直读，重试失败时直接上报。
             check(a.cmd->Close());
             fx.directInput = false;
+            if (fx.draftInput) {
+                fx.queued = false;
+            }
             return frayxel(pts, true, pair, mid, target);
         }
         if (rc < 0) {
@@ -1491,6 +1635,21 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.draftInput) {
+        if (fx.directInput) {
+            if (fx.queued) {
+                return "081-direct-deferred";
+            }
+            return "081-direct-sync";
+        }
+        if (fx.fullCopy) {
+            if (fx.queued) {
+                return "081-ai-copy-combined";
+            }
+            return "081-ai-copy";
+        }
+        return "081-converted-fallback";
+    }
     if (fx.performanceAnchor == 1) {
         return "performance-sparse-anchor-converted-sync";
     }
@@ -1541,6 +1700,9 @@ uint64_t Render12::frayxelBytes() const {
         return fx.api12.imageBytes(fx.s12);
     }
     return 0;
+}
+bool Render12::frayxelBalancedActive() const {
+    return data->fx->balancedActive;
 }
 void Render12::output(bool generated, Overlay &overlay, HWND hwnd, bool hide) {
     auto &a = *data;

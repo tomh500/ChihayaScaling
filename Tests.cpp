@@ -11,11 +11,18 @@ int settingsProbe() {
     for (std::string line; std::getline(std::cin, line);) {
         auto test = Json::parse(line);
         try {
-            auto profile = settings(test.at("profile"));
-            if (test.contains("preset")) {
-                profile = preset(std::move(profile), test.at("preset"));
+            int standard = defaultImplementationStandard();
+            if (test.contains("implementation_standard")) {
+                standard = readImplementationStandard(test.at("implementation_standard"), -1);
+                if (standard < 0) {
+                    throw std::runtime_error("badProfile");
+                }
             }
-            std::cout << request(profile).dump() << '\n';
+            auto profile = standardSettings(test.at("profile"), standard);
+            if (test.contains("preset")) {
+                profile = preset(std::move(profile), test.at("preset"), standard);
+            }
+            std::cout << request(profile, standard).dump() << '\n';
         } catch (const std::runtime_error &e) {
             if (std::string_view(e.what()) != "badProfile") {
                 throw;

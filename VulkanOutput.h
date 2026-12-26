@@ -33,6 +33,7 @@ public:
     const PhasePlan& frayxelPlan() const;
     void selectPhase(int phase);
     uint64_t frayxelBytes() const;
+    bool frayxelBalancedActive() const;
     double pairMs() const;
     double midMs() const;
 #endif
