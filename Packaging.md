@@ -4,6 +4,8 @@
 
 - base 的正式构建输出到 `x64/Release/app`，默认执行发布者指定的正式标准。打包时核对所选软件版本、可用标准 ID 和程序默认值。包内允许有更新的草案，声明使用 Frayxel 0.8.1 的程序还须附带 `frayxel081/` 对应的运行库、模型和许可。
 - dev 构建使用 Debug，输出到 `x64/Debug/app`，默认最新工作草案。
+- Chihaya CUDA 开发资源由 `ChihayaCudaResources` MSBuild 属性或同名环境变量显式指定完整目录；VS 的同一工程目标会复制到 app/ChihayaCUDA。没有资源或未编译 CUDA 12 支持时，四个模型保留可见置灰。运行时仍逐图、逐权重核对摘要。可选 Focus、extra8 和截图候选不替换基础索引。
+- `Package.ps1 -AllModels true -ChihayaCudaResources <目录>` 仅用于明确选择了可分发资源的开发包；默认不会把本机候选或素材带入 Nightly。CUDA 12 SDK 与 NVIDIA 驱动须由使用者安装，不分发驱动。未获公开分发授权的权重只留本地。
 - 编译中间文件放对应目录的 `obj`。本地开发版直接运行 `app/ChihayaScaling.exe`，不自动压缩。正式构建的便携包放 `packages/portable`。
 - 交互打包会询问 Release 目录、程序版本、手动追加文件和 Nina Installer 路径。
 - 只接受与程序一致的正式版本号；不会把旧安装器、旧 MSIX、PDB 或用户配置自动塞进新包。

@@ -1319,6 +1319,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
         throw std::runtime_error("engine.rtPending");
     }
+    if (!chihayaCudaAvailable(c.model)) {
+        throw std::runtime_error("engine.rtResources");
+    }
     com_ptr<IDXGIFactory2> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);

@@ -4,6 +4,9 @@
 #include "Strings.h"
 #include "Monitor.h"
 #include <NinaModern>
+#ifdef CHI_PREVIEW_BUILD
+#include "ChihayaCudaInterop.h"
+#endif
 // 按实际公开接口检查能力；新版 NinaUI 已不再提供旧草案的特性宏。
 static_assert(requires(NinaUI::ComboBox& box) {
     box.item_enabled(0, false);
@@ -1793,6 +1796,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         remove.enabled(edit && custom);
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
+        if (implementationStandard == 2147483647 && fg.checked() && frameEngine.value() < 0) {
+            start.enabled(running);
+        }
         priority.enabled(!changingPriority.valid());
         priorityLevel.enabled(!changingPriority.valid());
         int standard100 = int(implementationStandard == 100);
@@ -2020,6 +2026,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             presetChoice.value(index);
         }
     };
+    std::array<bool, 4> rtAvailable{};
     auto standardChoices = [&] {
         auto frameItems = frameChoices().items;
         auto filterItems = filterChoices().items;
@@ -2041,10 +2048,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             }
         }
         bool rtEnabled = implementationStandard == 2147483647;
-        ui::set_item_enabled(frameEngine, sqIndex, rtEnabled);
-        ui::set_item_enabled(frameEngine, lemoeIndex, rtEnabled);
-        ui::set_item_enabled(frameEngine, yaoxiIndex, rtEnabled);
-        ui::set_item_enabled(frameEngine, tsukiIndex, rtEnabled);
+#ifdef CHI_PREVIEW_BUILD
+        if (rtEnabled) {
+            rtAvailable[0] = chihayaCudaAvailable("Chihaya-sq");
+            rtAvailable[1] = chihayaCudaAvailable("Chihaya-lemoe");
+            rtAvailable[2] = chihayaCudaAvailable("Chihaya-yaoxi");
+            rtAvailable[3] = chihayaCudaAvailable("Chihaya-tsuki");
+        }
+#endif
+        ui::set_item_enabled(frameEngine, sqIndex, rtEnabled && rtAvailable[0]);
+        ui::set_item_enabled(frameEngine, lemoeIndex, rtEnabled && rtAvailable[1]);
+        ui::set_item_enabled(frameEngine, yaoxiIndex, rtEnabled && rtAvailable[2]);
+        ui::set_item_enabled(frameEngine, tsukiIndex, rtEnabled && rtAvailable[3]);
         if (implementationStandard == 100) {
             int n = int(frameEngine.items().size());
             for (int i = 1; i < n; ++i) {
@@ -2099,13 +2114,25 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (cfg["FrameEngine"] == 4) {
             frameEngine.value(rifeIndex);
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 5) {
-            frameEngine.value(sqIndex);
+            frameEngine.value(-1);
+            if (rtAvailable[0]) {
+                frameEngine.value(sqIndex);
+            }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 6) {
-            frameEngine.value(lemoeIndex);
+            frameEngine.value(-1);
+            if (rtAvailable[1]) {
+                frameEngine.value(lemoeIndex);
+            }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 7) {
-            frameEngine.value(yaoxiIndex);
+            frameEngine.value(-1);
+            if (rtAvailable[2]) {
+                frameEngine.value(yaoxiIndex);
+            }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 8) {
-            frameEngine.value(tsukiIndex);
+            frameEngine.value(-1);
+            if (rtAvailable[3]) {
+                frameEngine.value(tsukiIndex);
+            }
         } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
             selectLsEngine();
         } else {
@@ -4388,6 +4415,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         }
         if (mode == L"--chihaya-galaxy-review-probe") {
             return chihayaGalaxyReviewProbe();
+        }
+        if (mode == L"--chihaya-resources-probe") {
+            Json q;
+            std::cin >> q;
+            return chihayaResourcesProbe(q.at("root").get<std::string>());
         }
         if (mode == L"--chihaya-interop-probe") {
             Json q;

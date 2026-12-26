@@ -240,6 +240,7 @@ static const Words japanese = {
     {"engine.model", "FlyHigh モデルを読み込めませんでした"},
     {"engine.rtPending", "Chihaya RT と現在のレンダラーとの相互運用はまだ検証されていません。"},
     {"engine.rtMode", "Chihaya にはプレビュー、SDR、固定 2x/4x と対応 CUDA リソースが必要です。"},
+    {"engine.rtResources", "対応する ChihayaCUDA リソースと CUDA 12 が必要です。"},
     {"chihayaSq", "Chihaya-3.5 SQ"},
     {"chihayaLemoe", "Chihaya-3.5 Lemoe"},
     {"chihayaYaoxi", "Chihaya-3.5 Yaoxi"},

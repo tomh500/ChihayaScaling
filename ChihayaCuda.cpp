@@ -1216,6 +1216,68 @@ struct ChihayaCudaInterop {
 #endif
 };
 
+static bool chihayaResourceFiles(const string &model, const fs::path &root) {
+    string key;
+    if (model == "Chihaya-sq") {
+        key = "Chihaya-sq";
+    } else if (model == "Chihaya-lemoe") {
+        key = "Chihaya-lemoe";
+    } else if (model == "Chihaya-yaoxi") {
+        key = "Chihaya-yaoxi";
+    } else if (model == "Chihaya-tsuki") {
+        key = "Chihaya-tsuki";
+    } else {
+        return false;
+    }
+    try {
+        auto base = root / "base/Chihaya-CUDA";
+        auto catalog = Json::parse(verified(base / "catalog.json",
+            "AE35E46ACE563FEAD90E7AFEA3DC3DB064887546315E86AF7227898D8E988A1B"));
+        for (auto &[name, hash] : catalog.at("models").at(key).at("sha256").items()) {
+            if (!fs::is_regular_file(base / model / name) || fs::file_size(base / model / name) == 0) {
+                return false;
+            }
+        }
+        for (const char *kernel : {"MotionSR", "Swift", "Quarter"}) {
+            auto path = base / "CUDA" / kernel / "kernel.cu";
+            if (!fs::is_regular_file(path) || fs::file_size(path) == 0) {
+                return false;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool chihayaCudaAvailable(const string &model) {
+#if defined(CHI_CUDA12)
+    wchar_t path[32768]{};
+    DWORD n = GetEnvironmentVariableW(L"CUDA_PATH", path, 32768);
+    std::error_code ec;
+    if (!n || n >= 32768 || !fs::path(path).is_absolute() ||
+        !fs::is_regular_file(fs::path(path) / "bin/nvrtc64_120_0.dll", ec)) {
+        return false;
+    }
+    n = GetModuleFileNameW(nullptr, path, 32768);
+    if (!n || n >= 32768) {
+        return false;
+    }
+    return chihayaResourceFiles(model, fs::path(path).parent_path() / "ChihayaCUDA");
+#else
+    return false;
+#endif
+}
+
+int chihayaResourcesProbe(const string &root) {
+    Json models = Json::object();
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        models[model] = chihayaResourceFiles(model, fs::path(wide(root)));
+    }
+    std::cout << Json{{"models", models}, {"cuda_model_execution", false}}.dump() << std::endl;
+    return 0;
+}
+
 #if defined(CHI_CUDA12)
 struct CudaContextScope {
     Session &session;

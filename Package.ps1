@@ -1,5 +1,5 @@
 param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Installed, [string]$Vulkan, [string]$FsrEnabled,
-      [string]$AllModels='false', [string]$Output)
+      [string]$AllModels='false', [string]$Output, [string]$ChihayaCudaResources)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $out = Split-Path -LiteralPath $Exe
@@ -58,6 +58,20 @@ if ($AllModels -eq 'true') {
     }
 }
 $files['NOTICE-Frayxel.txt']=Join-Path $out 'NOTICE-Frayxel.txt'
+if ($ChihayaCudaResources) {
+    if ($AllModels -ne 'true') {
+        throw 'Chihaya CUDA resources are available only in an explicitly selected development package.'
+    }
+    $cudaRoot = [IO.Path]::GetFullPath($ChihayaCudaResources)
+    $catalog = Join-Path $cudaRoot 'base/Chihaya-CUDA/catalog.json'
+    if (!(Test-Path -LiteralPath $catalog) -or (Get-FileHash -LiteralPath $catalog -Algorithm SHA256).Hash -ne 'AE35E46ACE563FEAD90E7AFEA3DC3DB064887546315E86AF7227898D8E988A1B') {
+        throw 'Missing or mismatched Chihaya CUDA catalog.'
+    }
+    foreach ($file in Get-ChildItem -LiteralPath $cudaRoot -File -Recurse) {
+        $relative = [IO.Path]::GetRelativePath($cudaRoot, $file.FullName).Replace('\', '/')
+        $files["ChihayaCUDA/$relative"] = $file.FullName
+    }
+}
 foreach ($prefix in '','frayxel081/') {
     if ($Vulkan -eq 'true') {
         $files["${prefix}frayxel_vk.dll"]=Join-Path $out "${prefix}frayxel_vk.dll"

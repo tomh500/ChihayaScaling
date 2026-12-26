@@ -107,6 +107,13 @@
   <Target Name="PrepareModels" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64' and '$(AllModels)'=='true'">
     <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)PrepareModels.ps1&quot; -Output &quot;$(OutDir)models&quot;" />
   </Target>
+  <Target Name="PrepareChihayaCudaResources" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64' and '$(ChihayaCudaResources)'!='' and ('$(BuildChannel)'=='Nightly' or '$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">
+    <Error Condition="!Exists('$(ChihayaCudaResources)\base\Chihaya-CUDA\catalog.json')" Text="ChihayaCudaResources must point to a complete ChihayaCUDA bundle." />
+    <ItemGroup>
+      <ChihayaCudaResource Include="$(ChihayaCudaResources)\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ChihayaCudaResource)" DestinationFiles="@(ChihayaCudaResource->'$(OutDir)ChihayaCUDA\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
   <PropertyGroup>
     <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>
     <FsrEnabled Condition="'$(Platform)'=='x64' and '$(FsrSdkRoot)'!=''">true</FsrEnabled>
