@@ -389,7 +389,10 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Target Name="RecordProduct" AfterTargets="Build">
     <MakeDir Directories="$(OutDir)licenses" />
-    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release' and Exists('$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll')" SourceFiles="$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Error Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release' and !Exists('$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll')" Text="Missing matching Release yaml-cpp runtime in VcpkgInstalledDir." />
+    <Error Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Debug' and !Exists('$(VcpkgInstalledDir)x64-windows\debug\bin\yaml-cppd.dll')" Text="Missing matching Debug yaml-cpp runtime in VcpkgInstalledDir." />
+    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Release'" SourceFiles="$(VcpkgInstalledDir)x64-windows\bin\yaml-cpp.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+    <Copy Condition="'$(Platform)'=='x64' and '$(Configuration)'=='Debug'" SourceFiles="$(VcpkgInstalledDir)x64-windows\debug\bin\yaml-cppd.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\ninaui\copyright" DestinationFiles="$(OutDir)licenses\ninaui.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\nlohmann-json\copyright" DestinationFiles="$(OutDir)licenses\nlohmann-json.txt" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(VcpkgInstalledDir)x64-windows\share\yaml-cpp\copyright" DestinationFiles="$(OutDir)licenses\yaml-cpp.txt" SkipUnchangedFiles="true" />
