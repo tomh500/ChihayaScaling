@@ -6,6 +6,44 @@
 #include "Frayxel.h"
 
 namespace chihaya {
+#ifdef CHI_PREVIEW_BUILD
+int chihayaEffectiveRequestProbe() {
+    int cases = 0;
+    for (int model : {5, 6, 7, 8}) {
+        for (int filter : {3, 4}) {
+            Json profile{{"FrameEngine", model}, {"Generate", false}, {"SuperResolutionEnabled", true},
+                {"Filter", filter}, {"Hdr", true}, {"Renderer", "dx11"}, {"ChihayaSrWeights", "extra8"}};
+            auto original = profile;
+            auto q = request(profile, 2147483647);
+            if (q.at("fg") != false || q.at("filter") != filter || q.at("hdr") != true ||
+                q.at("chihaya_scale") != 1 || profile != original) {
+                throw std::runtime_error("Chihaya scaling-only filter request");
+            }
+            ++cases;
+        }
+        Json profile{{"FrameEngine", model}, {"FrameModel", 1}, {"Generate", true}};
+        auto original = profile;
+        for (int standard : {100, 101, 102, 103}) {
+            auto q = request(profile, standard);
+            if (q.at("model") != "flyhighfg2" || q.contains("chihaya_scale") || profile != original) {
+                throw std::runtime_error("Chihaya release effective request");
+            }
+            ++cases;
+        }
+        profile["Generate"] = false;
+        profile["Fsr3Upscale"] = true;
+        original = profile;
+        auto q = request(profile, 2147483647);
+        if (q.at("fsr3_upscale") != true || q.at("chihaya_scale") != 1 || profile != original) {
+            throw std::runtime_error("Chihaya scaling-only FSR request");
+        }
+        ++cases;
+    }
+    std::cout << Json{{"ok", true}, {"scope", "Chihaya effective-request contract"}, {"cases", cases},
+        {"cuda_model_execution", false}, {"release_model_execution", false}, {"saved_profile_preserved", true}}.dump() << std::endl;
+    return 0;
+}
+#endif
 // Read-only test adapter. Exercise exactly the same schema translation as the UI.
 int settingsProbe() {
     for (std::string line; std::getline(std::cin, line);) {
