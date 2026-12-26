@@ -1686,7 +1686,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             } else {
                 draw(ctx.get(), scaling, outputs[slot], screen);
                 drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, screen.target.get(), screen.w, screen.h,
-                    w, h, host.hide);
+                    ow, oh, host.hide);
             }
             UINT flags = 0;
             if (desc.Flags) {
@@ -1713,7 +1713,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         }
 #endif
         surface->visible = true;
-        clip.update(hwnd, output, c, overlay, w, h);
+        clip.update(hwnd, output, c, overlay, ow, oh);
         ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
         have = true;
         ++sequence;

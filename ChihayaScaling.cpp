@@ -618,6 +618,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return amdFg() || (sr.checked() && filter.value() == fsrFilterIndex);
     };
     auto useLsScale = [&] {
+        if (usingRt() && fg.checked() && sr.checked()) {
+            return false;
+        }
         return hasLsfg && sr.checked() && lsFilter(filter.value());
     };
     auto mixed = [&] {
