@@ -583,10 +583,9 @@ Json captureSnapshot(HWND hwnd, bool dxgi) {
     return reply;
 }
 
-static int fg2ModeRebuild(const Config &c, const Network &net) {
+static int fg2ModeRebuild103(const Config &c, const Network &net) {
     int rebuild = 0;
-    if ((c.implementationStandard == 103 || c.implementationStandard == 2147483647) &&
-        c.fg && !c.frayxel && !c.fsrGenerate) {
+    if (c.fg && !c.frayxel && !c.fsrGenerate) {
         if (c.model == "flyhighfg2") {
             if (c.renderer == "dx11-enhanced") {
                 if (net.renderMode > 0) {
@@ -603,6 +602,15 @@ static int fg2ModeRebuild(const Config &c, const Network &net) {
         }
     }
     return rebuild;
+}
+static int fg2ModeRebuild(const Config &c, const Network &net) {
+    int standard = c.implementationStandard;
+    if (standard == 103) {
+        return fg2ModeRebuild103(c, net);
+    } else if (standard == 2147483647) {
+        return fg2ModeRebuild103(c, net);
+    }
+    return 0;
 }
 
 static Network loadFg2ModeGraph(ID3D11Device *d, int w, int h, const Config &motion, bool plus,
@@ -2136,7 +2144,9 @@ void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
             remoteHdr = image(d.get(), w, h, false, DXGI_FORMAT_R16G16B16A16_FLOAT);
         }
         int transferImplementation = 0;
-        if (c.implementationStandard == 103 || c.implementationStandard == 2147483647) {
+        if (c.implementationStandard == 103) {
+            transferImplementation = 1;
+        } else if (c.implementationStandard == 2147483647) {
             transferImplementation = 1;
         }
         prepare(link, source.get(), d.get(), transferSource->texture.get(), c.transfer == 2, transferImplementation);

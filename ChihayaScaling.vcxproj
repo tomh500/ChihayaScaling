@@ -113,6 +113,7 @@
       <ChihayaCudaResource Include="$(ChihayaCudaResources)\**\*" />
     </ItemGroup>
     <Copy SourceFiles="@(ChihayaCudaResource)" DestinationFiles="@(ChihayaCudaResource->'$(OutDir)ChihayaCUDA\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Prepared @(ChihayaCudaResource->Count()) Chihaya CUDA resource files." />
   </Target>
   <PropertyGroup>
     <FsrSdkRoot Condition="'$(FsrSdkRoot)'=='' and Exists('$(ProjectDir)build\fsr-sdk\Kits\FidelityFX\api\include\ffx_api.h')">$(ProjectDir)build\fsr-sdk</FsrSdkRoot>

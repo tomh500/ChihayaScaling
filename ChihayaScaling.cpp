@@ -4,6 +4,7 @@
 #include "Strings.h"
 #include "Monitor.h"
 #include <NinaModern>
+#include <array>
 #ifdef CHI_PREVIEW_BUILD
 #include "ChihayaCudaInterop.h"
 #endif
@@ -2047,19 +2048,22 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 ui::set_item_enabled(*box, i, true);
             }
         }
-        bool rtEnabled = implementationStandard == 2147483647;
+        ui::set_item_enabled(frameEngine, sqIndex, false);
+        ui::set_item_enabled(frameEngine, lemoeIndex, false);
+        ui::set_item_enabled(frameEngine, yaoxiIndex, false);
+        ui::set_item_enabled(frameEngine, tsukiIndex, false);
 #ifdef CHI_PREVIEW_BUILD
-        if (rtEnabled) {
+        if (implementationStandard == 2147483647) {
             rtAvailable[0] = chihayaCudaAvailable("Chihaya-sq");
             rtAvailable[1] = chihayaCudaAvailable("Chihaya-lemoe");
             rtAvailable[2] = chihayaCudaAvailable("Chihaya-yaoxi");
             rtAvailable[3] = chihayaCudaAvailable("Chihaya-tsuki");
+            ui::set_item_enabled(frameEngine, sqIndex, rtAvailable[0]);
+            ui::set_item_enabled(frameEngine, lemoeIndex, rtAvailable[1]);
+            ui::set_item_enabled(frameEngine, yaoxiIndex, rtAvailable[2]);
+            ui::set_item_enabled(frameEngine, tsukiIndex, rtAvailable[3]);
         }
 #endif
-        ui::set_item_enabled(frameEngine, sqIndex, rtEnabled && rtAvailable[0]);
-        ui::set_item_enabled(frameEngine, lemoeIndex, rtEnabled && rtAvailable[1]);
-        ui::set_item_enabled(frameEngine, yaoxiIndex, rtEnabled && rtAvailable[2]);
-        ui::set_item_enabled(frameEngine, tsukiIndex, rtEnabled && rtAvailable[3]);
         if (implementationStandard == 100) {
             int n = int(frameEngine.items().size());
             for (int i = 1; i < n; ++i) {
