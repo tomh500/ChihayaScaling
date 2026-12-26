@@ -414,6 +414,9 @@ static const Words japanese = {
     {"saveFailed", "設定を書き込めませんでした。"},
     {"engine.capture", "映像を取得できませんでした。"},
     {"engine.pending", "この設定はまだ利用できません。"},
+    {"engine.galaxyFlags", "星系整合包のウィンドウフラグに対応していません。連携プロトコルのバージョンを確認してください。"},
+    {"engine.galaxyScale", "星系整合包でゲーム内の超解像が有効です。Lossless Scaling の超解像をオフにしてください。"},
+    {"engine.galaxyIdle", "選択した処理は星系整合包で実行済みです。外部処理は不要です。"},
 };
 
 std::string_view katakanaEnglish(std::string_view word) {

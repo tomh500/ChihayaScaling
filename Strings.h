@@ -432,6 +432,12 @@ inline constexpr Translation dictionary[] = {
     {"saveFailed","Could not write the profile.","无法写入配置文件。"},
     {"engine.capture","Capture failed.","捕获失败。"},
     {"engine.pending","This option is not available in the C++ port yet.","此选项尚未移植到 C++。"},
+    {"engine.galaxyFlags", "The Galaxy modpack sent unsupported window flags. Check the integration version.",
+     "星系整合包发送了不支持的窗口标记，请检查协作协议版本。"},
+    {"engine.galaxyScale", "In-game upscaling is active in the Galaxy modpack. Turn off Lossless Scaling upscaling.",
+     "星系整合包已启用游戏内超分，请关闭小黄鸭超分。"},
+    {"engine.galaxyIdle", "The Galaxy modpack already handles the requested effects. No external processing remains.",
+     "星系整合包已处理所选效果，无需启动外部处理。"},
 };
 std::string tr(std::string_view key);
 std::string_view katakanaEnglish(std::string_view word);
