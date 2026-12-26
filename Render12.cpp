@@ -89,6 +89,8 @@ struct FrayxelDx : Frayxel {
     int standardRing = 0;
     int standardFine = 0;
     int performanceAnchor = 0;
+    bool draftGpu = false;
+    int draftInput = 0;
     int standardSlot = 0;
     UINT64 standardFences[3]{};
     static wchar_t option(const wchar_t *key) {
@@ -125,11 +127,82 @@ struct FrayxelDx : Frayxel {
         return false;
     }
     UINT64 pendingFence{};
+    // 0.8.1 的二进制在 load 中校验，AI 还须通过 motion.json 校验和 4608 步检查。
+    // 固定本次候选的 DLL 摘要，依赖换版时不继承其输入策略。
+    int inputMode081(const Config &c, int w, int h) const {
+        if (c.implementationStandard != 2147483647 || sdk != 81 || !draftGpu ||
+            !c.fg || !c.frayxel || c.renderer != "dx12" || w != 1280 || h != 720 ||
+            c.factor != 2 || c.adaptive || c.hdr || c.nativeHdr || c.fxWide || c.fxPixel || c.fxBalanced) {
+            return 0;
+        }
+        if (c.fxAi) {
+            if (!c.fx11 || c.fxPerformance || !midpoint4608 || api11.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_gpu_081) != "9B155BF274B1E8031F2E2A7B04671F5ECB9F50D001A1E38D520C460482FDC70C") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_AI_COPY_PLUS") == L'1') {
+                    return 6;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_AI_COPY_NORMAL") == L'1') {
+                return 5;
+            }
+        } else if (c.fxPerformance) {
+            if (c.fx11 || api12.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_d3d12_081) != "103BA7CECA22A717C9433B61D86E2E4D25DAE2094AEBA722E87BEEE07B3A6F22") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_PERFORMANCE_DIRECT_PLUS") == L'1') {
+                    return 4;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_PERFORMANCE_DIRECT_NORMAL") == L'1') {
+                return 3;
+            }
+        } else if (!c.fxAi && !c.fxPerformance && !c.fxBalanced) {
+            if (c.fx11 || api12.abiVersion != FXRT_ABI_V2 ||
+                std::string_view(frayxel_d3d12_081) != "103BA7CECA22A717C9433B61D86E2E4D25DAE2094AEBA722E87BEEE07B3A6F22") {
+                return 0;
+            }
+            if (c.plusOptimizations) {
+                if (option(L"CHIHAYA_FRAY081_STANDARD_DIRECT_PLUS") == L'1') {
+                    return 2;
+                }
+            } else if (option(L"CHIHAYA_FRAY081_STANDARD_DIRECT_NORMAL") == L'1') {
+                return 1;
+            }
+        }
+        return 0;
+    }
     com_ptr<ID3D11Resource> capture[2];
     com_ptr<ID3D11ShaderResourceView> captureView[2];
     // 分模型试验。未验证前不改默认路径，也不把某个模型的结果套到其他模型上。
     void selectInput(const Config &c, const Texture (&frames)[2]) {
-        if (sdk == 81 || c.fxBalanced) {
+        if (sdk == 81) {
+            draftInput = inputMode081(c, frames[0].w, frames[0].h);
+            if (!draftInput) {
+                return;
+            }
+            if (c.fxAi) {
+                // On12 仍使用原 RGBA8 包装。Plus 将转换和 SDK Flush 共用一次围栏。
+                fullCopy = true;
+                queued = draftInput == 6;
+                return;
+            }
+            // 两张捕获纹理在同一队列中轮换。只有驱动与 SDK 都支持输入时才跳过转换。
+            auto format = frames[0].res->GetDesc().Format;
+            if (format != bgra && format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+                return;
+            }
+            uint32_t flags{};
+            if (s12 && frames[1].res->GetDesc().Format == format &&
+                api12.queryFormat(s12, format, &flags) == FXRT_OK && (flags & FX_SDR_INPUT)) {
+                directInput = true;
+                queued = c.plusOptimizations;
+            }
+            return;
+        }
+        if (c.fxBalanced) {
             return;
         }
         // Frayxel 的模型由两个标志编码，c.model 保存的是另一套插帧器的名称。
@@ -864,6 +937,11 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
             fx.images[i] = a.texture(ids[i], w, h, rgba, false, nullptr, i != 0);
         }
         fx.open(d, a.queue.get(), cfg, w, h);
+        if (cfg.implementationStandard == 2147483647 && fx.sdk == 81 && adapter) {
+            DXGI_ADAPTER_DESC descGpu{};
+            fx.draftGpu = SUCCEEDED(adapter->GetDesc(&descGpu)) && descGpu.VendorId == 0x10de &&
+                          descGpu.DeviceId == 0x2f04;
+        }
         fx.selectInput(cfg, a.input);
     }
     if (cfg.fsr3()) {
@@ -1102,7 +1180,8 @@ void Render12::prepareMode(const Config &cfg) {
     }
     if (a.fx && (a.fx->trial != a.fx->wantsTrial(cfg, a.w, a.h) ||
                  a.fx->standardRing != ring || a.fx->standardFine != fine ||
-                 a.fx->performanceAnchor != performance)) {
+                 a.fx->performanceAnchor != performance ||
+                 a.fx->draftInput != a.fx->inputMode081(cfg, a.w, a.h))) {
         // 复用纹理，不重写正在使用的描述符。建流失败时旧会话仍然完整。
         a.retireFrayxel();
         a.wait(a.serial);
@@ -1112,6 +1191,7 @@ void Render12::prepareMode(const Config &cfg) {
             next->images[i] = a.fx->images[i];
         }
         next->open(a.d.get(), a.queue.get(), cfg, a.w, a.h);
+        next->draftGpu = a.fx->draftGpu;
         next->selectInput(cfg, a.input);
         a.pendingFx = std::move(next);
     }
@@ -1504,6 +1584,9 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid, do
             // 本会话关闭直读，重试失败时直接上报。
             check(a.cmd->Close());
             fx.directInput = false;
+            if (fx.draftInput) {
+                fx.queued = false;
+            }
             return frayxel(pts, true, pair, mid, target);
         }
         if (rc < 0) {
@@ -1552,6 +1635,21 @@ void Render12::selectPhase(int phase) {
 }
 const char *Render12::frayxelInput() const {
     auto &fx = *data->fx;
+    if (fx.draftInput) {
+        if (fx.directInput) {
+            if (fx.queued) {
+                return "081-direct-deferred";
+            }
+            return "081-direct-sync";
+        }
+        if (fx.fullCopy) {
+            if (fx.queued) {
+                return "081-ai-copy-combined";
+            }
+            return "081-ai-copy";
+        }
+        return "081-converted-fallback";
+    }
     if (fx.performanceAnchor == 1) {
         return "performance-sparse-anchor-converted-sync";
     }
