@@ -259,6 +259,7 @@ inline constexpr Translation dictionary[] = {
     {"engine.rtPending", "Chihaya RT has not been validated with this renderer yet.", "Chihaya RT 尚未完成与当前渲染器的互操作验证。"},
     {"engine.rtMode", "Chihaya requires Latest, SDR, fixed 2x/4x and matching CUDA resources.", "Chihaya 需要工作草案、SDR、固定 2x/4x 和匹配的 CUDA 资源。"},
     {"engine.rtResources", "Matching ChihayaCUDA resources and CUDA 12 are required.", "需要匹配的 ChihayaCUDA 资源和 CUDA 12。"},
+    {"chihayaEngine", "Chihaya (In-house)", "Chihaya（自研）"},
     {"chihayaSq", "Chihaya-3.5 SQ", "Chihaya-3.5 SQ"},
     {"chihayaLemoe", "Chihaya-3.5 Lemoe", "Chihaya-3.5 Lemoe"},
     {"chihayaYaoxi", "Chihaya-3.5 Yaoxi", "Chihaya-3.5 Yaoxi"},

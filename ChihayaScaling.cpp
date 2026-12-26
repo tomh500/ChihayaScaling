@@ -458,10 +458,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ++fluxIndex;
 #endif
     const int rifeIndex = fluxIndex + 1;
-    const int sqIndex = rifeIndex + 1;
-    const int lemoeIndex = rifeIndex + 2;
-    const int yaoxiIndex = rifeIndex + 3;
-    const int tsukiIndex = rifeIndex + 4;
+    int chihayaIndex = rifeIndex + 1;
     auto frameChoices = [&] {
         auto items = choices({"FlyHigh", "Frayxel"});
 #ifdef CHI_FSR3
@@ -469,10 +466,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #endif
         items.items.push_back(tr("fluxEngine"));
         items.items.push_back(tr("rifeEngine"));
-        items.items.push_back(tr("chihayaSq"));
-        items.items.push_back(tr("chihayaLemoe"));
-        items.items.push_back(tr("chihayaYaoxi"));
-        items.items.push_back(tr("chihayaTsuki"));
+        items.items.push_back(tr("chihayaEngine"));
         if (hasLsfg) {
             items.items.push_back("LSFG");
         }
@@ -500,18 +494,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ui::ComboBox frameEngine(form, frameChoices());
     auto usingRt = [&] {
         if (implementationStandard == 2147483647) {
-            if (frameEngine.value() == sqIndex) {
-                return true;
-            } else if (frameEngine.value() == lemoeIndex) {
-                return true;
-            } else if (frameEngine.value() == yaoxiIndex) {
-                return true;
-            } else if (frameEngine.value() == tsukiIndex) {
-                return true;
-            }
+            return frameEngine.value() == chihayaIndex;
         }
         return false;
     };
+    ui::ComboBox chihayaModel(form, choices({"chihayaSq", "chihayaLemoe", "chihayaYaoxi", "chihayaTsuki"}));
+    chihayaModel.hide();
     bool hasLsfg4 = false;
     ui::CheckBox lsEnabled(form, tr("lsSetting"));
     const char *lsStatus = "lsDisabled";
@@ -562,7 +550,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return fg.checked() && frameEngine.value() == lsEngineIndex;
     };
     auto missingLsModel = [&] {
-        return fg.checked() && (frameEngine.value() < 0 || (useLsfg() && lsModel.value() < 0));
+        return fg.checked() && (frameEngine.value() < 0 || (useLsfg() && lsModel.value() < 0) ||
+                                (usingRt() && chihayaModel.value() < 0));
     };
     bool allowPacer = true;
     auto modeChoices = [&] {
@@ -1301,9 +1290,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                         field(left, 176, "modelLabel", fluxModel);
                     } else if (engineLayout == rifeIndex) {
                         field(left, 176, "modelLabel", rifeModel);
-                    } else if (usingRt()) {
-                        label(40, 181, 146, tr("modelLabel"));
-                        label(fieldLeft, 181, 216, frameEngine.text());
+                    } else if (engineLayout == chihayaIndex) {
+                        field(left, 176, "modelLabel", chihayaModel);
                     } else {
                         field(left, 176, "modelLabel", model);
                     }
@@ -1645,6 +1633,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool fly = local && fg.checked() && (frameEngine.value() == 0 || flux);
         fluxModel.enabled(fly && flux);
         rifeModel.enabled(local && rife);
+        chihayaModel.enabled(local && rt);
         setMode(mode.value());
         int selectedModel = 0;
         if (frameEngine.value() == lsEngineIndex) {
@@ -1805,7 +1794,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         remove.enabled(edit && custom);
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
-        if (implementationStandard == 2147483647 && fg.checked() && frameEngine.value() < 0) {
+        if (implementationStandard == 2147483647 && fg.checked() &&
+            (frameEngine.value() < 0 || (usingRt() && chihayaModel.value() < 0))) {
             start.enabled(running);
         }
         priority.enabled(!changingPriority.valid());
@@ -1816,6 +1806,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             frameEngine.enabled(false);
             fluxModel.enabled(false);
             rifeModel.enabled(false);
+            chihayaModel.enabled(false);
             lsEnabled.enabled(false);
             for (auto box : {&fxVersion, &fxMode, &fxBackend, &anchor}) {
                 box->enabled(false);
@@ -1904,14 +1895,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             next["FrameEngine"] = 3;
         } else if (frameEngine.value() == rifeIndex) {
             next["FrameEngine"] = 4;
-        } else if (implementationStandard == 2147483647 && frameEngine.value() == sqIndex) {
-            next["FrameEngine"] = 5;
-        } else if (implementationStandard == 2147483647 && frameEngine.value() == lemoeIndex) {
-            next["FrameEngine"] = 6;
-        } else if (implementationStandard == 2147483647 && frameEngine.value() == yaoxiIndex) {
-            next["FrameEngine"] = 7;
-        } else if (implementationStandard == 2147483647 && frameEngine.value() == tsukiIndex) {
-            next["FrameEngine"] = 8;
+        } else if (implementationStandard == 2147483647 && frameEngine.value() == chihayaIndex) {
+            if (chihayaModel.value() == 0) {
+                next["FrameEngine"] = 5;
+            } else if (chihayaModel.value() == 1) {
+                next["FrameEngine"] = 6;
+            } else if (chihayaModel.value() == 2) {
+                next["FrameEngine"] = 7;
+            } else if (chihayaModel.value() == 3) {
+                next["FrameEngine"] = 8;
+            }
         } else if (frameEngine.value() >= 0 && frameEngine.value() != fsrModelIndex) {
             next["FrameEngine"] = frameEngine.value();
         }
@@ -2056,22 +2049,31 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 ui::set_item_enabled(*box, i, true);
             }
         }
-        ui::set_item_enabled(frameEngine, sqIndex, false);
-        ui::set_item_enabled(frameEngine, lemoeIndex, false);
-        ui::set_item_enabled(frameEngine, yaoxiIndex, false);
-        ui::set_item_enabled(frameEngine, tsukiIndex, false);
+        int selectedChihaya = chihayaModel.value();
+        for (int i = 0; i < 4; ++i) {
+            rtAvailable[i] = false;
+        }
 #ifdef CHI_PREVIEW_BUILD
         if (implementationStandard == 2147483647) {
             rtAvailable[0] = chihayaCudaAvailable("Chihaya-sq");
             rtAvailable[1] = chihayaCudaAvailable("Chihaya-lemoe");
             rtAvailable[2] = chihayaCudaAvailable("Chihaya-yaoxi");
             rtAvailable[3] = chihayaCudaAvailable("Chihaya-tsuki");
-            ui::set_item_enabled(frameEngine, sqIndex, rtAvailable[0]);
-            ui::set_item_enabled(frameEngine, lemoeIndex, rtAvailable[1]);
-            ui::set_item_enabled(frameEngine, yaoxiIndex, rtAvailable[2]);
-            ui::set_item_enabled(frameEngine, tsukiIndex, rtAvailable[3]);
         }
 #endif
+        bool available = false;
+        for (int i = 0; i < 4; ++i) {
+            ui::set_item_enabled(chihayaModel, i, rtAvailable[i]);
+            if (rtAvailable[i]) {
+                available = true;
+            }
+        }
+        ui::set_item_enabled(frameEngine, chihayaIndex, available);
+        if (selectedChihaya >= 0 && rtAvailable[selectedChihaya]) {
+            chihayaModel.value(selectedChihaya);
+        } else {
+            chihayaModel.value(-1);
+        }
         if (implementationStandard == 100) {
             int n = int(frameEngine.items().size());
             for (int i = 1; i < n; ++i) {
@@ -2127,23 +2129,39 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             frameEngine.value(rifeIndex);
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 5) {
             frameEngine.value(-1);
-            if (rtAvailable[0]) {
-                frameEngine.value(sqIndex);
+            chihayaModel.value(-1);
+            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+                frameEngine.value(chihayaIndex);
+                if (rtAvailable[0]) {
+                    chihayaModel.value(0);
+                }
             }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 6) {
             frameEngine.value(-1);
-            if (rtAvailable[1]) {
-                frameEngine.value(lemoeIndex);
+            chihayaModel.value(-1);
+            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+                frameEngine.value(chihayaIndex);
+                if (rtAvailable[1]) {
+                    chihayaModel.value(1);
+                }
             }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 7) {
             frameEngine.value(-1);
-            if (rtAvailable[2]) {
-                frameEngine.value(yaoxiIndex);
+            chihayaModel.value(-1);
+            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+                frameEngine.value(chihayaIndex);
+                if (rtAvailable[2]) {
+                    chihayaModel.value(2);
+                }
             }
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 8) {
             frameEngine.value(-1);
-            if (rtAvailable[3]) {
-                frameEngine.value(tsukiIndex);
+            chihayaModel.value(-1);
+            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+                frameEngine.value(chihayaIndex);
+                if (rtAvailable[3]) {
+                    chihayaModel.value(3);
+                }
             }
         } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
             selectLsEngine();
@@ -2584,6 +2602,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         replaceLabels(presetChoice, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
         replaceLabels(model, choices({"classicModel", "fullModel", "lightModel"}));
         replaceLabels(frameEngine, frameChoices());
+        replaceLabels(chihayaModel, choices({"chihayaSq", "chihayaLemoe", "chihayaYaoxi", "chihayaTsuki"}));
         replaceLabels(lsMode, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
         replaceLabels(lsFixed, choices({"fixed2", "fixed3", "fixed4"}));
         replaceLabels(fxVersion, choices({"fxStandard", "fxPerformance", "AI", "fxBalanced"}));
@@ -3514,8 +3533,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     for (auto box : {&fxWide, &fxPixel}) {
         box->on_click(changed);
     }
-    for (auto box : {&frameEngine, &model, &lsModel, &fluxModel, &rifeModel}) {
+    for (auto box : {&frameEngine, &model, &lsModel, &fluxModel, &rifeModel, &chihayaModel}) {
         box->on_change([&] {
+            if (usingRt() && chihayaModel.value() < 0) {
+                for (int i = 0; i < 4; ++i) {
+                    if (rtAvailable[i]) {
+                        chihayaModel.value(i);
+                        break;
+                    }
+                }
+            }
             savedModel = modelId();
             changed();
         });
