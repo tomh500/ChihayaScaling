@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ChihayaScaling.h"
+#include "ChihayaCudaInterop.h"
 
 #if defined(_WIN32) && defined(CHI_PREVIEW_BUILD)
 #include <fstream>
@@ -8,9 +9,13 @@
 #include <fcntl.h>
 #include <io.h>
 #if defined(CHI_CUDA12)
+#include <d3d11.h>
+#include <dxgi.h>
 #include <cuda.h>
+#include <cudaD3D11.h>
 #include <nvrtc.h>
 #include <DirectXPackedVector.h>
+#include <wrl/client.h>
 #endif
 
 namespace chihaya {
@@ -179,6 +184,54 @@ void selectGraph(Plan &p, const fs::path &root) {
     check(!p.source.empty(), "unsupported graph");
 }
 
+void extraSr(Plan &p, const fs::path &root) {
+    string name, infoHash, weightHash;
+    if (p.model == "Chihaya-sq") {
+        name = "sq";
+        infoHash = "15A057965118D661F1D2611962D5BEA84B40DB3C629FA6039324636BABEAC89B";
+        weightHash = "c94b66dca839f0a0b23a407bdc10e751f336b21569042ba7ab58f296715cce0e";
+    } else if (p.model == "Chihaya-lemoe") {
+        name = "lemoe";
+        infoHash = "AB2C58D036421DC0DCBEDAD13BEB1F82FAB4F26410CDE62FC26DC4FB90E6AA14";
+        weightHash = "681e33bc0e7fe8105be41c081b321340b0b05a746966285586cebce4678e4f64";
+    } else if (p.model == "Chihaya-yaoxi") {
+        name = "yaoxi";
+        infoHash = "726B885D7380F3BA3BA62B3BA490C4338B0CC4897889A89CF09BB6AC1F6AD1E5";
+        weightHash = "d88da6e54bf6a73952f30682e3d777b65cb1133a5e7ef5dfaf2c2621dc8872cb";
+    } else if (p.model == "Chihaya-tsuki") {
+        name = "tsuki";
+        infoHash = "AF932FDC8AE0F9CD045F5B7EAC2E26616DF3FC79DB6674BF20D1A7950275ADBE";
+        weightHash = "67cc368f0856c86e1b8128dd84427100d59f02b3c77b9777a4a95b095d5d2dbd";
+    }
+    check(!name.empty() && p.scale == 2, "extra8 pairing");
+    auto dir = root / "extra8" / name;
+    auto info = Json::parse(verified(dir / "sr2x.json", infoHash));
+    check(info.at("standard") == 2147483647 && info.at("name") == p.model &&
+          info.at("stage") == "extra8" && info.at("default_enabled") == false &&
+          info.at("scale") == 2 && info.at("sha256") == weightHash, "extra8 ABI");
+    p.sr = verified(dir / "sr2x.bin", weightHash);
+    p.srInfo = std::move(info);
+    p.key["sr_manifest"] = infoHash;
+}
+
+void stillsSr(Plan &p, const fs::path &root) {
+    if (p.model == "Chihaya-tsuki") {
+        check(p.scale == 2, "stills-only pairing");
+        string infoHash = "D9BE04833491ED4756F1735BF435A7A440B955436D0E94253AAD01174D4A87B2";
+        string weightHash = "9a1e93884c6956a07c5085ab7f2479d2feff44e418abfd2eeaf16b71f0521f77";
+        auto dir = root / "stills-only-addition" / "tsuki";
+        auto info = Json::parse(verified(dir / "sr2x.json", infoHash));
+        check(info.at("standard") == 2147483647 && info.at("name") == p.model &&
+              info.at("stage") == "stills-only-addition" && info.at("default_enabled") == false &&
+              info.at("scale") == 2 && info.at("sha256") == weightHash, "stills-only ABI");
+        p.sr = verified(dir / "sr2x.bin", weightHash);
+        p.srInfo = std::move(info);
+        p.key["sr_manifest"] = infoHash;
+    } else {
+        throw std::runtime_error("stills-only model");
+    }
+}
+
 Plan prepare(const Json &q) {
     check(q.at("standard") == 2147483647 && q.at("standard").is_number_integer(), "Latest only");
     Plan p;
@@ -226,6 +279,18 @@ Plan prepare(const Json &q) {
     } else {
         throw std::runtime_error("plus");
     }
+    string srWeights = q.value("sr_weights", string("base"));
+    if (srWeights == "base") {
+        p.key["sr_weights"] = "base";
+    } else if (srWeights == "extra8") {
+        extraSr(p, root);
+        p.key["sr_weights"] = "extra8";
+    } else if (srWeights == "stills-only-addition") {
+        stillsSr(p, root);
+        p.key["sr_weights"] = "stills-only-addition";
+    } else {
+        throw std::runtime_error("SR weights");
+    }
     p.key["kernel"] = sha256(p.source);
     p.key["grid"] = {p.grid.w, p.grid.h};
     if (!p.compose.empty()) {
@@ -246,6 +311,14 @@ using namespace DirectX::PackedVector;
 
 // 每个线程算一个像素的四个输出通道。转置卷积只访问可整除的输入坐标。
 constexpr char convolution[] = R"cu(
+extern "C" __global__ void swap_bgra(const uchar4 *in, uchar4 *out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) {
+        return;
+    }
+    uchar4 x = in[i];
+    out[i] = make_uchar4(x.z, x.y, x.x, x.w);
+}
 extern "C" __global__ void conv(const half *in, const half *weights, const half *bias, half *out,
     int n, int w, int h, int ow, int oh, int ci, int pitch, int co, int k, int stride, int residual, float slope) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -341,13 +414,31 @@ struct Session {
     fs::path sdk;
     string arch;
     CUcontext ctx = nullptr;
+    CUcontext previousCtx = nullptr;
     CUstream stream = nullptr;
+    CUevent elapsedStart = nullptr, elapsedEnd = nullptr;
+    std::uint64_t completedPairs = 0;
     CUmodule main = nullptr, high = nullptr;
     CUgraphExec replay[2][2] = {};
     std::map<string, CUfunction> functions;
     std::map<string, Layer> layers;
     Ptr time = 0, slots[2] = {}, side[4] = {}, scratch[2] = {};
     int last = -1, slot = 0;
+    Ptr transfer = 0;
+    std::array<char, 8> adapterLuid = {};
+    struct ImportedImage {
+        CUgraphicsResource graphics = nullptr;
+        ID3D11Texture2D *texture = nullptr;
+        CUexternalMemory memory = nullptr;
+        Ptr pointer = 0;
+        ChihayaCudaImage description;
+    };
+    std::map<void *, ImportedImage> images;
+    struct ImportedSemaphore {
+        CUexternalSemaphore semaphore = nullptr;
+        int kind = 0;
+    };
+    std::map<void *, ImportedSemaphore> semaphores;
     explicit Session(Plan &plan) : p(plan) {}
     Session(const Session &) = delete;
     Session &operator=(const Session &) = delete;
@@ -357,17 +448,38 @@ struct Session {
     DRIVER(cuDeviceGet);
     DRIVER(cuDeviceGetAttribute);
     DRIVER(cuDeviceGetUuid);
+    DRIVER(cuDeviceGetCount);
+    DRIVER(cuDeviceGetLuid);
     DRIVER(cuDriverGetVersion);
     DRIVER(cuCtxCreate);
     DRIVER(cuCtxDestroy);
+    DRIVER(cuCtxGetCurrent);
+    DRIVER(cuCtxSetCurrent);
     DRIVER(cuStreamCreate);
     DRIVER(cuStreamSynchronize);
     DRIVER(cuStreamDestroy);
+    DRIVER(cuEventCreate);
+    DRIVER(cuEventRecord);
+    DRIVER(cuEventElapsedTime);
     DRIVER(cuModuleLoadData);
     DRIVER(cuModuleGetFunction);
     DRIVER(cuMemAlloc);
     DRIVER(cuMemcpyHtoD);
     DRIVER(cuMemcpyDtoH);
+    DRIVER(cuMemcpy2DAsync);
+    DRIVER(cuMemFree);
+    DRIVER(cuGraphicsD3D11RegisterResource);
+    DRIVER(cuGraphicsUnregisterResource);
+    DRIVER(cuGraphicsMapResources);
+    DRIVER(cuGraphicsUnmapResources);
+    DRIVER(cuGraphicsSubResourceGetMappedArray);
+    DRIVER(cuImportExternalMemory);
+    DRIVER(cuExternalMemoryGetMappedBuffer);
+    DRIVER(cuDestroyExternalMemory);
+    DRIVER(cuImportExternalSemaphore);
+    DRIVER(cuWaitExternalSemaphoresAsync);
+    DRIVER(cuSignalExternalSemaphoresAsync);
+    DRIVER(cuDestroyExternalSemaphore);
     DRIVER(cuLaunchKernel);
     DRIVER(cuStreamBeginCapture);
     DRIVER(cuStreamEndCapture);
@@ -378,8 +490,28 @@ struct Session {
 #undef DRIVER
     ~Session() {
         if (ctx) {
+            CUcontext old = nullptr;
+            fn_cuCtxGetCurrent(&old);
+            fn_cuCtxSetCurrent(ctx);
             if (stream) {
                 fn_cuStreamSynchronize(stream);
+                for (auto &[key, image] : images) {
+                    if (image.graphics) {
+                        fn_cuGraphicsUnregisterResource(image.graphics);
+                    }
+                    if (image.texture) {
+                        image.texture->Release();
+                    }
+                    if (image.pointer) {
+                        fn_cuMemFree(image.pointer);
+                    }
+                    if (image.memory) {
+                        fn_cuDestroyExternalMemory(image.memory);
+                    }
+                }
+                for (auto &[key, semaphore] : semaphores) {
+                    fn_cuDestroyExternalSemaphore(semaphore.semaphore);
+                }
                 for (auto &row : replay) {
                     for (auto exec : row) {
                         if (exec) {
@@ -391,6 +523,9 @@ struct Session {
             }
             // 离线宿主独占上下文，销毁时一并释放模块和所有设备内存。
             fn_cuCtxDestroy(ctx);
+            if (old != ctx) {
+                fn_cuCtxSetCurrent(old);
+            }
         }
     }
 
@@ -473,7 +608,7 @@ struct Session {
         }
     }
 
-    void init(int ordinal) {
+    void init(int ordinal, const ChihayaCudaConfig *interop = nullptr) {
         wchar_t path[32768];
         DWORD n = GetEnvironmentVariableW(L"CUDA_PATH", path, 32768);
         check(n > 0 && n < 32768 && fs::path(path).is_absolute(), "CUDA_PATH");
@@ -488,17 +623,38 @@ struct Session {
         LOAD(cuDeviceGet);
         LOAD(cuDeviceGetAttribute);
         LOAD(cuDeviceGetUuid);
+        LOAD(cuDeviceGetCount);
+        LOAD(cuDeviceGetLuid);
         LOAD(cuDriverGetVersion);
         LOAD(cuCtxCreate);
         LOAD(cuCtxDestroy);
+        LOAD(cuCtxGetCurrent);
+        LOAD(cuCtxSetCurrent);
         LOAD(cuStreamCreate);
         LOAD(cuStreamSynchronize);
         LOAD(cuStreamDestroy);
+        LOAD(cuEventCreate);
+        LOAD(cuEventRecord);
+        LOAD(cuEventElapsedTime);
         LOAD(cuModuleLoadData);
         LOAD(cuModuleGetFunction);
         LOAD(cuMemAlloc);
         LOAD(cuMemcpyHtoD);
         LOAD(cuMemcpyDtoH);
+        LOAD(cuMemcpy2DAsync);
+        LOAD(cuMemFree);
+        LOAD(cuGraphicsD3D11RegisterResource);
+        LOAD(cuGraphicsUnregisterResource);
+        LOAD(cuGraphicsMapResources);
+        LOAD(cuGraphicsUnmapResources);
+        LOAD(cuGraphicsSubResourceGetMappedArray);
+        LOAD(cuImportExternalMemory);
+        LOAD(cuExternalMemoryGetMappedBuffer);
+        LOAD(cuDestroyExternalMemory);
+        LOAD(cuImportExternalSemaphore);
+        LOAD(cuWaitExternalSemaphoresAsync);
+        LOAD(cuSignalExternalSemaphoresAsync);
+        LOAD(cuDestroyExternalSemaphore);
         LOAD(cuLaunchKernel);
         LOAD(cuStreamBeginCapture);
         LOAD(cuStreamEndCapture);
@@ -510,7 +666,30 @@ struct Session {
 #undef EXPAND_SYMBOL
         ok(fn_cuInit(0));
         CUdevice dev;
-        ok(fn_cuDeviceGet(&dev, ordinal));
+        if (interop) {
+            adapterLuid = interop->adapterLuid;
+            check(interop->adapterNodeMask != 0, "renderer adapter identity missing");
+            int count = 0;
+            ok(fn_cuDeviceGetCount(&count));
+            bool found = false;
+            for (int i = 0; i < count; ++i) {
+                CUdevice candidate;
+                char luid[8] = {};
+                unsigned int mask = 0;
+                ok(fn_cuDeviceGet(&candidate, i));
+                if (fn_cuDeviceGetLuid(luid, &mask, candidate) == CUDA_SUCCESS) {
+                    if (memcmp(luid, interop->adapterLuid.data(), 8) == 0 &&
+                        (mask & interop->adapterNodeMask) != 0) {
+                        dev = candidate;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            check(found, "CUDA and renderer must use the same adapter");
+        } else {
+            ok(fn_cuDeviceGet(&dev, ordinal));
+        }
         int a, b, version;
         CUuuid id;
         ok(fn_cuDeviceGetUuid(&id, dev));
@@ -521,8 +700,13 @@ struct Session {
         p.key["gpu"] = sha256({id.bytes, sizeof(id.bytes)});
         p.key["driver"] = version;
         p.key["arch"] = arch;
+        ok(fn_cuCtxGetCurrent(&previousCtx));
         ok(fn_cuCtxCreate(&ctx, 0, dev));
         ok(fn_cuStreamCreate(&stream, CU_STREAM_DEFAULT));
+        if (interop) {
+            ok(fn_cuEventCreate(&elapsedStart, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&elapsedEnd, CU_EVENT_DEFAULT));
+        }
         main = compile(p.source + "\n" + convolution, p.w, p.h);
         if (!p.compose.empty()) {
             high = compile(p.compose, p.w * 2, p.h * 2);
@@ -620,6 +804,7 @@ struct Session {
             v = alloc(2 * capacity);
         }
         raw = alloc(8 * n);
+        transfer = alloc(4 * n * p.scale * p.scale);
         image = alloc(16 * m);
         enc = alloc(16 * m);
         feat = alloc(64 * m);
@@ -746,25 +931,272 @@ struct Session {
         ok(status);
     }
 
-    void pair(int left, bool reset, const string &bytes, string &result) {
-        int n = p.w * p.h;
+    void enqueue(int left, bool reset) {
         // 捕获的指针不可换槽。冷启动图重算两个端点，连续图只算右端。
         bool cold = high && (reset || left != last);
         auto &exec = replay[slot][cold];
         if (!exec) {
             capture(exec, cold);
         }
-        ok(fn_cuMemcpyHtoD(raw, bytes.data(), bytes.size()));
         ok(fn_cuGraphLaunch(exec, stream));
         if (high) {
             slot = 1 - slot;
             out[1] = slots[slot];
             last = left + 1;
         }
+    }
+
+    void pair(int left, bool reset, const string &bytes, string &result) {
+        int n = p.w * p.h;
+        ok(fn_cuMemcpyHtoD(raw, bytes.data(), bytes.size()));
+        enqueue(left, reset);
         ok(fn_cuStreamSynchronize(stream));
         int size = n * 4 * p.scale * p.scale;
         for (size_t j = 0; j < result.size() / size; ++j) {
             ok(fn_cuMemcpyDtoH(result.data() + j * size, out[j], size));
+        }
+    }
+
+    ImportedImage &importImage(const ChihayaCudaImage &image, int w, int h) {
+        check(image.width == w && image.height == h, "interop image dimensions");
+        void *key = image.handle;
+        if (image.storage == 0) {
+            key = image.texture;
+        }
+        check(key != nullptr, "interop image missing");
+        auto [it, added] = images.try_emplace(key);
+        auto &v = it->second;
+        if (!added) {
+            const auto &old = v.description;
+            check(old.storage == image.storage && old.width == w && old.height == h &&
+                  old.bgra == image.bgra && old.pitch == image.pitch && old.offset == image.offset &&
+                  old.allocationBytes == image.allocationBytes && old.dedicated == image.dedicated,
+                  "changed interop resource requires a new session");
+            return v;
+        }
+        v.description = image;
+        try {
+            if (image.storage == 0) {
+                D3D11_TEXTURE2D_DESC d = {};
+                image.texture->GetDesc(&d);
+                check(d.Width == unsigned(w) && d.Height == unsigned(h) && d.MipLevels == 1 &&
+                      d.ArraySize == 1 && d.SampleDesc.Count == 1, "DX11 texture ABI");
+                if (image.bgra) {
+                    check(d.Format == DXGI_FORMAT_B8G8R8A8_UNORM, "DX11 BGRA8 required");
+                } else {
+                    check(d.Format == DXGI_FORMAT_R8G8B8A8_UNORM, "DX11 RGBA8 required");
+                }
+                Microsoft::WRL::ComPtr<ID3D11Device> device;
+                Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
+                Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+                image.texture->GetDevice(&device);
+                check(SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)), "DX11 adapter");
+                DXGI_ADAPTER_DESC desc = {};
+                check(SUCCEEDED(adapter->GetDesc(&desc)) &&
+                      memcmp(&desc.AdapterLuid, adapterLuid.data(), 8) == 0, "DX11 CUDA adapter mismatch");
+                ok(fn_cuGraphicsD3D11RegisterResource(&v.graphics, image.texture, CU_GRAPHICS_REGISTER_FLAGS_NONE));
+                image.texture->AddRef();
+                v.texture = image.texture;
+            } else if (image.storage == 1) {
+                check(image.pitch >= std::uint64_t(w) * 4 && image.pitch <= SIZE_MAX &&
+                      image.offset <= image.allocationBytes && image.allocationBytes <= SIZE_MAX &&
+                      image.pitch <= (image.allocationBytes - image.offset) / std::uint64_t(h),
+                      "external buffer pitch or allocation");
+                CUDA_EXTERNAL_MEMORY_HANDLE_DESC d = {};
+                d.type = CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32;
+                d.handle.win32.handle = image.handle;
+                d.size = image.allocationBytes;
+                if (image.dedicated) {
+                    d.flags = CUDA_EXTERNAL_MEMORY_DEDICATED;
+                }
+                ok(fn_cuImportExternalMemory(&v.memory, &d));
+                CUDA_EXTERNAL_MEMORY_BUFFER_DESC b = {};
+                b.size = image.allocationBytes;
+                ok(fn_cuExternalMemoryGetMappedBuffer(&v.pointer, v.memory, &b));
+            } else {
+                throw std::runtime_error("interop image storage");
+            }
+        } catch (...) {
+            if (v.memory) {
+                fn_cuDestroyExternalMemory(v.memory);
+            }
+            images.erase(it);
+            throw;
+        }
+        return v;
+    }
+
+    CUexternalSemaphore importSemaphore(const ChihayaCudaSemaphore &semaphore) {
+        check(semaphore.handle != nullptr, "external semaphore missing");
+        if (semaphore.kind == 2) {
+            check(semaphore.value == 0, "binary semaphore value");
+        }
+        auto [it, added] = semaphores.try_emplace(semaphore.handle);
+        auto &v = it->second;
+        if (!added) {
+            check(v.kind == semaphore.kind, "external semaphore type changed");
+            return v.semaphore;
+        }
+        CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC d = {};
+        if (semaphore.kind == 1) {
+            d.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE;
+        } else if (semaphore.kind == 2) {
+            check(semaphore.value == 0, "binary semaphore value");
+            d.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32;
+        } else if (semaphore.kind == 3) {
+            d.type = CU_EXTERNAL_SEMAPHORE_HANDLE_TYPE_TIMELINE_SEMAPHORE_WIN32;
+        } else {
+            semaphores.erase(it);
+            throw std::runtime_error("external semaphore type");
+        }
+        d.handle.win32.handle = semaphore.handle;
+        v.kind = semaphore.kind;
+        auto status = fn_cuImportExternalSemaphore(&v.semaphore, &d);
+        if (status != CUDA_SUCCESS) {
+            semaphores.erase(it);
+            ok(status);
+        }
+        return v.semaphore;
+    }
+
+    void wait(const ChihayaCudaSemaphore &semaphore) {
+        auto v = importSemaphore(semaphore);
+        CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS params = {};
+        params.params.fence.value = semaphore.value;
+        ok(fn_cuWaitExternalSemaphoresAsync(&v, &params, 1, stream));
+    }
+
+    void signal(const ChihayaCudaSemaphore &semaphore) {
+        auto v = importSemaphore(semaphore);
+        CUDA_EXTERNAL_SEMAPHORE_SIGNAL_PARAMS params = {};
+        params.params.fence.value = semaphore.value;
+        ok(fn_cuSignalExternalSemaphoresAsync(&v, &params, 1, stream));
+    }
+
+    void copyImage(ImportedImage &v, Ptr ptr, bool input) {
+        const auto &image = v.description;
+        CUDA_MEMCPY2D c = {};
+        c.WidthInBytes = size_t(image.width) * 4;
+        c.Height = image.height;
+        CUarray array = nullptr;
+        if (v.graphics) {
+            ok(fn_cuGraphicsSubResourceGetMappedArray(&array, v.graphics, 0, 0));
+        }
+        Ptr linear = v.pointer + image.offset;
+        if (input) {
+            c.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+            c.srcDevice = linear;
+            c.srcPitch = image.pitch;
+            if (array) {
+                c.srcMemoryType = CU_MEMORYTYPE_ARRAY;
+                c.srcArray = array;
+            }
+            c.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+            c.dstDevice = ptr;
+            c.dstPitch = c.WidthInBytes;
+            ok(fn_cuMemcpy2DAsync(&c, stream));
+            if (image.bgra) {
+                run("swap_bgra", image.width * image.height, ptr, ptr, image.width * image.height);
+            }
+        } else {
+            if (image.bgra) {
+                run("swap_bgra", image.width * image.height, ptr, transfer, image.width * image.height);
+                ptr = transfer;
+            }
+            c.srcMemoryType = CU_MEMORYTYPE_DEVICE;
+            c.srcDevice = ptr;
+            c.srcPitch = c.WidthInBytes;
+            c.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+            c.dstDevice = linear;
+            c.dstPitch = image.pitch;
+            if (array) {
+                c.dstMemoryType = CU_MEMORYTYPE_ARRAY;
+                c.dstArray = array;
+            }
+            ok(fn_cuMemcpy2DAsync(&c, stream));
+        }
+    }
+
+    void process(const std::array<ChihayaCudaImage, 2> &input,
+        const std::array<ChihayaCudaImage, 4> &output, int count,
+        int left, bool reset, const ChihayaCudaSync &sync) {
+        check(sync.waitCount >= 0 && sync.waitCount <= 2 &&
+              sync.signalCount >= 0 && sync.signalCount <= 2, "external semaphore count");
+        int expected = p.factor;
+        check(count == expected, "interop output count");
+        std::vector<ImportedImage *> list;
+        std::vector<CUgraphicsResource> graphics;
+        bool external = false;
+        auto add = [&](const ChihayaCudaImage &image, int w, int h) {
+            auto &v = importImage(image, w, h);
+            list.push_back(&v);
+            if (v.graphics) {
+                if (std::find(graphics.begin(), graphics.end(), v.graphics) == graphics.end()) {
+                    graphics.push_back(v.graphics);
+                }
+            } else {
+                external = true;
+            }
+        };
+        for (auto &image : input) {
+            if (image.storage == 1) {
+                check(sync.waitCount > 0, "external input completion semaphore missing");
+            }
+            add(image, p.w, p.h);
+        }
+        for (int i = 0; i < count; ++i) {
+            add(output[i], p.w * p.scale, p.h * p.scale);
+            for (int j = 0; j < i + 2; ++j) {
+                check(list.back() != list[j], "interop output resources must be independent");
+            }
+        }
+        if (external) {
+            check(sync.signalCount > 0, "external output requires a completion semaphore");
+        }
+        bool mapped = false;
+        try {
+            for (int i = 0; i < sync.waitCount; ++i) {
+                wait(sync.wait[i]);
+            }
+            if (!graphics.empty()) {
+                ok(fn_cuGraphicsMapResources(unsigned(graphics.size()), graphics.data(), stream));
+                mapped = true;
+            }
+            ok(fn_cuEventRecord(elapsedStart, stream));
+            copyImage(*list[0], raw, true);
+            copyImage(*list[1], raw + 4 * p.w * p.h, true);
+            enqueue(left, reset);
+            for (int i = 0; i < count; ++i) {
+                Ptr src = out[i];
+                if (p.scale == 1 && i == count - 1) {
+                    src = raw + 4 * p.w * p.h;
+                }
+                copyImage(*list[i + 2], src, false);
+            }
+            ok(fn_cuEventRecord(elapsedEnd, stream));
+            if (mapped) {
+                ok(fn_cuGraphicsUnmapResources(unsigned(graphics.size()), graphics.data(), stream));
+                mapped = false;
+            }
+            for (int i = 0; i < sync.signalCount; ++i) {
+                signal(sync.signal[i]);
+            }
+            ok(fn_cuStreamSynchronize(stream));
+            float milliseconds = 0;
+            ok(fn_cuEventElapsedTime(&milliseconds, elapsedStart, elapsedEnd));
+            ++completedPairs;
+            p.key["gpu_elapsed_ms"] = milliseconds;
+            p.key["gpu_elapsed_scope"] = "CUDA input-copy + interpolation/SR + output-copy";
+            p.key["completed_pairs"] = completedPairs;
+            p.key["output_ready"] = true;
+        } catch (...) {
+            if (mapped) {
+                fn_cuGraphicsUnmapResources(unsigned(graphics.size()), graphics.data(), stream);
+            }
+            fn_cuStreamSynchronize(stream);
+            last = -1;
+            p.key["output_ready"] = false;
+            throw;
         }
     }
 };
@@ -776,6 +1208,148 @@ Json header() {
     return Json::parse(line);
 }
 } // namespace
+
+struct ChihayaCudaInterop {
+    Plan plan;
+#if defined(CHI_CUDA12)
+    std::unique_ptr<Session> session;
+#endif
+};
+
+#if defined(CHI_CUDA12)
+struct CudaContextScope {
+    Session &session;
+    CUcontext previous = nullptr;
+    explicit CudaContextScope(Session &s) : session(s) {
+        ok(session.fn_cuCtxGetCurrent(&previous));
+        ok(session.fn_cuCtxSetCurrent(session.ctx));
+    }
+    ~CudaContextScope() {
+        session.fn_cuCtxSetCurrent(previous);
+    }
+};
+#endif
+
+ChihayaCudaInterop *chihayaCudaCreate(const ChihayaCudaConfig &config, std::string &error) {
+    error.clear();
+    auto result = std::make_unique<ChihayaCudaInterop>();
+    try {
+        string graph = config.graph;
+        if (graph.empty()) {
+            if (config.model == "Chihaya-sq") {
+                if (config.factor == 2) {
+                    graph = "midpoint-x4";
+                } else if (config.factor == 4) {
+                    graph = "swift";
+                }
+            } else if (config.model == "Chihaya-lemoe") {
+                if (config.factor == 2) {
+                    graph = "temporal-x2";
+                } else if (config.factor == 4) {
+                    graph = "swift";
+                }
+            } else if (config.model == "Chihaya-yaoxi") {
+                if (config.factor == 2) {
+                    graph = "temporal-x2";
+                } else if (config.factor == 4) {
+                    graph = "swift";
+                }
+            } else if (config.model == "Chihaya-tsuki") {
+                if (config.factor == 2) {
+                    graph = "temporal-x2";
+                } else if (config.factor == 4) {
+                    graph = "swift";
+                }
+            }
+        }
+        Json request = {{"standard", config.standard}, {"width", config.width}, {"height", config.height},
+                        {"factor", config.factor}, {"scale", config.scale}, {"model", config.model},
+                        {"graph", graph}, {"plus", config.plus}, {"renderer", config.renderer},
+                        {"backend", config.backend}, {"surface", "SDR RGBA8"}, {"sr_weights", config.srWeights}};
+        result->plan = prepare(request);
+#if defined(CHI_CUDA12)
+        auto &p = result->plan;
+        result->session = std::make_unique<Session>(p);
+        auto &s = *result->session;
+        s.init(0, &config);
+        s.reserve();
+        p.key["interop"] = true;
+        p.key["interop_path"] = "CUDA D3D11 textures / Vulkan external GPU buffers";
+        p.key["output_count"] = chihayaCudaOutputCount(result.get());
+        p.key["output_ready"] = false;
+        p.key["gpu_elapsed_ms"] = nullptr;
+        p.key["fg_gpu_elapsed_ms"] = nullptr;
+        p.key["sr_gpu_elapsed_ms"] = nullptr;
+        p.key["end_to_end_elapsed_ms"] = nullptr;
+        p.key["adapter_node_mask"] = config.adapterNodeMask;
+        ok(s.fn_cuCtxSetCurrent(s.previousCtx));
+        return result.release();
+#else
+        throw std::runtime_error("CUDA 12 SDK unavailable at build time");
+#endif
+    } catch (const std::exception &e) {
+#if defined(CHI_CUDA12)
+        if (result->session && result->session->ctx) {
+            auto &s = *result->session;
+            s.fn_cuCtxSetCurrent(s.previousCtx);
+        }
+#endif
+        error = e.what();
+        return nullptr;
+    }
+}
+
+void chihayaCudaDestroy(ChihayaCudaInterop *session) {
+    delete session;
+}
+
+void chihayaCudaReset(ChihayaCudaInterop *session) {
+    if (!session) {
+        return;
+    }
+#if defined(CHI_CUDA12)
+    session->session->last = -1;
+#endif
+    session->plan.key["output_ready"] = false;
+}
+
+int chihayaCudaOutputCount(const ChihayaCudaInterop *session) {
+    if (!session) {
+        return 0;
+    }
+    return session->plan.factor;
+}
+
+std::string chihayaCudaDispatch(const ChihayaCudaInterop *session) {
+    if (!session) {
+        return "{}";
+    }
+    return session->plan.key.dump();
+}
+
+bool chihayaCudaProcess(ChihayaCudaInterop *session,
+    const std::array<ChihayaCudaImage, 2> &input,
+    const std::array<ChihayaCudaImage, 4> &output, int outputCount,
+    std::uint64_t leftSequence, bool reset, const ChihayaCudaSync &sync, std::string &error) {
+    error.clear();
+    try {
+        check(session != nullptr, "CUDA session missing");
+        check(leftSequence < INT_MAX, "CUDA frame sequence exhausted; reset the session");
+        session->plan.key["output_ready"] = false;
+#if defined(CHI_CUDA12)
+        auto &s = *session->session;
+        CudaContextScope context(s);
+        s.process(input, output, outputCount, int(leftSequence), reset, sync);
+        return true;
+#else
+        throw std::runtime_error("CUDA 12 SDK unavailable at build time");
+#endif
+    } catch (const std::exception &e) {
+        chihayaCudaReset(session);
+        error = e.what();
+        return false;
+    }
+}
 
 int chihayaCudaHost() {
     try {

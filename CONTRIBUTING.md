@@ -75,7 +75,7 @@ Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spi
 ### 主程序
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
-- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.1.0 加下拉框逐项禁用支持](https://github.com/tomh500/NinaUI/commit/2d3eea932b0fbd5627a9bf2b2ba9ff69d322339a)，同步重建头文件和静态库。Windows 工程需要 `NINA_HAS_COMBO_ITEM_ENABLED`。
+- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。CI 保留 [NinaUI 1.1.0 加下拉框逐项禁用支持](https://github.com/tomh500/NinaUI/commit/2d3eea932b0fbd5627a9bf2b2ba9ff69d322339a)。Windows 工程以公开 `ComboBox::item_enabled` 接口检查能力，不依赖旧草案的特性宏。本地升级版本化 ABI 时，须从同一源码快照重建全部头文件、NinaUI/NinaModern 静态库和应用；独立安装目录 `build/vcpkg_abi12_installed` 优先于旧目录，不将旧库与新头混用。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
 - 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/f1c4db41bcc291429d3142b73ff17f2dc55eb02a/models)。将原版模型目录及许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。ZIP 优先读取 `build/flyhigh/models`，其次读取输出目录下的 `models`。缺整个目录时只打缩放包并警告，模型不完整时中止打包。模型及其他第三方依赖均不提交。

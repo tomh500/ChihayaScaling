@@ -92,7 +92,7 @@ Json settings(const Json &profile) {
         const char *name;
         int min, max;
     };
-    static constexpr Range ranges[] = {{"FrameEngine", 0, 4},
+    static constexpr Range ranges[] = {{"FrameEngine", 0, 8},
                                        {"FluxModel", 0, 2},
                                        {"RifeModel", 0, 1},
                                        {"FxMode", 0, 5},
@@ -234,6 +234,17 @@ Json preset(Json s, int index, int standard) {
 
 Json request(const Json &profile, int standard) {
     auto s = settings(profile);
+    if (standard != 2147483647) {
+        if (s["FrameEngine"] == 5) {
+            throw std::runtime_error("engine.rtMode");
+        } else if (s["FrameEngine"] == 6) {
+            throw std::runtime_error("engine.rtMode");
+        } else if (s["FrameEngine"] == 7) {
+            throw std::runtime_error("engine.rtMode");
+        } else if (s["FrameEngine"] == 8) {
+            throw std::runtime_error("engine.rtMode");
+        }
+    }
     if (standard != 2147483647 && s["FxVersion"] == 3) {
         s["FxVersion"] = 0;
     }
@@ -322,6 +333,26 @@ Json request(const Json &profile, int standard) {
     } else if (rife) {
         engine = "rife";
         model = pick("RifeModel", {"rife-v4.22-lite", "rife-v4.26"});
+    }
+    bool rt = false;
+    if (standard == 2147483647) {
+        if (s["FrameEngine"] == 5) {
+            engine = "chihaya";
+            model = "Chihaya-sq";
+            rt = true;
+        } else if (s["FrameEngine"] == 6) {
+            engine = "chihaya";
+            model = "Chihaya-lemoe";
+            rt = true;
+        } else if (s["FrameEngine"] == 7) {
+            engine = "chihaya";
+            model = "Chihaya-yaoxi";
+            rt = true;
+        } else if (s["FrameEngine"] == 8) {
+            engine = "chihaya";
+            model = "Chihaya-tsuki";
+            rt = true;
+        }
     }
     if (!fx && (lsFilter(filter) || (s["Generate"] == true && isLsfg(model.get<std::string>())))) {
         s["Renderer"] = "auto";
@@ -418,6 +449,34 @@ Json request(const Json &profile, int standard) {
     if (standard == 2147483647 && fx && s["FxVersion"] == 3) {
         result["fx_balanced"] = true;
         result["fx_pixel"] = false;
+    }
+    if (standard == 2147483647 && rt) {
+        result["chihaya_graph"] = s.value("ChihayaGraph", "");
+        result["chihaya_sr_weights"] = s.value("ChihayaSrWeights", "base");
+        result["chihaya_scale"] = 1;
+        if (s["SuperResolutionEnabled"] == true) {
+            result["chihaya_scale"] = 2;
+        }
+        // 四档只使用固定 2x/4x；不沿用另一模型的自适应、HDR 或调优状态。
+        result["hdr"] = false;
+        result["native_hdr"] = false;
+        result["adaptive"] = false;
+        result["pacer"] = false;
+        result["autotune"] = false;
+        result["warmup"] = false;
+        result["smart"] = false;
+        result["internal"] = 0;
+        result["warp"] = false;
+        result["fsr3_upscale"] = false;
+        result["fsr3_generate"] = false;
+        if (result["factor"] != 2 && result["factor"] != 4) {
+            result["factor"] = 2;
+        }
+        if (result["chihaya_scale"] == 2) {
+            result["filter"] = 1;
+            result["sharp"] = false;
+            result["nearest"] = false;
+        }
     }
     return result;
 }
@@ -561,6 +620,17 @@ void saveProfile(const fs::path &path, const Json &profile) {
 
 Json standardSettings(const Json& profile, int standard) {
     Json s = settings(profile);
+    auto legacyRt = [&] {
+        if (s["FrameEngine"] == 5) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 6) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 7) {
+            s["FrameEngine"] = 0;
+        } else if (s["FrameEngine"] == 8) {
+            s["FrameEngine"] = 0;
+        }
+    };
     // 这里只限制界面能力；完整历史执行链恢复前，引擎仍明确拒绝旧标准。
     if (standard == 100) {
         s["FrameEngine"] = 0;
@@ -582,6 +652,7 @@ Json standardSettings(const Json& profile, int standard) {
             s[key] = 0;
         }
     } else if (standard == 101) {
+        legacyRt();
         if (s["FxVersion"] == 3) {
             s["FxVersion"] = 0;
         }
@@ -596,10 +667,12 @@ Json standardSettings(const Json& profile, int standard) {
             s["NativeHdr"] = false;
         }
     } else if (standard == 102) {
+        legacyRt();
         if (s["FxVersion"] == 3) {
             s["FxVersion"] = 0;
         }
     } else if (standard == 103) {
+        legacyRt();
         if (s["FxVersion"] == 3) {
             s["FxVersion"] = 0;
         }
@@ -853,12 +926,6 @@ Config::Config(const Json &j) {
     nearest = j.value("nearest", false);
     dxgi = j.value("dxgi", false);
     hdr = j.value("hdr", false);
-    if (fg && implementationStandard == 2147483647) {
-        if (rtScale(implementationStandard, model)) {
-            // TODO: 离线宿主已独立校验资源。游戏侧仍须逐后端验证适配器、格式、同步和回退。
-            throw std::runtime_error("engine.rtPending");
-        }
-    }
     if (fg && isRife(model)) {
         // Vulkan 图目前只注册了 FlyHigh 和 FSFG 的内核。
         require(renderer != "vulkan");
@@ -963,6 +1030,55 @@ Config::Config(const Json &j) {
         } else if (model == "fsfg-pro") {
             droppedOptions = fsfgDropped(j, *this);
         }
+    }
+    auto configureRt = [&] {
+        if (implementationStandard != 2147483647) {
+            throw std::runtime_error("engine.rtMode");
+        }
+        rtGraph = j.value("chihaya_graph", "");
+        rtSrWeights = j.value("chihaya_sr_weights", "base");
+        rtUpscale = j.value("chihaya_scale", 1);
+        if (rtUpscale != 1 && rtUpscale != 2) {
+            throw std::runtime_error("engine.rtMode");
+        }
+        if (rtSrWeights != "base" && rtSrWeights != "extra8" && rtSrWeights != "stills-only-addition") {
+            throw std::runtime_error("engine.rtMode");
+        }
+        if (rtSrWeights == "stills-only-addition") {
+            if (model != "Chihaya-tsuki" || rtUpscale != 2) {
+                throw std::runtime_error("engine.rtMode");
+            }
+        }
+        if (fg) {
+            if (j.value("factor", 2) != 2 && j.value("factor", 2) != 4) {
+                throw std::runtime_error("engine.rtMode");
+            }
+            if ((factor != 2 && factor != 4) || hdr || adaptive || pacer || frayxel || fsr3() || captureOnly ||
+                smart || autotune || warmup || cursorWarp || internal != 0) {
+                throw std::runtime_error("engine.rtMode");
+            }
+            droppedOptions = Json::array();
+            if (renderer == "vulkan") {
+                if (independent) {
+                    droppedOptions.push_back({{"option", "independent_cursor"}, {"needs", "Chihaya Vulkan cursor overlay"}});
+                    independent = false;
+                }
+                if (osd) {
+                    droppedOptions.push_back({{"option", "osd"}, {"needs", "Chihaya Vulkan OSD overlay"}});
+                    osd = 0;
+                }
+            }
+            automaticRenderer = false;
+        }
+    };
+    if (model == "Chihaya-sq") {
+        configureRt();
+    } else if (model == "Chihaya-lemoe") {
+        configureRt();
+    } else if (model == "Chihaya-yaoxi") {
+        configureRt();
+    } else if (model == "Chihaya-tsuki") {
+        configureRt();
     }
 }
 

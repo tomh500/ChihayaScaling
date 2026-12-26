@@ -23,6 +23,7 @@
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{3692d3ed-6fab-44b4-a8b5-eddb4fc51491}</ProjectGuid>
     <RootNamespace>ChihayaScaling</RootNamespace>
+    <VcpkgInstalledDir Condition="'$(VcpkgInstalledDir)'=='' and Exists('$(MSBuildProjectDirectory)\build\vcpkg_abi12_installed\x64-windows\include\NinaUI')">$(MSBuildProjectDirectory)\build\vcpkg_abi12_installed\</VcpkgInstalledDir>
     <VcpkgInstalledDir Condition="'$(VcpkgInstalledDir)'=='' and Exists('$(MSBuildProjectDirectory)\build\vcpkg_installed\x64-windows\include\NinaUI')">$(MSBuildProjectDirectory)\build\vcpkg_installed\</VcpkgInstalledDir>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
@@ -321,6 +322,9 @@
       <AdditionalIncludeDirectories>$(CUDA_PATH)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions Condition="Exists('$(CUDA_PATH)\include\nvrtc.h') and Exists('$(CUDA_PATH)\bin\nvrtc64_120_0.dll')">CHI_CUDA12;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
+    <ClInclude Include="ChihayaCudaInterop.h" />
+    <ClInclude Include="ChihayaVulkan.h" />
+    <ClCompile Include="ChihayaVulkan.cpp" />
     <ClCompile Include="Generation.cpp" />
     <ClInclude Include="Generation.h" />
     <ClInclude Include="FrayxelStandardRing.h" />

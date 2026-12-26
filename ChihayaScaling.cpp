@@ -4,9 +4,11 @@
 #include "Strings.h"
 #include "Monitor.h"
 #include <NinaModern>
-#ifndef NINA_HAS_COMBO_ITEM_ENABLED
-#error ChihayaScaling requires NinaUI with per-item ComboBox enablement. See CONTRIBUTING.md.
-#endif
+// 按实际公开接口检查能力；新版 NinaUI 已不再提供旧草案的特性宏。
+static_assert(requires(NinaUI::ComboBox& box) {
+    box.item_enabled(0, false);
+    box.item_enabled(0);
+});
 #include <set>
 #include <map>
 #include <objbase.h>
@@ -20,6 +22,56 @@
     "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 namespace chihaya {
+#ifdef CHI_PREVIEW_BUILD
+int chihayaInteropProbe(const Json &request);
+static int chihayaIntegrationProbe() {
+    ui::Application application;
+    Json result;
+    {
+        ui::Window window("NinaUI ABI integration", {320, 200});
+        ui::WidgetOptions items;
+        items.items = {"SQ", "Lemoe", "Yaoxi", "Tsuki"};
+        ui::ComboBox box(window, items);
+        box.value(2);
+        ui::set_item_enabled(box, 2, false);
+        bool cleared = box.value() == -1;
+        bool rejected = false;
+        try {
+            box.value(2);
+        } catch (const ui::UIError &) {
+            rejected = true;
+        }
+        ui::set_item_enabled(box, 2, true);
+        box.value(2);
+        ui::Button button(window, "ABI");
+        ui::modern::apply(button);
+        result["nina_abi_1_2_0_1"] = cleared && rejected && box.value() == 2;
+    }
+    result["models"] = Json::array();
+    for (int i = 5; i <= 8; ++i) {
+        auto profile = settings(Json{{"FrameEngine", i}, {"SuperResolutionEnabled", true}});
+        auto q = request(profile, 2147483647);
+        Config c(q);
+        bool retained = true;
+        for (int standard : {100, 101, 102, 103}) {
+            auto shown = standardSettings(profile, standard);
+            auto restored = restoreStandardSettings(profile, shown, shown);
+            retained = retained && shown.at("FrameEngine") == 0 && restored.at("FrameEngine") == i;
+        }
+        bool ok = c.rtUpscale == 2 && retained && rtScale(2147483647, c.model) != 0;
+        result["models"].push_back({{"model", c.model}, {"ok", ok}, {"legacy_selection_retained", retained}});
+        if (!ok) {
+            throw std::runtime_error("Chihaya configuration integration failed");
+        }
+    }
+    if (result.at("nina_abi_1_2_0_1") != true) {
+        throw std::runtime_error("NinaUI ABI integration failed");
+    }
+    result["ok"] = true;
+    std::cout << result.dump() << std::endl;
+    return 0;
+}
+#endif
 static constexpr int columnWidth = 404;
 // 1: paired icons. 0: large badge above the license button.
 static constexpr int aboutLayout = 0;
@@ -397,6 +449,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     ++fluxIndex;
 #endif
     const int rifeIndex = fluxIndex + 1;
+    const int sqIndex = rifeIndex + 1;
+    const int lemoeIndex = rifeIndex + 2;
+    const int yaoxiIndex = rifeIndex + 3;
+    const int tsukiIndex = rifeIndex + 4;
     auto frameChoices = [&] {
         auto items = choices({"FlyHigh", "Frayxel"});
 #ifdef CHI_FSR3
@@ -404,6 +460,10 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #endif
         items.items.push_back(tr("fluxEngine"));
         items.items.push_back(tr("rifeEngine"));
+        items.items.push_back(tr("chihayaSq"));
+        items.items.push_back(tr("chihayaLemoe"));
+        items.items.push_back(tr("chihayaYaoxi"));
+        items.items.push_back(tr("chihayaTsuki"));
         if (hasLsfg) {
             items.items.push_back("LSFG");
         }
@@ -430,6 +490,20 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
 #endif
     const int lsEngineIndex = int(frameChoices().items.size());
     ui::ComboBox frameEngine(form, frameChoices());
+    auto usingRt = [&] {
+        if (implementationStandard == 2147483647) {
+            if (frameEngine.value() == sqIndex) {
+                return true;
+            } else if (frameEngine.value() == lemoeIndex) {
+                return true;
+            } else if (frameEngine.value() == yaoxiIndex) {
+                return true;
+            } else if (frameEngine.value() == tsukiIndex) {
+                return true;
+            }
+        }
+        return false;
+    };
     bool hasLsfg4 = false;
     ui::CheckBox lsEnabled(form, tr("lsSetting"));
     const char *lsStatus = "lsDisabled";
@@ -500,8 +574,25 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         if (!allowPacer && index == 4) {
             index = 1;
         }
+        bool rt = usingRt();
+        ui::set_item_enabled(mode, 1, true);
+        ui::set_item_enabled(mode, 2, true);
+        if (allowPacer) {
+            ui::set_item_enabled(mode, 4, true);
+        }
+        if (rt && index != 0 && index != 3) {
+            index = 0;
+        }
         if (mode.value() != index) {
             mode.value(index);
+        }
+        ui::set_item_enabled(mode, 1, !rt);
+        ui::set_item_enabled(mode, 2, !rt);
+        if (allowPacer) {
+            ui::set_item_enabled(mode, 4, !rt);
+        }
+        if (rt && mode.value() < 0) {
+            mode.value(0);
         }
     };
     ui::ComboBox lsMode(form, choices({"fixed2", "lsAdaptive", "fixed3", "fixed4"}));
@@ -1189,11 +1280,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                         field(left, 176, "modelLabel", fluxModel);
                     } else if (engineLayout == rifeIndex) {
                         field(left, 176, "modelLabel", rifeModel);
+                    } else if (usingRt()) {
+                        label(40, 181, 146, tr("modelLabel"));
+                        label(fieldLeft, 181, 216, frameEngine.text());
                     } else {
                         field(left, 176, "modelLabel", model);
                     }
                     field(left, 218, "modeLabel", mode);
-                    field(left, 260, "motionLabel", motion);
+                    if (!usingRt()) {
+                        field(left, 260, "motionLabel", motion);
+                    }
                 }
                 if (expanded) {
                     field(left, 302, "target", targetFps);
@@ -1524,6 +1620,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool local = edit && !ls;
         bool flux = frameEngine.value() == fluxIndex;
         bool rife = fg.checked() && frameEngine.value() == rifeIndex;
+        bool rt = fg.checked() && usingRt();
         bool fly = local && fg.checked() && (frameEngine.value() == 0 || flux);
         fluxModel.enabled(fly && flux);
         rifeModel.enabled(local && rife);
@@ -1609,7 +1706,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         bool quick = flux || cfg["RenderPath"] == 1 || (cfg["RenderPath"] == 0 && fast.checked());
         bool linear = cfg["LinearTime"] == 1 || (cfg["LinearTime"] == 0 && fast.checked());
         bool usingLadder = !flux && model.value() == 1 && ladder.checked() && !vulkan;
-        tune.enabled(local && !vulkan && !fx && !rife && !amdFg());
+        tune.enabled(local && !vulkan && !fx && !rife && !rt && !amdFg());
         ladder.enabled(advancedFg && !flux && model.value() == 1);
         passes.enabled(fly && !flux && !usingLadder);
         warmup.enabled(advancedFg && !usingLadder);
@@ -1631,21 +1728,21 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                         (fx && fxVersion.value() != 2 && fxMode.value() == 5);
         follow.enabled(edit && variable);
         targetFps.enabled(edit && variable && !follow.checked());
-        hdr.enabled(edit && api.value() == 0 && (!vulkan || fxHdr) && (!fx || fxHdr) && !rife && !fsr);
+        hdr.enabled(edit && api.value() == 0 && (!vulkan || fxHdr) && (!fx || fxHdr) && !rife && !fsr && !rt);
         clip.enabled(edit && (ls || full.value() == 1));
         screen.enabled(edit && full.value() == 1);
         independent.enabled(canMap);
         int f = filter.value();
         updateQuality();
-        quality.enabled(edit && !useLsfg() && sr.checked());
-        filter.enabled(edit && sr.checked());
+        quality.enabled(edit && !useLsfg() && sr.checked() && !rt);
+        filter.enabled(edit && sr.checked() && !rt);
         bool canAdjust = f == 0 || f == 4 || f == 5 || f == fsrFilterIndex;
         if (useLsScale()) {
             canAdjust = lsFilter(f)->sharpness > 0;
         }
-        strength.enabled(edit && sr.checked() && canAdjust);
+        strength.enabled(edit && sr.checked() && canAdjust && !rt);
         model.enabled(edit && fg.checked() && frameEngine.value() == 0);
-        mode.enabled(fly || (local && rife));
+        mode.enabled(fly || (local && rife) || (local && rt));
         smart.enabled(advancedFg);
         motion.enabled((local && rife) || (fly && !smart.checked()));
         // LSFG 直接把 Fast 交给 DLL，不受 FlyHigh 智能调节的限制。
@@ -1783,6 +1880,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             next["FrameEngine"] = 3;
         } else if (frameEngine.value() == rifeIndex) {
             next["FrameEngine"] = 4;
+        } else if (implementationStandard == 2147483647 && frameEngine.value() == sqIndex) {
+            next["FrameEngine"] = 5;
+        } else if (implementationStandard == 2147483647 && frameEngine.value() == lemoeIndex) {
+            next["FrameEngine"] = 6;
+        } else if (implementationStandard == 2147483647 && frameEngine.value() == yaoxiIndex) {
+            next["FrameEngine"] = 7;
+        } else if (implementationStandard == 2147483647 && frameEngine.value() == tsukiIndex) {
+            next["FrameEngine"] = 8;
         } else if (frameEngine.value() >= 0 && frameEngine.value() != fsrModelIndex) {
             next["FrameEngine"] = frameEngine.value();
         }
@@ -1926,6 +2031,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
                 ui::set_item_enabled(*box, i, true);
             }
         }
+        bool rtEnabled = implementationStandard == 2147483647;
+        ui::set_item_enabled(frameEngine, sqIndex, rtEnabled);
+        ui::set_item_enabled(frameEngine, lemoeIndex, rtEnabled);
+        ui::set_item_enabled(frameEngine, yaoxiIndex, rtEnabled);
+        ui::set_item_enabled(frameEngine, tsukiIndex, rtEnabled);
         if (implementationStandard == 100) {
             int n = int(frameEngine.items().size());
             for (int i = 1; i < n; ++i) {
@@ -1979,6 +2089,14 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             frameEngine.value(fluxIndex);
         } else if (cfg["FrameEngine"] == 4) {
             frameEngine.value(rifeIndex);
+        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 5) {
+            frameEngine.value(sqIndex);
+        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 6) {
+            frameEngine.value(lemoeIndex);
+        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 7) {
+            frameEngine.value(yaoxiIndex);
+        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 8) {
+            frameEngine.value(tsukiIndex);
         } else if (cfg["FrameEngine"] == 0 && savedModel >= firstLsfg) {
             selectLsEngine();
         } else {
@@ -3159,7 +3277,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         hasLsfg = !library.empty();
         hasLsfg4 = hasLsfg && supports4;
         host.lsfgLibrary = std::move(library);
-        frameEngine.items(frameChoices().items);
+        standardChoices();
         auto lsModels = choices({"LSFG 3.1", "LSFG 2"});
         if (hasLsfg4) {
             lsModels.items.push_back("LSFG 4.0");
@@ -4252,6 +4370,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--settings-probe") {
             return settingsProbe();
         }
+#ifdef CHI_PREVIEW_BUILD
+        if (mode == L"--chihaya-integration-probe") {
+            return chihayaIntegrationProbe();
+        }
+        if (mode == L"--chihaya-interop-probe") {
+            Json q;
+            std::cin >> q;
+            return chihayaInteropProbe(q);
+        }
+#endif
         if (mode == L"--lsfg-check") {
             fs::path library;
             bool supports4{};

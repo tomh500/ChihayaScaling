@@ -112,6 +112,10 @@
     <ClInclude Include="Ui.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Monitor.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Engine.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ChihayaCuda.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="ChihayaVulkan.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="ChihayaCudaInterop.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="ChihayaVulkan.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Tests.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Settings.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="Strings.h"><Filter>头文件</Filter></ClInclude>

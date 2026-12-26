@@ -9,6 +9,12 @@
 #include "Resource.h"
 #include "Generation.h"
 #include "Render12.h"
+#if defined(CHI_PREVIEW_BUILD)
+#include "ChihayaCudaInterop.h"
+#ifdef CHI_VULKAN
+#include "ChihayaVulkan.h"
+#endif
+#endif
 #include "Overlay.h"
 #include "Transfer.h"
 #include "Monitor.h"
@@ -1150,7 +1156,741 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
     }
 }
 #endif
+#if defined(CHI_PREVIEW_BUILD)
+static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &luid) {
+    ChihayaCudaConfig q;
+    q.standard = c.implementationStandard;
+    q.width = w;
+    q.height = h;
+    q.factor = c.factor;
+    q.scale = c.rtUpscale;
+    q.model = c.model;
+    q.graph = c.rtGraph;
+    q.srWeights = c.rtSrWeights;
+    q.renderer = c.renderer;
+    std::memcpy(q.adapterLuid.data(), &luid, sizeof luid);
+    // 本路径创建的是适配器节点 0 的 D3D11 设备；不能把缺省 0 当作节点身份。
+    q.adapterNodeMask = 1;
+    if (c.plusOptimizations) {
+        q.plus = true;
+    } else if (!c.plusOptimizations) {
+        q.plus = false;
+    }
+    if (q.graph.empty()) {
+        if (c.model == "Chihaya-sq") {
+            if (c.factor == 2) {
+                q.graph = "midpoint-x4";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-lemoe") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-yaoxi") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        } else if (c.model == "Chihaya-tsuki") {
+            if (c.factor == 2) {
+                q.graph = "temporal-x2";
+            } else if (c.factor == 4) {
+                q.graph = "swift";
+            }
+        }
+    }
+    return q;
+}
+struct RtSession {
+    ChihayaCudaInterop *value{};
+    ~RtSession() {
+        chihayaCudaDestroy(value);
+    }
+    void create(const ChihayaCudaConfig &q) {
+        std::string error;
+        auto next = chihayaCudaCreate(q, error);
+        if (!next) {
+            throw std::runtime_error("Chihaya CUDA " + error);
+        }
+        chihayaCudaDestroy(value);
+        value = next;
+    }
+};
+// 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
+static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+    if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
+        throw std::runtime_error("engine.rtPending");
+    }
+    com_ptr<IDXGIFactory2> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    com_ptr<IDXGIAdapter1> adapter;
+    com_ptr<IDXGIOutput1> desktop;
+    for (UINT i = 0;; ++i) {
+        com_ptr<IDXGIAdapter1> candidate;
+        if (factory->EnumAdapters1(i, candidate.put()) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        for (UINT j = 0;; ++j) {
+            com_ptr<IDXGIOutput> output;
+            if (candidate->EnumOutputs(j, output.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_OUTPUT_DESC desc{};
+            check(output->GetDesc(&desc));
+            if (desc.Monitor == monitor) {
+                adapter = candidate;
+                desktop = output.as<IDXGIOutput1>();
+                break;
+            }
+        }
+        if (adapter) {
+            break;
+        }
+    }
+    if (!adapter) {
+        throw std::runtime_error("engine.adapter");
+    }
+    // 显式显卡请求必须匹配捕获设备，当前独立路径不经 CPU 或异卡隐式中转。
+    DXGI_ADAPTER_DESC1 gpu{};
+    check(adapter->GetDesc1(&gpu));
+    if (!c.gpu.empty()) {
+        auto selector = c.gpu;
+        if (selector == "high-performance" || selector == "low-power") {
+            auto preference = DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+            if (selector == "high-performance") {
+                preference = DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
+            }
+            auto f = factory.try_as<IDXGIFactory6>();
+            if (!f) {
+                throw std::runtime_error("engine.adapter");
+            }
+            com_ptr<IDXGIAdapter1> selected;
+            check(f->EnumAdapterByGpuPreference(0, preference, IID_PPV_ARGS(selected.put())));
+            DXGI_ADAPTER_DESC1 desc{};
+            check(selected->GetDesc1(&desc));
+            uint64_t selectedLuid{};
+            std::memcpy(&selectedLuid, &desc.AdapterLuid, sizeof selectedLuid);
+            selector = std::format("luid:{:016x}", selectedLuid);
+        }
+        for (const auto &item : adapters()) {
+            if (item.at("id") == selector || item.at("pci") == selector) {
+                selector = "luid:" + item.at("luid").get<std::string>();
+                break;
+            }
+        }
+        uint64_t luid{};
+        std::memcpy(&luid, &gpu.AdapterLuid, sizeof luid);
+        if (selector != std::format("luid:{:016x}", luid)) {
+            throw std::runtime_error("Chihaya capture/CUDA adapter selection mismatch");
+        }
+    }
+    com_ptr<ID3D11Device> d;
+    com_ptr<ID3D11DeviceContext> ctx;
+    check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    Capture cap;
+    if (c.dxgi) {
+        openDesktop(cap, hwnd, d.get(), desktop.get(), c);
+    } else {
+        openWgc(cap, hwnd, d.get(), c);
+    }
+    auto w = cap.src.w, h = cap.src.h;
+    auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+    auto surface = std::make_shared<Surface>();
+    MONITORINFO mi{};
+    mi.cbSize = sizeof mi;
+    check(HRESULT_FROM_WIN32(!GetMonitorInfoW(monitor, &mi)));
+    surface->bounds = mi.rcMonitor;
+    surface->source = hwnd;
+    surface->full = c.full;
+    surface->dxgi = c.dxgi;
+    surface->windowFrame = !c.dxgi;
+    surface->crop = cap.crop;
+    surface->ratio = c.ratio;
+    {
+        std::lock_guard lock(host.mutex);
+        host.surface = surface;
+    }
+    HWND output{};
+    while (!(output = surface->hwnd.load())) {
+        if (stop.stop_requested() || surface->closed) {
+            return;
+        }
+        if (surface->failed) {
+            throw std::runtime_error("engine.surface");
+        }
+        Sleep(1);
+    }
+    RECT bounds{};
+    GetClientRect(output, &bounds);
+    int ow = w * q.scale, oh = h * q.scale;
+    auto presentation = c;
+    presentation.fg = false;
+    presentation.autotune = false;
+    if (q.scale == 2) {
+        // 神经超分已完成，呈现只按窗口尺寸线性采样，避免再执行第二套超分滤镜。
+        presentation.filter = 1;
+        presentation.sharp = false;
+    }
+    Image outputs[4];
+    std::array<ChihayaCudaImage, 4> images{};
+    com_ptr<IDXGISwapChain1> chain;
+    Image screen{bounds.right, bounds.bottom};
+    std::unique_ptr<Render12> dx12;
+#ifdef CHI_VULKAN
+    std::unique_ptr<ChihayaVulkan> vk;
+#endif
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = bounds.right;
+    desc.Height = bounds.bottom;
+    desc.Format = bgra;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    BOOL tearing = FALSE;
+    if (auto f = factory.try_as<IDXGIFactory5>()) {
+        f->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof tearing);
+    }
+    if (c.vrr && !tearing) {
+        throw std::runtime_error("engine.noTearing");
+    }
+    if ((c.vrr || c.nosync) && tearing) {
+        desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
+    int renderer = 0;
+    if (c.renderer == "dx11") {
+        renderer = 1;
+        check(factory->CreateSwapChainForHwnd(d.get(), output, &desc, nullptr, nullptr, chain.put()));
+        check(chain->GetBuffer(0, IID_PPV_ARGS(screen.texture.put())));
+        check(d->CreateRenderTargetView(screen.texture.get(), nullptr, screen.target.put()));
+    } else if (c.renderer == "dx11-enhanced") {
+        renderer = 2;
+        dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), output, desc, ow, oh, presentation);
+        chain = dx12->chain;
+    } else if (c.renderer == "dx12") {
+        renderer = 3;
+        dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), output, desc, ow, oh, presentation);
+        chain = dx12->chain;
+    } else if (c.renderer == "vulkan") {
+        renderer = 4;
+#ifdef CHI_VULKAN
+        if (presentation.filter != 1 && presentation.filter != 2) {
+            throw std::runtime_error("Chihaya Vulkan currently requires linear or nearest presentation filter");
+        }
+        vk = std::make_unique<ChihayaVulkan>(output, q.adapterLuid, ow, oh, !c.nosync && !c.vrr, c.ratio,
+            presentation.filter == 2);
+        images = vk->outputs();
+#else
+        throw std::runtime_error("Chihaya Vulkan unavailable at build time");
+#endif
+    }
+    if (!renderer) {
+        throw std::runtime_error("engine.rtPending");
+    }
+    if (renderer != 4) {
+        for (int i = 0; i < 4; ++i) {
+            outputs[i] = image(d.get(), ow, oh, true);
+            images[i].texture = outputs[i].texture.get();
+            images[i].width = ow;
+            images[i].height = oh;
+        }
+    }
+    Image previous = image(d.get(), w, h);
+    // cap.src 与 previous 都是会话持有的持久纹理，不注册每次 WGC 提供的临时对象。
+    RtSession session;
+    session.create(q);
+    int count = chihayaCudaOutputCount(session.value);
+    if (count != c.factor || count < 2 || count > 4) {
+        throw std::runtime_error("Chihaya output slot ABI mismatch");
+    }
+    auto scaling = pipeline(d.get(), presentation, ow, oh, bounds.right, bounds.bottom);
+    Overlay overlay;
+    overlay.crop = cap.crop;
+    overlay.rawW = cap.rawW;
+    overlay.rawH = cap.rawH;
+    if (renderer == 1 && (c.osd || c.independent)) {
+        overlay.shader = makePass(d.get(), "overlay", screen.w, screen.h, 0).ps;
+        D3D11_BLEND_DESC blend{};
+        auto &rt = blend.RenderTarget[0];
+        rt.BlendEnable = TRUE;
+        rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+        rt.DestBlend = rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        check(d->CreateBlendState(&blend, overlay.alpha.put()));
+    }
+    ClipGuard clip;
+    auto timer = frameTimer();
+    bool have = false, paused = false;
+    int frames = 0, generated = 0, skipped = 0;
+    uint64_t sequence = 0;
+    double last = 0, resumeAfter = 0, started = milliseconds();
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    while (!stop.stop_requested() && alive(hwnd, pid) && !surface->closed) {
+        if (host.requestedPlus != c.plusOptimizations) {
+            uint64_t revision{};
+            {
+                std::lock_guard lock(host.mutex);
+                revision = host.plusRevision;
+            }
+            auto nextConfig = q;
+            nextConfig.plus = host.requestedPlus.load();
+            RtSession nextSession;
+            try {
+                nextSession.create(nextConfig);
+                std::lock_guard lock(host.mutex);
+                if (revision == host.plusRevision && !stop.stop_requested()) {
+                    std::swap(session.value, nextSession.value);
+                    q = nextConfig;
+                    c.plusOptimizations = q.plus;
+                    host.switchError.clear();
+                    have = false;
+                }
+            } catch (const std::exception &e) {
+                std::lock_guard lock(host.mutex);
+                if (revision == host.plusRevision) {
+                    host.requestedPlus = c.plusOptimizations;
+                    host.switchError = e.what();
+                }
+            }
+        }
+        bool inactive = host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
+        if (inactive) {
+            if (!paused) {
+                surface->visible = false;
+                clip.restore();
+                have = false;
+                chihayaCudaReset(session.value);
+                publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations}});
+                paused = true;
+            }
+            if (cap.pending) {
+                cap.pending.Close();
+                cap.pending = nullptr;
+            }
+            if (cap.pool) {
+                while (auto stale = cap.pool.TryGetNextFrame()) {
+                    stale.Close();
+                }
+            }
+            Sleep(20);
+            continue;
+        }
+        if (paused) {
+            paused = false;
+            resumeAfter = milliseconds();
+            publish(host, {{"state", "resuming"}});
+        }
+        RECT current{};
+        GetClientRect(hwnd, &current);
+        if (MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor) {
+            // 显示适配器改变时交回 worker 重建，不能继续复用原 CUDA 设备和外部句柄。
+            throw std::runtime_error("engine.resize");
+        }
+        if (!EqualRect(&client, &current)) {
+            throw std::runtime_error("engine.resize");
+        }
+        if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
+            continue;
+        }
+        double dt = cap.pts - last;
+        last = cap.pts;
+        bool pair = have && dt >= 1 && dt <= 150;
+        std::array<ChihayaCudaImage, 2> input{};
+        input[0].texture = cap.src.texture.get();
+        if (pair) {
+            input[0].texture = previous.texture.get();
+        }
+        input[1].texture = cap.src.texture.get();
+        for (auto &i : input) {
+            i.width = w;
+            i.height = h;
+        }
+        ChihayaCudaSync sync;
+#ifdef CHI_VULKAN
+        if (vk) {
+            sync = vk->beginGroup();
+        }
+#endif
+        std::string error;
+        double begin = milliseconds();
+        // 每组冷启动，切镜不继承另一场景的 SR 端点。后续可单独验证同场景缓存候选。
+        if (!chihayaCudaProcess(session.value, input, images, count, sequence, true, sync, error)) {
+            throw std::runtime_error("Chihaya CUDA " + error);
+        }
+        double cudaWall = milliseconds() - begin;
+        auto present = [&](int slot) {
+#ifdef CHI_VULKAN
+            if (vk) {
+                vk->present(slot);
+                return;
+            }
+#endif
+            if (dx12) {
+                dx12->input(outputs[slot].texture.get());
+                dx12->output(false, overlay, hwnd, host.hide);
+            } else {
+                draw(ctx.get(), scaling, outputs[slot], screen);
+                drawOverlay(d.get(), ctx.get(), overlay, c, hwnd, screen.target.get(), screen.w, screen.h,
+                    w, h, host.hide);
+            }
+            UINT flags = 0;
+            if (desc.Flags) {
+                flags = DXGI_PRESENT_ALLOW_TEARING;
+            }
+            check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
+        };
+        if (pair) {
+            for (int i = 0; i < count - 1; ++i) {
+                if (stop.stop_requested() || host.pause) {
+                    break;
+                }
+                present(i);
+                ++generated;
+                waitMs(timer.get(), begin + (i + 1) * std::clamp(dt, 4., 100.) / c.factor - milliseconds());
+            }
+        }
+        if (!stop.stop_requested() && !host.pause) {
+            present(count - 1);
+        }
+#ifdef CHI_VULKAN
+        if (vk) {
+            vk->finishGroup();
+        }
+#endif
+        surface->visible = true;
+        clip.update(hwnd, output, c, overlay, w, h);
+        ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
+        have = true;
+        ++sequence;
+        ++frames;
+        auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
+        publish(host, {{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
+            {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
+            {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
+            {"fps", 1000. * frames / std::max(1., milliseconds() - started)},
+            {"plus_optimizations", c.plusOptimizations}, {"generation", dispatch},
+            {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}});
+    }
+    clip.restore();
+    if (dx12) {
+        dx12->finish();
+    }
+    ctx->ClearState();
+    ctx->Flush();
+}
+// 仅诊断输出读回到 CPU。实际游戏和探针的呈现始终读取 GPU 槽位。
+static Json rtReadback(ID3D11Device *d, ID3D11DeviceContext *ctx, ID3D11Texture2D *source,
+    const fs::path &path, const std::vector<unsigned char> *expected = nullptr, unsigned pitch = 0) {
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    desc.BindFlags = desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    com_ptr<ID3D11Texture2D> staging;
+    check(d->CreateTexture2D(&desc, nullptr, staging.put()));
+    ctx->CopyResource(staging.get(), source);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    check(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped));
+    std::vector<unsigned char> rgba(size_t(desc.Width) * desc.Height * 4);
+    size_t mismatch = 0, alpha = 0;
+    std::ofstream file;
+    if (!path.empty()) {
+        file.open(path, std::ios::binary);
+        if (!file) {
+            ctx->Unmap(staging.get(), 0);
+            throw std::runtime_error("Chihaya probe image output unavailable");
+        }
+        file << "P6\n" << desc.Width << ' ' << desc.Height << "\n255\n";
+    }
+    for (UINT y = 0; y < desc.Height; ++y) {
+        auto row = static_cast<const unsigned char *>(mapped.pData) + size_t(y) * mapped.RowPitch;
+        for (UINT x = 0; x < desc.Width; ++x) {
+            auto p = row + size_t(x) * 4;
+            auto index = (size_t(y) * desc.Width + x) * 4;
+            rgba[index] = p[2];
+            rgba[index + 1] = p[1];
+            rgba[index + 2] = p[0];
+            rgba[index + 3] = p[3];
+            if (file) {
+                file.write(reinterpret_cast<const char *>(rgba.data() + index), 3);
+            }
+            if (p[3] != 255) {
+                ++alpha;
+            }
+            if (expected) {
+                for (int ci = 0; ci < 4; ++ci) {
+                    if (p[ci] != (*expected)[size_t(y) * pitch + size_t(x) * 4 + ci]) {
+                        ++mismatch;
+                    }
+                }
+            }
+        }
+    }
+    ctx->Unmap(staging.get(), 0);
+    Json report{{"rgba_sha256", sha256(std::string_view(reinterpret_cast<const char *>(rgba.data()), rgba.size()))},
+        {"alpha_not_255", alpha}, {"diagnostic_readback", true}, {"row_pitch", mapped.RowPitch}};
+    report["source_mismatch_bytes"] = nullptr;
+    if (expected) {
+        report["source_mismatch_bytes"] = mismatch;
+    }
+    if (!path.empty()) {
+        report["image"] = utf8(path.wstring());
+    }
+    return report;
+}
+int chihayaInteropProbe(const Json &request) {
+    try {
+        auto model = request.at("model").get<std::string>();
+        int w = request.value("width", 352), h = request.value("height", 224);
+        int iterations = request.value("iterations", 2);
+        if (w < 32 || h < 32 || w > 2560 || h > 1440 || iterations < 1 || iterations > 64) {
+            throw std::runtime_error("Chihaya probe dimensions or iteration count");
+        }
+        Config c(Json{{"fg", false}, {"filter", 1}});
+        c.implementationStandard = request.value("standard", 2147483647);
+        c.model = model;
+        c.factor = request.value("factor", 2);
+        c.rtUpscale = request.value("scale", 1);
+        c.rtGraph = request.value("graph", "");
+        c.rtSrWeights = request.value("sr_weights", "base");
+        c.renderer = request.value("renderer", "dx11");
+        c.plusOptimizations = request.value("plus", false);
+        c.nosync = true;
+        c.vrr = false;
+        c.osd = 0;
+        c.independent = false;
+        c.ratio = 0;
+        com_ptr<IDXGIFactory2> factory;
+        check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+        com_ptr<IDXGIAdapter1> adapter;
+        DXGI_ADAPTER_DESC1 gpu{};
+        for (UINT i = 0;; ++i) {
+            com_ptr<IDXGIAdapter1> candidate;
+            if (factory->EnumAdapters1(i, candidate.put()) == DXGI_ERROR_NOT_FOUND) {
+                break;
+            }
+            DXGI_ADAPTER_DESC1 desc{};
+            check(candidate->GetDesc1(&desc));
+            if (desc.VendorId == 0x10de && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                adapter = candidate;
+                gpu = desc;
+                break;
+            }
+        }
+        if (!adapter) {
+            throw std::runtime_error("Chihaya probe NVIDIA adapter unavailable");
+        }
+        auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+        if (q.scale != 1 && q.scale != 2) {
+            throw std::runtime_error("Chihaya probe scale");
+        }
+        int ow = w * q.scale, oh = h * q.scale;
+        com_ptr<ID3D11Device> d;
+        com_ptr<ID3D11DeviceContext> ctx;
+        check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+        struct Window {
+            HWND hwnd{};
+            ~Window() {
+                if (hwnd) {
+                    DestroyWindow(hwnd);
+                }
+            }
+        } window;
+        window.hwnd = CreateWindowExW(0, L"STATIC", L"Chihaya GPU interop probe", WS_OVERLAPPEDWINDOW,
+            0, 0, 400, 300, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!window.hwnd) {
+            throw std::runtime_error("Chihaya probe window unavailable");
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc{};
+        desc.Width = 384;
+        desc.Height = 256;
+        desc.Format = bgra;
+        desc.SampleDesc.Count = 1;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.BufferCount = 2;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        com_ptr<IDXGISwapChain1> chain;
+        Image screen{384, 256};
+        std::unique_ptr<Render12> dx12;
+#ifdef CHI_VULKAN
+        std::unique_ptr<ChihayaVulkan> vk;
+#endif
+        if (c.renderer == "dx11") {
+            check(factory->CreateSwapChainForHwnd(d.get(), window.hwnd, &desc, nullptr, nullptr, chain.put()));
+            check(chain->GetBuffer(0, IID_PPV_ARGS(screen.texture.put())));
+            check(d->CreateRenderTargetView(screen.texture.get(), nullptr, screen.target.put()));
+        } else if (c.renderer == "dx11-enhanced") {
+            dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), window.hwnd, desc, ow, oh, c);
+            chain = dx12->chain;
+        } else if (c.renderer == "dx12") {
+            dx12 = std::make_unique<Render12>(factory.get(), adapter.get(), d.get(), window.hwnd, desc, ow, oh, c);
+            chain = dx12->chain;
+        } else if (c.renderer == "vulkan") {
+#ifdef CHI_VULKAN
+            vk = std::make_unique<ChihayaVulkan>(window.hwnd, q.adapterLuid, ow, oh, false, 0.f);
+#else
+            throw std::runtime_error("Chihaya Vulkan unavailable at build time");
+#endif
+        } else {
+            throw std::runtime_error("Chihaya probe renderer");
+        }
+        Image inputTextures[] = {image(d.get(), w, h), image(d.get(), w, h)};
+        Image outputTextures[4];
+        std::array<ChihayaCudaImage, 2> input{};
+        std::array<ChihayaCudaImage, 4> output{};
+        for (int i = 0; i < 2; ++i) {
+            input[i].texture = inputTextures[i].texture.get();
+            input[i].width = w;
+            input[i].height = h;
+        }
+#ifdef CHI_VULKAN
+        if (vk) {
+            output = vk->outputs();
+        } else {
+#endif
+            for (int i = 0; i < 4; ++i) {
+                outputTextures[i] = image(d.get(), ow, oh, true);
+                output[i].texture = outputTextures[i].texture.get();
+                output[i].width = ow;
+                output[i].height = oh;
+            }
+#ifdef CHI_VULKAN
+        }
+#endif
+        RtSession session;
+        session.create(q);
+        int count = chihayaCudaOutputCount(session.value);
+        auto scaling = pipeline(d.get(), c, ow, oh, screen.w, screen.h);
+        Overlay overlay;
+        overlay.rawW = w;
+        overlay.rawH = h;
+        overlay.crop = {0, 0, w, h};
+        unsigned pitch = unsigned(w) * 4 + 32;
+        std::vector<unsigned char> pixels(size_t(pitch) * h);
+        Json samples = Json::array();
+        fs::path imageDir = wide(request.value("image_dir", ""));
+        if (!imageDir.empty()) {
+            fs::create_directories(imageDir);
+        }
+        for (int n = 0; n < iterations; ++n) {
+            for (int i = 0; i < 2; ++i) {
+                for (int y = 0; y < h; ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        auto p = pixels.data() + size_t(y) * pitch + size_t(x) * 4;
+                        p[0] = static_cast<unsigned char>((x * 7 + y + n * 11 + i * 9) & 255);
+                        p[1] = static_cast<unsigned char>((x + y * 3 + n * 5 + i * 13) & 255);
+                        p[2] = static_cast<unsigned char>((x * 2 + y * 5 + n * 7 + i * 17) & 255);
+                        p[3] = 255;
+                    }
+                }
+                ctx->UpdateSubresource(inputTextures[i].texture.get(), 0, nullptr, pixels.data(), pitch, 0);
+            }
+            auto actual = input;
+            if (n == 0) {
+                actual[0] = actual[1];
+            }
+            ChihayaCudaSync sync;
+#ifdef CHI_VULKAN
+            if (vk) {
+                sync = vk->beginGroup();
+            }
+#endif
+            std::string error;
+            double begin = milliseconds();
+            if (!chihayaCudaProcess(session.value, actual, output, count, n, true, sync, error)) {
+                throw std::runtime_error("Chihaya CUDA " + error);
+            }
+            double wall = milliseconds() - begin;
+            int first = 0;
+            if (n == 0) {
+                first = count - 1;
+            }
+            for (int i = first; i < count; ++i) {
+#ifdef CHI_VULKAN
+                if (vk) {
+                    vk->present(i);
+                    continue;
+                }
+#endif
+                if (dx12) {
+                    dx12->input(outputTextures[i].texture.get());
+                    dx12->output(false, overlay, window.hwnd, true);
+                } else {
+                    draw(ctx.get(), scaling, outputTextures[i], screen);
+                }
+                check(chain->Present(0, 0));
+            }
+#ifdef CHI_VULKAN
+            if (vk) {
+                vk->finishGroup();
+            }
+#endif
+            auto sample = Json::parse(chihayaCudaDispatch(session.value));
+            sample["wall_ms"] = wall;
+            sample["presented_slots"] = count - first;
+            sample["first_frame_endpoint_only"] = n == 0;
+            sample["reset"] = true;
+            sample["output_checks"] = Json::array();
+            if (c.renderer != "vulkan") {
+                for (int i = 0; i < count; ++i) {
+                    fs::path path;
+                    if (!imageDir.empty()) {
+                        path = imageDir / ("pair-" + std::to_string(n) + "-slot-" + std::to_string(i) + ".ppm");
+                    }
+                    const std::vector<unsigned char> *expected = nullptr;
+                    if (q.scale == 1 && i == count - 1) {
+                        expected = &pixels;
+                    }
+                    auto check = rtReadback(d.get(), ctx.get(), outputTextures[i].texture.get(), path, expected, pitch);
+                    sample["output_checks"].push_back(check);
+                    if (check.at("alpha_not_255") != 0 || (expected && check.at("source_mismatch_bytes") != 0)) {
+                        throw std::runtime_error("Chihaya probe output alpha/BGRA/row pitch mismatch");
+                    }
+                }
+            } else {
+                sample["diagnostic_readback"] = "Vulkan image export unavailable";
+            }
+            samples.push_back(std::move(sample));
+            chihayaCudaReset(session.value);
+        }
+        if (dx12) {
+            dx12->finish();
+        }
+        std::cout << Json{{"ok", true}, {"scope", "new synthetic GPU texture interoperability"},
+            {"renderer", c.renderer}, {"model", model}, {"width", w}, {"height", h},
+            {"scale", q.scale}, {"factor", q.factor}, {"queue", 1}, {"compute_api", "CUDA"},
+            {"cpu_pixel_transfer_in_render_path", false}, {"player_experience_verified", false},
+            {"samples", samples}}.dump() << std::endl;
+        return 0;
+    } catch (const std::exception &e) {
+        std::cout << Json{{"ok", false}, {"error", e.what()}}.dump() << std::endl;
+        return 1;
+    }
+}
+#endif
 void render(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+#if defined(CHI_PREVIEW_BUILD)
+    if (c.implementationStandard == 2147483647) {
+        if (c.model == "Chihaya-sq") {
+            return renderChihaya(stop, host, hwnd, pid, c);
+        } else if (c.model == "Chihaya-lemoe") {
+            return renderChihaya(stop, host, hwnd, pid, c);
+        } else if (c.model == "Chihaya-yaoxi") {
+            return renderChihaya(stop, host, hwnd, pid, c);
+        } else if (c.model == "Chihaya-tsuki") {
+            return renderChihaya(stop, host, hwnd, pid, c);
+        }
+    }
+#endif
     // 会话配置归 worker 独占。重建时沿用最近成功提交的算法，按新尺寸和设备重新查调优结果。
     c.tunedUnit = false;
 #ifdef CHI_VULKAN
