@@ -616,6 +616,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         return fg.checked() && frameEngine.value() == fsrModelIndex;
     };
     auto amdActive = [&] {
+        if (usingRt() && fg.checked() && sr.checked()) {
+            return false;
+        }
         return amdFg() || (sr.checked() && filter.value() == fsrFilterIndex);
     };
     auto useLsScale = [&] {
