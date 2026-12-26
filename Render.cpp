@@ -1267,6 +1267,36 @@ static void chihayaStats(ID3D11Device *d, Overlay &overlay, const Config &c, int
         updateStats(nullptr, overlay, c, report, intervals);
     }
 }
+static Json chihayaRunningState(const Config &c, int w, int h, int sw, int sh,
+    int frames, int generated, double elapsed, double cudaWall, Json dispatch) {
+    return Json{{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
+        {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
+        {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
+        {"width", w}, {"height", h}, {"output_width", sw}, {"output_height", sh},
+        {"fps", 1000. * frames / std::max(1., elapsed)},
+        {"output_fps", 1000. * (frames + generated) / std::max(1., elapsed)},
+        {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
+        {"plus_optimizations", c.plusOptimizations}, {"generation", std::move(dispatch)},
+        {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
+}
+int chihayaStatusContractProbe() {
+    Config c(Json{{"fg", false}, {"renderer", "dx11"}});
+    auto s = chihayaRunningState(c, 1280, 720, 1920, 1080, 17, 16, 1000, 5, Json::object());
+    Host host;
+    publish(host, s);
+    auto state = status(host);
+    History history;
+    track(history, state);
+    auto text = std::format("{}x{} -> {}x{} {} -> {} FPS", state.at("width").get<int>(),
+        state.at("height").get<int>(), state.at("output_width").get<int>(),
+        state.at("output_height").get<int>(), state.at("fps").get<int>(), state.at("output_fps").get<int>());
+    if (text != "1280x720 -> 1920x1080 17 -> 33 FPS" || history.frame != 17) {
+        throw std::runtime_error("Chihaya GUI running-state contract");
+    }
+    std::cout << Json{{"ok", true}, {"scope", "Chihaya GUI running-state contract"},
+        {"cuda_model_execution", false}}.dump() << std::endl;
+    return 0;
+}
 int chihayaReviewProbe() {
     Config c(Json{{"fg", false}});
     c.implementationStandard = 2147483647;
@@ -1690,14 +1720,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         ++frames;
         auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
         double now = milliseconds();
-        Json report{{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
-            {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
-            {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
-            {"fps", 1000. * frames / std::max(1., now - started)},
-            {"output_fps", 1000. * (frames + generated) / std::max(1., now - started)},
-            {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
-            {"plus_optimizations", c.plusOptimizations}, {"generation", dispatch},
-            {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
+        auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
+            frames, generated, now - started, cudaWall, std::move(dispatch));
         if (now - statsAt >= 250) {
             chihayaStats(d.get(), overlay, c, renderer, report, intervals);
             statsAt = now;

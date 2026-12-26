@@ -30,6 +30,11 @@ namespace chihaya {
 int chihayaInteropProbe(const Json &request);
 int chihayaReviewProbe();
 int chihayaGalaxyReviewProbe();
+int chihayaStatusContractProbe();
+int chihayaEffectiveRequestProbe();
+#ifdef CHI_VULKAN
+int chihayaVulkanLayoutProbe();
+#endif
 static int chihayaIntegrationProbe() {
     ui::Application application;
     Json result;
@@ -4451,6 +4456,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             Json q;
             std::cin >> q;
             return chihayaResourcesProbe(q.at("root").get<std::string>());
+        }
+        if (mode == L"--chihaya-inactive-sr-probe") {
+            return chihayaInactiveSrProbe();
+        }
+        if (mode == L"--chihaya-ui-contract-probe") {
+            int result = chihayaStatusContractProbe();
+            if (result) {
+                return result;
+            }
+            result = chihayaEffectiveRequestProbe();
+            if (result) {
+                return result;
+            }
+#ifdef CHI_VULKAN
+            return chihayaVulkanLayoutProbe();
+#else
+            return 0;
+#endif
         }
         if (mode == L"--chihaya-interop-probe") {
             Json q;

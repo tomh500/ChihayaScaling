@@ -3,6 +3,8 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include "ChihayaVulkan.h"
+#include "Settings.h"
+#include <iostream>
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
@@ -10,11 +12,37 @@
 
 namespace chihaya {
 namespace {
+RECT chihayaBlitBounds(int w, int h, int sw, int sh, float ratio) {
+    float k = fitScale(float(sw), float(sh), float(w), float(h), ratio);
+    int dw = std::max(1, int(w * k)), dh = std::max(1, int(h * k));
+    int x = (sw - dw) / 2, y = (sh - dh) / 2;
+    return {x, y, x + dw, y + dh};
+}
 void rtVkCheck(VkResult r) {
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         throw std::runtime_error("Chihaya Vulkan " + std::to_string(r));
     }
 }
+}
+int chihayaVulkanLayoutProbe() {
+    for (float ratio : {0.f, 1.f, 1.5f, 2.f, -1.f}) {
+        auto r = chihayaBlitBounds(1280, 720, 1920, 1080, ratio);
+        RECT expected{0, 0, 1920, 1080};
+        if (ratio == 1 || ratio == -1) {
+            expected = {320, 180, 1600, 900};
+        }
+        if (!EqualRect(&r, &expected)) {
+            throw std::runtime_error("Chihaya Vulkan scale limit");
+        }
+    }
+    auto down = chihayaBlitBounds(2560, 1440, 1920, 1080, -1);
+    RECT expected{0, 0, 1920, 1080};
+    if (!EqualRect(&down, &expected)) {
+        throw std::runtime_error("Chihaya Vulkan integer downscale");
+    }
+    std::cout << Json{{"ok", true}, {"scope", "Chihaya Vulkan blit bounds"}, {"cases", 6},
+        {"cuda_model_execution", false}, {"vulkan_device_execution", false}}.dump() << std::endl;
+    return 0;
 }
 struct ChihayaVulkan::Data {
     VkInstance instance{};
@@ -388,19 +416,12 @@ void ChihayaVulkan::present(int slot) {
     vkCmdClearColorImage(a.cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     transition(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    float k = std::min(float(a.size.width) / a.w, float(a.size.height) / a.h);
-    int dw = int(a.w * k), dh = int(a.h * k);
-    if (a.ratio > 0) {
-        float ratio = a.ratio;
-        dw = std::min(int(a.size.width), int(a.size.height * ratio));
-        dh = std::min(int(a.size.height), int(a.size.width / ratio));
-    }
-    int x = (int(a.size.width) - dw) / 2, y = (int(a.size.height) - dh) / 2;
+    auto rect = chihayaBlitBounds(a.w, a.h, int(a.size.width), int(a.size.height), a.ratio);
     VkImageBlit blit{};
     blit.srcSubresource = blit.dstSubresource = copy.imageSubresource;
     blit.srcOffsets[1] = {a.w, a.h, 1};
-    blit.dstOffsets[0] = {x, y, 0};
-    blit.dstOffsets[1] = {x + dw, y + dh, 1};
+    blit.dstOffsets[0] = {rect.left, rect.top, 0};
+    blit.dstOffsets[1] = {rect.right, rect.bottom, 1};
     VkFilter filter = VK_FILTER_LINEAR;
     if (a.nearest) {
         filter = VK_FILTER_NEAREST;

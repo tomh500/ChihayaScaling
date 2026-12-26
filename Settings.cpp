@@ -234,16 +234,25 @@ Json preset(Json s, int index, int standard) {
 
 Json request(const Json &profile, int standard) {
     auto s = settings(profile);
-    if (standard != 2147483647) {
+    auto releaseRt = [&] {
         if (s["FrameEngine"] == 5) {
-            throw std::runtime_error("engine.rtMode");
+            s["FrameEngine"] = 0;
         } else if (s["FrameEngine"] == 6) {
-            throw std::runtime_error("engine.rtMode");
+            s["FrameEngine"] = 0;
         } else if (s["FrameEngine"] == 7) {
-            throw std::runtime_error("engine.rtMode");
+            s["FrameEngine"] = 0;
         } else if (s["FrameEngine"] == 8) {
-            throw std::runtime_error("engine.rtMode");
+            s["FrameEngine"] = 0;
         }
+    };
+    if (standard == 100) {
+        releaseRt();
+    } else if (standard == 101) {
+        releaseRt();
+    } else if (standard == 102) {
+        releaseRt();
+    } else if (standard == 103) {
+        releaseRt();
     }
     if (standard != 2147483647 && s["FxVersion"] == 3) {
         s["FxVersion"] = 0;
@@ -454,28 +463,30 @@ Json request(const Json &profile, int standard) {
         result["chihaya_graph"] = s.value("ChihayaGraph", "");
         result["chihaya_sr_weights"] = s.value("ChihayaSrWeights", "base");
         result["chihaya_scale"] = 1;
-        if (s["SuperResolutionEnabled"] == true) {
+        if (s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
             result["chihaya_scale"] = 2;
         }
-        // 四档只使用固定 2x/4x；不沿用另一模型的自适应、HDR 或调优状态。
-        result["hdr"] = false;
-        result["native_hdr"] = false;
-        result["adaptive"] = false;
-        result["pacer"] = false;
-        result["autotune"] = false;
-        result["warmup"] = false;
-        result["smart"] = false;
-        result["internal"] = 0;
-        result["warp"] = false;
-        result["fsr3_upscale"] = false;
-        result["fsr3_generate"] = false;
-        if (result["factor"] != 2 && result["factor"] != 4) {
-            result["factor"] = 2;
-        }
-        if (result["chihaya_scale"] == 2) {
-            result["filter"] = 1;
-            result["sharp"] = false;
-            result["nearest"] = false;
+        if (s["Generate"] == true) {
+            // 只清理实际 CUDA 会话的选项，纯缩放仍使用玩家所选滤镜和 HDR。
+            result["hdr"] = false;
+            result["native_hdr"] = false;
+            result["adaptive"] = false;
+            result["pacer"] = false;
+            result["autotune"] = false;
+            result["warmup"] = false;
+            result["smart"] = false;
+            result["internal"] = 0;
+            result["warp"] = false;
+            result["fsr3_upscale"] = false;
+            result["fsr3_generate"] = false;
+            if (result["factor"] != 2 && result["factor"] != 4) {
+                result["factor"] = 2;
+            }
+            if (result["chihaya_scale"] == 2) {
+                result["filter"] = 1;
+                result["sharp"] = false;
+                result["nearest"] = false;
+            }
         }
     }
     return result;
@@ -1045,8 +1056,10 @@ Config::Config(const Json &j) {
             throw std::runtime_error("engine.rtMode");
         }
         if (rtSrWeights == "stills-only-addition") {
-            if (model != "Chihaya-tsuki" || rtUpscale != 2) {
-                throw std::runtime_error("engine.rtMode");
+            if (rtUpscale == 2) {
+                if (model != "Chihaya-tsuki") {
+                    throw std::runtime_error("engine.rtMode");
+                }
             }
         }
         if (fg) {
