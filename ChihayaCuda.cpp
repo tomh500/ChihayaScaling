@@ -426,10 +426,32 @@ void ok(nvrtcResult r) {
 
 struct Library {
     HMODULE dll = nullptr;
+    std::vector<HMODULE> dependencies;
     ~Library() {
         if (dll) {
             FreeLibrary(dll);
         }
+        for (auto i = dependencies.rbegin(); i != dependencies.rend(); ++i) {
+            FreeLibrary(*i);
+        }
+    }
+    string loadDependency(const fs::path &path) {
+        HMODULE module = LoadLibraryExW(path.c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        DWORD error = GetLastError();
+        check(module != nullptr, "cuDNN dependency " + path.string() + " Win32 " + to_string(error));
+        try {
+            dependencies.push_back(module);
+        } catch (...) {
+            FreeLibrary(module);
+            throw;
+        }
+        wchar_t actual[32768];
+        DWORD length = GetModuleFileNameW(module, actual, 32768);
+        error = GetLastError();
+        check(length > 0 && length < 32768, "cuDNN module path Win32 " + to_string(error));
+        check(fs::equivalent(fs::path(actual), path), "cuDNN module path mismatch " + path.string());
+        return fs::path(actual).string();
     }
     FARPROC get(const char *name) {
         auto fn = GetProcAddress(dll, name);
@@ -481,7 +503,6 @@ struct Session {
     bool dnnEnabled = false;
 #if defined(CHI_CUDNN9)
     Library dnnLibrary;
-    DLL_DIRECTORY_COOKIE dnnDirectory = nullptr;
     cudnnHandle_t dnn = nullptr;
     std::map<string, DnnPlan> dnnPlans;
     Ptr dnnWorkspace = 0;
@@ -630,9 +651,6 @@ struct Session {
                 if (dnn) {
                     fn_cudnnDestroy(dnn);
                 }
-                if (dnnDirectory) {
-                    RemoveDllDirectory(dnnDirectory);
-                }
 #endif
                 fn_cuStreamDestroy(stream);
             }
@@ -708,11 +726,24 @@ struct Session {
             p.key["convolution_fallback_reason"] = "isolated cuDNN 9 runtime not installed";
             return;
         }
-        dnnDirectory = AddDllDirectory(directory.c_str());
-        check(dnnDirectory != nullptr, "cuDNN dependency directory");
+        // cuDNN入口库会按裸文件名延迟加载子库，先绝对路径持有整组依赖。
+        p.key["cudnn_modules"] = Json::array();
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudart64_12.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cublasLt64_12.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cublas64_12.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "nvrtc-builtins64_128.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "nvrtc64_120_0.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_graph64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_ops64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_cnn64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_adv64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_heuristic64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_engines_precompiled64_9.dll"));
+        p.key["cudnn_modules"].push_back(dnnLibrary.loadDependency(directory / "cudnn_engines_runtime_compiled64_9.dll"));
         dnnLibrary.dll = LoadLibraryExW((directory / "cudnn64_9.dll").c_str(), nullptr,
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        check(dnnLibrary.dll != nullptr, "cuDNN 9 runtime dependencies unavailable");
+        DWORD loadError = GetLastError();
+        check(dnnLibrary.dll != nullptr, "cuDNN 9 entry library Win32 " + to_string(loadError));
 #define LOAD_DNN(name) fn_##name = reinterpret_cast<decltype(&name)>(dnnLibrary.get(#name))
         LOAD_DNN(cudnnGetVersion);
         LOAD_DNN(cudnnCreate);
