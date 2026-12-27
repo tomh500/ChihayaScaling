@@ -1352,6 +1352,63 @@ int chihayaReviewProbe() {
         {"multi_monitor_fullscreen_experience_verified", false}}.dump() << std::endl;
     return 0;
 }
+static double chihayaPeriod(const std::deque<double> &intervals) {
+    double recent[9]{};
+    int n = std::min(9, int(intervals.size()));
+    if (!n) {
+        return 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        recent[i] = intervals[intervals.size() - 1 - i];
+    }
+    std::sort(recent, recent + n);
+    return std::clamp((recent[(n - 1) / 2] + recent[n / 2]) * .5, 4., 100.);
+}
+
+struct ChihayaPresentTimes {
+    double last = 0;
+    double gaps[240]{};
+    double steps[240]{};
+    int size = 0;
+    int nextIndex = 0;
+
+    void record(double now, double step) {
+        if (last > 0 && step > 0) {
+            gaps[nextIndex] = now - last;
+            steps[nextIndex] = step;
+            nextIndex = (nextIndex + 1) % 240;
+            size = std::min(240, size + 1);
+        }
+        last = now;
+    }
+
+    Json stats() const {
+        Json result{{"scope", "Present return intervals, not scanout"}, {"sample_count", size}};
+        if (!size) {
+            return result;
+        }
+        double sorted[240];
+        int burst = 0;
+        int slow = 0;
+        for (int i = 0; i < size; ++i) {
+            sorted[i] = gaps[i];
+            if (gaps[i] < steps[i] * .5) {
+                ++burst;
+            } else if (gaps[i] > steps[i] * 1.5) {
+                ++slow;
+            }
+        }
+        std::sort(sorted, sorted + size);
+        result["min_ms"] = sorted[0];
+        result["p50_ms"] = sorted[(size - 1) / 2];
+        result["p95_ms"] = sorted[(size * 95 - 1) / 100];
+        result["max_ms"] = sorted[size - 1];
+        result["under_half_step"] = burst;
+        result["over_1_5_steps"] = slow;
+        return result;
+    }
+};
+
 // 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
 static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
@@ -1572,6 +1629,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     double last = 0, resumeAfter = 0, started = milliseconds();
     double statsAt = started - 250;
     std::deque<double> intervals;
+    ChihayaPresentTimes presentTimes;
+    int expired = 0;
     RECT client{};
     GetClientRect(hwnd, &client);
     while (!stop.stop_requested() && alive(hwnd, pid) && !surface->closed) {
@@ -1594,6 +1653,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                     host.switchError.clear();
                     have = false;
                     intervals.clear();
+                    presentTimes = {};
                 }
             } catch (const std::exception &e) {
                 std::lock_guard lock(host.mutex);
@@ -1611,6 +1671,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 have = false;
                 chihayaCudaReset(session.value);
                 intervals.clear();
+                presentTimes = {};
                 publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations}});
                 paused = true;
             }
@@ -1643,6 +1704,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
             continue;
         }
+        double received = milliseconds();
         double dt = 0;
         if (have) {
             dt = cap.pts - last;
@@ -1704,15 +1766,31 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             }
             check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
         };
+        double period = chihayaPeriod(intervals);
+        double step = period / count;
+        double deadline = begin + period;
         if (pair) {
-            for (int i = 0; i < count - 1; ++i) {
+            // 推理结束后才有可显示的帧。留不足半槽时跳过过期相位，等待不跨入下一源帧周期。
+            int first = 0;
+            while (first < count - 1 && deadline - ready < (count - 1 - first) * step * .5) {
+                ++first;
+                ++expired;
+            }
+            for (int i = first; i < count - 1; ++i) {
                 if (stop.stop_requested() || host.pause) {
                     break;
                 }
+                double before = milliseconds();
+                if (deadline - before < step * .5) {
+                    expired += count - 1 - i;
+                    break;
+                }
+                double spacing = std::min(step, (deadline - before) / (count - 1 - i));
                 present(i);
                 ++generated;
                 double beforeWait = milliseconds();
-                double due = begin + (i + 1) * std::clamp(dt, 4., 100.) / c.factor;
+                presentTimes.record(beforeWait, step);
+                double due = before + spacing;
                 if (due > beforeWait) {
                     waitMs(timer.get(), due - beforeWait);
                     pacing += milliseconds() - beforeWait;
@@ -1723,6 +1801,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         if (!stop.stop_requested() && !host.pause) {
             present(count - 1);
             presented = milliseconds();
+            presentTimes.record(presented, step);
         }
 #ifdef CHI_VULKAN
         if (vk) {
@@ -1743,13 +1822,19 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double now = milliseconds();
         auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
             frames, generated, now - started, cudaWall, std::move(dispatch));
-        report["capture_age_ms"] = begin - cap.pts;
+        // WGC 的合成时间可能领先取帧时的 QPC，保留有符号差值以便区分两种口径。
+        report["capture_age_ms"] = received - cap.pts;
+        report["receive_to_present_ms"] = presented - received;
+        report["latency_scope"] = "next() return to final Present return, QPC";
         report["capture_interval_ms"] = dt;
         report["capture_skipped"] = skipped;
         report["pair_valid"] = pair;
         report["pacing_ms"] = pacing;
         report["present_ms"] = presented - ready - pacing;
         report["capture_to_present_ms"] = presented - cap.pts;
+        report["present_intervals"] = presentTimes.stats();
+        report["present_step_ms"] = step;
+        report["expired_phases"] = expired;
         if (now - statsAt >= 250) {
             chihayaStats(d.get(), overlay, c, renderer, report, intervals);
             statsAt = now;
