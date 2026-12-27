@@ -478,6 +478,7 @@ struct Session {
     DRIVER(cuStreamDestroy);
     DRIVER(cuEventCreate);
     DRIVER(cuEventRecord);
+    DRIVER(cuEventRecordWithFlags);
     DRIVER(cuEventElapsedTime);
     DRIVER(cuModuleLoadData);
     DRIVER(cuModuleGetFunction);
@@ -658,6 +659,7 @@ struct Session {
         LOAD(cuStreamDestroy);
         LOAD(cuEventCreate);
         LOAD(cuEventRecord);
+        LOAD(cuEventRecordWithFlags);
         LOAD(cuEventElapsedTime);
         LOAD(cuModuleLoadData);
         LOAD(cuModuleGetFunction);
@@ -905,7 +907,7 @@ struct Session {
 
     void interpolate() {
         int n = p.w * p.h, m = p.grid.w * p.grid.h;
-        record(composeStart);
+        recordGraph(composeStart);
         if (p.factor == 2) {
             run("compose", n, raw, field, mask, low[0]);
         } else if (p.factor == 4) {
@@ -926,20 +928,26 @@ struct Session {
             run("compose", n, raw, field, mask, low[1]);
             run("compose", n, raw, uv + 16 * m, alpha + 4 * m, low[2]);
         }
-        record(composeEnd);
+        recordGraph(composeEnd);
         if (p.scale == 2) {
-            record(srStart);
+            recordGraph(srStart);
             for (int i = 0; i < p.factor - 1; ++i) {
                 upscale(low[i], out[i]);
             }
             upscale(raw + 4 * n, out[p.factor - 1]);
-            record(srEnd);
+            recordGraph(srEnd);
         }
     }
 
     void record(CUevent event) {
         if (event) {
             ok(fn_cuEventRecord(event, stream));
+        }
+    }
+
+    void recordGraph(CUevent event) {
+        if (event) {
+            ok(fn_cuEventRecordWithFlags(event, stream, CU_EVENT_RECORD_EXTERNAL));
         }
     }
 
@@ -961,22 +969,22 @@ struct Session {
         ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
         try {
             if (high) {
-                record(srStart);
+                recordGraph(srStart);
                 if (cold) {
                     upscale(raw, slots[slot]);
                 }
                 upscale(raw + 4 * n, slots[1 - slot]);
-                record(srEnd);
-                record(flowStart);
+                recordGraph(srEnd);
+                recordGraph(flowStart);
                 flow();
-                record(flowEnd);
-                record(composeStart);
+                recordGraph(flowEnd);
+                recordGraph(composeStart);
                 run("high", 4 * n, slots[slot], field, mask, out[0], slots[1 - slot]);
-                record(composeEnd);
+                recordGraph(composeEnd);
             } else {
-                record(flowStart);
+                recordGraph(flowStart);
                 flow();
-                record(flowEnd);
+                recordGraph(flowEnd);
                 interpolate();
             }
         } catch (...) {
@@ -1002,13 +1010,13 @@ struct Session {
                 CUgraph graph = nullptr;
                 ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
                 try {
-                    record(srStart);
+                    recordGraph(srStart);
                     Ptr target = out[p.factor - 1];
                     if (high) {
                         target = slots[slot];
                     }
                     upscale(raw + 4 * p.w * p.h, target);
-                    record(srEnd);
+                    recordGraph(srEnd);
                 } catch (...) {
                     fn_cuStreamEndCapture(stream, &graph);
                     if (graph) {
