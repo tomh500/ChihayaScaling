@@ -1971,6 +1971,13 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 phaseDiagnostics.back()["wait_after_submit_ms"] = slotWait;
             }
         }
+        const char *endpointPolicy = "original_phase_schedule";
+        if (pair && budgetMode == 1) {
+            endpointPolicy = "deadline_after_midpoint";
+        } else if (pair && budgetMode == 2) {
+            endpointPolicy = "immediate_endpoint";
+            slotDue = milliseconds();
+        }
         double presented = 0;
         if (!stop.stop_requested() && !host.pause) {
             present(count - 1, slotDue, slotWait);
@@ -2019,6 +2026,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             {"post_group_wait_budget_ms", selectionBudget},
             {"full_phase_budget_ms", (count - 1) * step}, {"budget_mode", budgetMode},
             {"selection_reason", selectionReason}, {"endpoint_budget_conflict", endpointBudgetConflict},
+            {"endpoint_policy", endpointPolicy},
             {"expected_phases", std::move(expectedPhases)}, {"selected_phases", std::move(selectedPhases)},
             {"call_scope", "DXGI Present, or complete Vulkan present path"},
             {"slots", std::move(phaseDiagnostics)}};
