@@ -2132,7 +2132,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 5) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
-            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+            if (frameEngine.item_enabled(chihayaIndex)) {
                 frameEngine.value(chihayaIndex);
                 if (rtAvailable[0]) {
                     chihayaModel.value(0);
@@ -2141,7 +2141,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 6) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
-            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+            if (frameEngine.item_enabled(chihayaIndex)) {
                 frameEngine.value(chihayaIndex);
                 if (rtAvailable[1]) {
                     chihayaModel.value(1);
@@ -2150,7 +2150,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 7) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
-            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+            if (frameEngine.item_enabled(chihayaIndex)) {
                 frameEngine.value(chihayaIndex);
                 if (rtAvailable[2]) {
                     chihayaModel.value(2);
@@ -2159,7 +2159,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 8) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
-            if (ui::is_item_enabled(frameEngine, chihayaIndex)) {
+            if (frameEngine.item_enabled(chihayaIndex)) {
                 frameEngine.value(chihayaIndex);
                 if (rtAvailable[3]) {
                     chihayaModel.value(3);
