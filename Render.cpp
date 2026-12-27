@@ -1197,13 +1197,7 @@ static int rtConvolutionScale(const ChihayaCudaConfig &q) {
     }
     return 0;
 }
-static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
-    if (q.standard != 2147483647) {
-        return 0;
-    }
-    if (q.plus) {
-        return 0;
-    }
+static int rtConvolutionBackend(const ChihayaCudaConfig &q) {
     if (q.backend != "cuda") {
         return 0;
     }
@@ -1214,6 +1208,17 @@ static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
         return rtConvolutionScale(q);
     } else if (q.renderer == "dx11-enhanced") {
         return rtConvolutionScale(q);
+    }
+    return 0;
+}
+static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
+    if (q.standard != 2147483647) {
+        return 0;
+    }
+    if (!q.plus) {
+        return rtConvolutionBackend(q);
+    } else if (q.plus) {
+        return rtConvolutionBackend(q);
     }
     return 0;
 }
