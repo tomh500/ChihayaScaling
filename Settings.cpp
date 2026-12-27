@@ -1043,7 +1043,18 @@ Config::Config(const Json &j) {
         throw std::runtime_error("Chihaya SR fusion selection is unsupported");
     }
     rtSrFusion = fusion.get<int>();
-    rtPipeline = j.value("chihaya_pipeline", false);
+    rtPipelineRequested = -1;
+    rtPipeline = false;
+    if (j.contains("chihaya_pipeline")) {
+        if (!j.at("chihaya_pipeline").is_boolean()) {
+            throw std::runtime_error("Chihaya pipeline selection must be a boolean");
+        }
+        rtPipelineRequested = 0;
+        if (j.at("chihaya_pipeline").get<bool>()) {
+            rtPipelineRequested = 1;
+            rtPipeline = true;
+        }
+    }
     if (rtSrFusion == 1) {
         if (implementationStandard != 2147483647) {
             throw std::runtime_error("Chihaya SR fusion requires Latest");

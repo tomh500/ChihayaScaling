@@ -1465,6 +1465,8 @@ static Json chihayaRunningState(const Config &c, int w, int h, int sw, int sh,
         {"output_fps", 1000. * (frames + generated) / std::max(1., elapsed)},
         {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
         {"plus_optimizations", c.plusOptimizations}, {"requested_sr_fusion", c.rtSrFusion},
+        {"requested_chihaya_pipeline", c.rtPipelineRequested}, {"chihaya_pipeline", c.rtPipeline},
+        {"pipeline_automatic_selection", c.rtPipelineRequested == -1},
         {"sr_fusion", actualSrFusion}, {"generation", std::move(dispatch)},
         {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
 }
@@ -1653,6 +1655,63 @@ static void rtRequirePipelineActive(const ChihayaCudaConfig &q) {
         // 配置入口仍拒绝 Plus 启动；这里只恢复已在 worker 中提交的模式。
         rtRequirePipelineSwitch(q);
     }
+}
+static bool rtDefaultPipelineResources(const ChihayaCudaConfig &q) {
+    if (q.standard != 2147483647) {
+        return false;
+    }
+    if (q.model != "Chihaya-tsuki") {
+        return false;
+    }
+    if (q.renderer != "dx11-enhanced") {
+        return false;
+    }
+    if (q.backend != "cuda") {
+        return false;
+    }
+    if (q.graph != "swift") {
+        return false;
+    }
+    if (q.srWeights != "base") {
+        return false;
+    }
+    if (q.factor != 4) {
+        return false;
+    }
+    if (q.scale != 2) {
+        return false;
+    }
+    if (q.width != 1280) {
+        return false;
+    }
+    if (q.height != 720) {
+        return false;
+    }
+    if (q.convolution != 1) {
+        return false;
+    }
+    if (q.srFusion != 0) {
+        return false;
+    }
+    return true;
+}
+static bool rtSelectedPipeline(const ChihayaCudaConfig &q, int requested) {
+    if (requested == 0) {
+        return false;
+    }
+    if (requested == 1) {
+        rtRequirePipelineActive(q);
+        return true;
+    }
+    if (requested != -1) {
+        throw std::runtime_error("Chihaya pipeline selection is unsupported");
+    }
+    if (!q.plus) {
+        return rtDefaultPipelineResources(q);
+    } else if (q.plus) {
+        return rtDefaultPipelineResources(q);
+    }
+    return false;
 }
 
 struct RtPipelineBank {
@@ -1916,6 +1975,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     state = "paused";
                 }
                 publish(host, {{"state", state}, {"chihaya_pipeline", true}, {"frames", frames},
+                    {"requested_chihaya_pipeline", c.rtPipelineRequested},
+                    {"pipeline_automatic_selection", c.rtPipelineRequested == -1},
                     {"plus_optimizations", c.plusOptimizations}, {"pipeline_switch_revision", appliedRevision},
                     {"pipeline_convolution", q.convolution}});
             }
@@ -1967,6 +2028,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     surface->visible = false;
                     clip.restore();
                     publish(host, {{"state", "paused"}, {"chihaya_pipeline", true}, {"frames", frames},
+                        {"requested_chihaya_pipeline", c.rtPipelineRequested},
+                        {"pipeline_automatic_selection", c.rtPipelineRequested == -1},
                         {"plus_optimizations", c.plusOptimizations}});
                     paused = true;
                 }
@@ -2450,6 +2513,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     }
     auto w = cap.src.w, h = cap.src.h;
     auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+    c.rtPipeline = rtSelectedPipeline(q, c.rtPipelineRequested);
     if (c.rtPipeline) {
         rtRequirePipelineActive(q);
     }
@@ -2643,7 +2707,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 chihayaCudaReset(session.value);
                 intervals.clear();
                 presentTimes = {};
-                publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations}});
+                publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations},
+                    {"requested_chihaya_pipeline", c.rtPipelineRequested}, {"chihaya_pipeline", c.rtPipeline},
+                    {"pipeline_automatic_selection", c.rtPipelineRequested == -1}});
                 paused = true;
             }
             if (cap.pending) {
@@ -2661,7 +2727,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         if (paused) {
             paused = false;
             resumeAfter = milliseconds();
-            publish(host, {{"state", "resuming"}});
+            publish(host, {{"state", "resuming"}, {"requested_chihaya_pipeline", c.rtPipelineRequested},
+                {"chihaya_pipeline", c.rtPipeline}, {"pipeline_automatic_selection", c.rtPipelineRequested == -1}});
         }
         RECT current{};
         GetClientRect(hwnd, &current);
