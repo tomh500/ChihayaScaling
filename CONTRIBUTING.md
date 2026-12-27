@@ -60,7 +60,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 Windows 原生程序使用 C++/WinRT 和 MSVC 版 vcpkg 依赖，未支持 MinGW。WSL 默认用系统发行版，用 `CHIHAYA_WSL` 或 `build/wsl-distro.txt` 的一行名称可以改选发行版。g++ 失败会返回非零退出码。Linux 依赖与 `NINA_SOURCE` 见 [Linux.md](Linux.md)。
 
-Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
+Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。已有 Vulkan 头文件和库时，可在工程根目录运行 `vcpkg install --classic --x-install-root=build/shader-tools 'glslang[tools]:x64-windows'`。VS 的 VulkanShaders 目标直接调用 Windows 编译器，按入口生成中间头文件，无需 WSL。未找到 SDK 时只构建 DirectX 后端。
 
 Windows Vulkan 路径用 WGC 捕获后经 CPU 中转，GPU 插帧、缩放和呈现均使用 Vulkan。Frayxel 纯光流支持 RGBA16F 线性 scRGB 输入与输出，需要 `VK_EXT_swapchain_colorspace` 和相应显示表面格式；不支持时明确报告错误。FlyHigh Vulkan 的 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载仍待接入。
 

@@ -40,6 +40,8 @@ if ((Test-Path "$Vulkan/Include/vulkan/vulkan.h") -and (Test-Path "$Vulkan/Lib/v
     $build+='-vk'
 }
 # Build only the native C++ libraries. Neither the SDK archives nor the sample player are used.
+$env:DOTNET_CLI_UI_LANGUAGE='en-US'
+$env:VSLANG='1033'
 cmake -S $source -B $build -A x64 @options
 if ($LASTEXITCODE) {throw 'Frayxel configure failed'}
 cmake --build $build --config Release --target @targets
