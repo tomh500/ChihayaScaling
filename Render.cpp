@@ -1901,6 +1901,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
             if (active >= 0) {
                 auto &bank = banks[active];
                 double step = bank.period / 4;
+                double minimumStep = step * .5;
                 double anchorDue = bank.due + slot * step;
                 double due = anchorDue;
                 double now = milliseconds();
@@ -1909,7 +1910,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 }
                 double earliest = due;
                 if (times.last > 0) {
-                    earliest = std::max(earliest, times.last + step);
+                    earliest = std::max(earliest, times.last + minimumStep);
                 }
                 const char *skipReason = nullptr;
                 if (bank.pair && slot < 3 && now >= due + step) {
@@ -1917,12 +1918,13 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 } else if (bank.pair && slot < 3 && earliest >= due + step) {
                     skipReason = "pipeline_cadence_conflict";
                 }
-                // 逐槽约束真实上次返回；不能为追赶原锚点而压缩后续间隔。
+                // 相位保留绝对锚点，半槽底线限制追赶时的返回连发。
                 if (skipReason) {
                     slots.push_back({{"event", "skip"}, {"slot", slot}, {"phase", (slot + 1.) / 4},
                         {"reason", skipReason}, {"target_submit_due_qpc_ms", due},
                         {"anchor_due_qpc_ms", anchorDue}, {"guard_submit_due_qpc_ms", earliest},
                         {"guard_delay_ms", earliest - due}, {"phase_deadline_qpc_ms", due + step},
+                        {"minimum_return_step_ms", minimumStep}, {"source_step_ms", step},
                         {"qpc_ms", now}});
                     if (preparedBank == active && preparedSlot == slot) {
                         slots.back()["render_prepare_enter_qpc_ms"] = prepareEnter;
@@ -1965,7 +1967,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     Json event{{"event", "present"}, {"slot", slot}, {"phase", (slot + 1.) / 4},
                         {"target_submit_due_qpc_ms", due}, {"submit_enter_qpc_ms", enter},
                         {"anchor_due_qpc_ms", anchorDue}, {"guard_submit_due_qpc_ms", earliest},
-                        {"guard_delay_ms", earliest - due}, {"minimum_return_step_ms", step},
+                        {"guard_delay_ms", earliest - due}, {"minimum_return_step_ms", minimumStep},
+                        {"source_step_ms", step},
                         {"guard_late_submit_ms", enter - earliest},
                         {"render_prepare_enter_qpc_ms", prepareEnter},
                         {"render_prepare_ready_qpc_ms", prepareReady},
@@ -2035,7 +2038,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                             }
                         }
                         report["presentation_schedule"] = {{"slots", slots}, {"policy", "pipeline_source_anchor_receive_floor"},
-                            {"cadence_guard", "each_slot_after_previous_return_plus_step"},
+                            {"cadence_guard", "absolute_phase_due_with_half_source_step_return_guard"},
                             {"expected_phases", expectedPhases}, {"selected_phases", selectedPhases},
                             {"deadline_qpc_ms", bank.due + 3 * step}, {"ready_qpc_ms", bank.ready}};
                         if (firstGroup.is_null()) {
@@ -2067,12 +2070,13 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
             if (active >= 0) {
                 auto &bank = banks[active];
                 double step = bank.period / 4;
+                double minimumStep = step * .5;
                 double due = bank.due + slot * step;
                 if (!bank.pair) {
                     due = bank.ready;
                 }
                 if (times.last > 0) {
-                    due = std::max(due, times.last + step);
+                    due = std::max(due, times.last + minimumStep);
                 }
                 double remaining = due - milliseconds();
                 if (remaining <= 2) {
