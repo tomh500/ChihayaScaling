@@ -53,6 +53,7 @@ string verified(const fs::path &path, string hash) {
 struct Plan {
     int w = 0, h = 0, factor = 0, scale = 0;
     int convolution = 0;
+    int srBatch = 1;
     RtGrid grid;
     string model, graph, kernel, source, compose, motion, sr, side;
     Json layers, srInfo, sideInfo, key;
@@ -247,6 +248,10 @@ Plan prepare(const Json &q) {
     check(convolution.is_number_integer(), "convolution selection");
     p.convolution = convolution.get<int>();
     check(p.convolution == 0 || p.convolution == 1, "unsupported convolution selection");
+    auto srBatch = q.value("sr_batch", Json(1));
+    check(srBatch.is_number_integer(), "SR batch selection");
+    p.srBatch = srBatch.get<int>();
+    check(p.srBatch == 1 || p.srBatch == 4, "unsupported SR batch selection");
     p.graph = q.at("graph");
     auto integer = [&](const char *name, int limit) {
         auto &x = q.at(name);
@@ -323,6 +328,19 @@ Plan prepare(const Json &q) {
     if (!p.sr.empty()) {
         p.key["sr"] = sha256(p.sr);
     }
+    if (p.srBatch == 4) {
+        check(p.model == "Chihaya-tsuki", "SR batch model");
+        check(p.graph == "swift" && p.kernel == "Swift", "SR batch graph");
+        check(p.factor == 4 && p.scale == 2, "SR batch factor/scale");
+        check(p.w == 1280 && p.h == 720, "SR batch input size");
+        check(p.convolution == 1, "SR batch requires explicit cuDNN");
+        check(srWeights == "base", "SR batch requires base weights");
+        check(sha256(p.sr) == "8BA96C6328196B3833A9F118D0A9FEABBC5C678B4968B73B234D2932715548D3",
+            "SR batch exact weights");
+        check(sha256(p.motion) == "6707D5EDD323395B301D1B9EFA32D19EFBB37157BE71A1207067DBFEE87BAACE",
+            "SR batch exact motion");
+    }
+    p.key["sr_batch"] = p.srBatch;
     return p;
 }
 
@@ -503,6 +521,9 @@ struct Session {
     bool planning = false;
     bool graphRecording = false;
     bool dnnEnabled = false;
+    bool offlineProfile = false;
+    void *profileInput = nullptr, *profileOutput = nullptr;
+    Json profileSample;
 #if defined(CHI_CUDNN9)
     Library dnnLibrary;
     cudnnHandle_t dnn = nullptr;
@@ -577,6 +598,10 @@ struct Session {
     DRIVER(cuMemAlloc);
     DRIVER(cuMemcpyHtoD);
     DRIVER(cuMemcpyDtoH);
+    DRIVER(cuMemcpyHtoDAsync);
+    DRIVER(cuMemcpyDtoHAsync);
+    DRIVER(cuMemHostAlloc);
+    DRIVER(cuMemFreeHost);
     DRIVER(cuMemcpy2DAsync);
     DRIVER(cuMemFree);
     DRIVER(cuGraphicsD3D11RegisterResource);
@@ -634,6 +659,12 @@ struct Session {
                     if (exec) {
                         fn_cuGraphExecDestroy(exec);
                     }
+                }
+                if (profileInput) {
+                    fn_cuMemFreeHost(profileInput);
+                }
+                if (profileOutput) {
+                    fn_cuMemFreeHost(profileOutput);
                 }
 #if defined(CHI_CUDNN9)
                 for (auto &[name, plan] : dnnPlans) {
@@ -845,6 +876,10 @@ struct Session {
         LOAD(cuMemAlloc);
         LOAD(cuMemcpyHtoD);
         LOAD(cuMemcpyDtoH);
+        LOAD(cuMemcpyHtoDAsync);
+        LOAD(cuMemcpyDtoHAsync);
+        LOAD(cuMemHostAlloc);
+        LOAD(cuMemFreeHost);
         LOAD(cuMemcpy2DAsync);
         LOAD(cuMemFree);
         LOAD(cuGraphicsD3D11RegisterResource);
@@ -917,7 +952,8 @@ struct Session {
             initDnn();
         }
 #endif
-        if (interop) {
+        check(p.srBatch != 4 || dnnEnabled, "SR batch cuDNN unavailable");
+        if (interop || offlineProfile) {
             ok(fn_cuEventCreate(&elapsedStart, CU_EVENT_DEFAULT));
             ok(fn_cuEventCreate(&elapsedEnd, CU_EVENT_DEFAULT));
             ok(fn_cuEventCreate(&inputEnd, CU_EVENT_DEFAULT));
@@ -998,12 +1034,20 @@ struct Session {
     };
 
 #if defined(CHI_CUDNN9)
+    string dnnKey(const string &name, int batches) {
+        if (batches == 4) {
+            return name + ".batch4";
+        }
+        return name;
+    }
+
     void planDnn(const string &name, Image in, int ow, int oh, int stride) {
-        if (dnnPlans.contains(name)) {
+        string key = dnnKey(name, in.n);
+        if (dnnPlans.contains(key)) {
             return;
         }
         auto &layer = layers.at(name);
-        auto &plan = dnnPlans[name];
+        auto &plan = dnnPlans[key];
         plan.transpose = stride == -2;
         dnnOk(fn_cudnnCreateTensorDescriptor(&plan.input));
         dnnOk(fn_cudnnCreateTensorDescriptor(&plan.output));
@@ -1039,7 +1083,9 @@ struct Session {
                 }
             }
         }
-        layer.dnnWeights = alloc(weights.size() * sizeof(HALF), weights.data());
+        if (!layer.dnnWeights) {
+            layer.dnnWeights = alloc(weights.size() * sizeof(HALF), weights.data());
+        }
         int found = 0;
         bool selected = false;
         if (plan.transpose) {
@@ -1075,8 +1121,8 @@ struct Session {
         dnnWorkspaceBytes = (std::max)(dnnWorkspaceBytes, plan.workspace);
     }
 
-    void executeDnn(const string &name, Ptr input, Ptr output) {
-        auto &plan = dnnPlans.at(name);
+    void executeDnn(const string &name, Ptr input, Ptr output, int batches) {
+        auto &plan = dnnPlans.at(dnnKey(name, batches));
         auto &layer = layers.at(name);
         float alpha = 1, beta = 0;
         if (plan.transpose) {
@@ -1114,7 +1160,7 @@ struct Session {
             if (planning) {
                 planDnn(name, in, w, h, stride);
             } else {
-                executeDnn(name, in.ptr, target);
+                executeDnn(name, in.ptr, target, in.n);
                 run("conv_finish", count, target, l.bias, in.ptr, count, l.co, residual, slope);
             }
             return {target, in.n, w, h, l.co};
@@ -1135,6 +1181,13 @@ struct Session {
         if (!p.sr.empty()) {
             capacity = (std::max)(capacity, n * p.srInfo.at("channels").get<int>());
             capacity = (std::max)(capacity, n * 12);
+        }
+        if (p.srBatch == 4) {
+            capacity = (std::max)(capacity, 4 * n * 32);
+        }
+        if (offlineProfile) {
+            ok(fn_cuMemHostAlloc(&profileInput, size_t(8) * n, 0));
+            ok(fn_cuMemHostAlloc(&profileOutput, size_t(16) * n * p.factor, 0));
         }
         for (auto &v : scratch) {
             v = alloc(2 * capacity);
@@ -1178,6 +1231,9 @@ struct Session {
             } else {
                 interpolate();
             }
+            if (p.srBatch == 4) {
+                upscale(raw + 4 * n, out[p.factor - 1]);
+            }
             planning = false;
             if (dnnWorkspaceBytes) {
                 dnnWorkspace = alloc(dnnWorkspaceBytes);
@@ -1190,6 +1246,9 @@ struct Session {
                 upscale(raw, slots[0]);
             } else {
                 interpolate();
+            }
+            if (p.srBatch == 4) {
+                upscale(raw + 4 * n, out[p.factor - 1]);
             }
             ok(fn_cuStreamSynchronize(stream));
         }
@@ -1233,6 +1292,22 @@ struct Session {
         run("sr_output", 4 * n, src, x.ptr, dst);
     }
 
+    void upscaleBatch() {
+        int n = p.w * p.h;
+        Ptr src[4] = {low[0], low[1], low[2], raw + 4 * n};
+        for (int i = 0; i < 4; ++i) {
+            run("sr_input", n, src[i], scratch[0] + size_t(i) * n * 8);
+        }
+        auto x = conv("head", {scratch[0], 4, p.w, p.h, 4}, 1, .1f);
+        for (int j = 0; j < p.srInfo.at("residual_layers").get<int>(); ++j) {
+            x = conv("layers." + to_string(j), x, 1, .1f);
+        }
+        x = conv("tail", x, 1, 0);
+        for (int i = 0; i < 4; ++i) {
+            run("sr_output", 4 * n, src[i], x.ptr + size_t(i) * n * 24, out[i]);
+        }
+    }
+
     void interpolate() {
         int n = p.w * p.h, m = p.grid.w * p.grid.h;
         recordGraph(composeStart);
@@ -1259,10 +1334,14 @@ struct Session {
         recordGraph(composeEnd);
         if (p.scale == 2) {
             recordGraph(srStart);
-            for (int i = 0; i < p.factor - 1; ++i) {
-                upscale(low[i], out[i]);
+            if (p.srBatch == 4) {
+                upscaleBatch();
+            } else {
+                for (int i = 0; i < p.factor - 1; ++i) {
+                    upscale(low[i], out[i]);
+                }
+                upscale(raw + 4 * n, out[p.factor - 1]);
             }
-            upscale(raw + 4 * n, out[p.factor - 1]);
             recordGraph(srEnd);
         }
     }
@@ -1388,14 +1467,72 @@ struct Session {
         }
     }
 
-    void pair(int left, bool reset, const string &bytes, string &result) {
+    void pair(int left, bool reset, const string &bytes, string &result, bool endpointOnly = false) {
         int n = p.w * p.h;
-        ok(fn_cuMemcpyHtoD(raw, bytes.data(), bytes.size()));
-        enqueue(left, reset);
-        ok(fn_cuStreamSynchronize(stream));
+        double begin = hostTime(), buildBefore = graphBuildMs;
+        double inputHost = 0, enqueueHost = 0, syncHost = 0, outputHost = 0;
+        if (offlineProfile) {
+            double start = hostTime();
+            memcpy(profileInput, bytes.data(), bytes.size());
+            inputHost = hostTime() - start;
+            record(elapsedStart);
+            ok(fn_cuMemcpyHtoDAsync(raw, profileInput, bytes.size(), stream));
+            record(inputEnd);
+        } else {
+            ok(fn_cuMemcpyHtoD(raw, bytes.data(), bytes.size()));
+        }
+        double enqueueBegin = hostTime();
+        if (endpointOnly) {
+            endpoint(left);
+        } else {
+            enqueue(left, reset);
+        }
+        enqueueHost = hostTime() - enqueueBegin;
         int size = n * 4 * p.scale * p.scale;
-        for (size_t j = 0; j < result.size() / size; ++j) {
-            ok(fn_cuMemcpyDtoH(result.data() + j * size, out[j], size));
+        int first = 0;
+        if (endpointOnly) {
+            first = p.factor - 1;
+        }
+        if (offlineProfile) {
+            record(inferenceEnd);
+            for (size_t j = 0; j < result.size() / size; ++j) {
+                ok(fn_cuMemcpyDtoHAsync(static_cast<char *>(profileOutput) + j * size,
+                    out[first + j], size, stream));
+            }
+            record(elapsedEnd);
+        }
+        double syncBegin = hostTime();
+        ok(fn_cuStreamSynchronize(stream));
+        syncHost = hostTime() - syncBegin;
+        double outputBegin = hostTime();
+        if (offlineProfile) {
+            memcpy(result.data(), profileOutput, result.size());
+        } else {
+            for (size_t j = 0; j < result.size() / size; ++j) {
+                ok(fn_cuMemcpyDtoH(result.data() + j * size, out[first + j], size));
+            }
+        }
+        outputHost = hostTime() - outputBegin;
+        if (offlineProfile) {
+            double fg = 0;
+            if (!endpointOnly) {
+                fg = gpuTime(flowStart, flowEnd) + gpuTime(composeStart, composeEnd);
+            }
+            profileSample = {{"cuda_event_timing_valid", true}, {"endpoint_only", endpointOnly},
+                {"first_output_slot", first}, {"output_slots", result.size() / size},
+                {"input_copy_gpu_ms", gpuTime(elapsedStart, inputEnd)},
+                {"inference_event_interval_ms", gpuTime(inputEnd, inferenceEnd)},
+                {"output_copy_gpu_ms", gpuTime(inferenceEnd, elapsedEnd)},
+                {"cuda_event_interval_ms", gpuTime(elapsedStart, elapsedEnd)},
+                {"fg_gpu_ms", fg}, {"sr_gpu_ms", gpuTime(srStart, srEnd)},
+                {"host_input_staging_ms", inputHost}, {"host_enqueue_ms", enqueueHost},
+                {"host_sync_ms", syncHost}, {"host_output_staging_ms", outputHost},
+                {"host_graph_build_ms", graphBuildMs - buildBefore},
+                {"host_pair_ms", hostTime() - begin}, {"left", left}, {"reset", reset},
+                {"gpu_scope", "CUDA stream events; FG=flow+compose; SR=all four upscales or N1 endpoint"},
+                {"interval_scope", "copy events use pinned staging; cold total/inference intervals can include host graph construction gap"},
+                {"host_scope", "pair only; excludes init, reserve, pipe I/O, JSON, capture, interop and presentation"},
+                {"dispatch", p.key}};
         }
     }
 
@@ -2155,6 +2292,16 @@ int chihayaCudaHost() {
         auto q = header();
         auto p = prepare(q);
         fs::path diagnosticDirectory;
+        fs::path profileDirectory;
+        if (q.contains("profile_directory")) {
+            check(p.srBatch == 4, "offline profile requires explicit SR batch candidate");
+            check(q.at("profile_directory").is_string(), "profile directory type");
+            string name = q.at("profile_directory");
+            check(!name.empty(), "profile directory empty");
+            profileDirectory = fs::path(std::u8string(name.begin(), name.end()));
+            check(profileDirectory.is_absolute(), "profile directory must be absolute");
+            check(!fs::exists(profileDirectory), "profile directory already exists");
+        }
         if (q.contains("diagnostic_directory")) {
             check(q.at("diagnostic_directory").is_string(), "diagnostic directory type");
             string name = q.at("diagnostic_directory");
@@ -2177,6 +2324,7 @@ int chihayaCudaHost() {
         }
 #if defined(CHI_CUDA12)
         Session s(p);
+        s.offlineProfile = !profileDirectory.empty();
         const auto &device = q.at("device");
         check(device.is_number_integer() && device >= 0 && device < INT_MAX, "CUDA ordinal");
         s.init(device.get<int>());
@@ -2193,6 +2341,10 @@ int chihayaCudaHost() {
         if (!diagnosticDirectory.empty()) {
             check(fs::create_directories(diagnosticDirectory), "diagnostic directory create");
         }
+        int profileIndex = 0;
+        if (!profileDirectory.empty()) {
+            check(fs::create_directories(profileDirectory), "profile directory create");
+        }
         while (std::cin.peek() != EOF) {
             auto pair = header();
             if (pair.value("cut", false)) {
@@ -2201,8 +2353,31 @@ int chihayaCudaHost() {
             }
             const auto &left = pair.at("left");
             check(left.is_number_integer() && left >= 0 && left < INT_MAX, "frame index");
+            auto endpoint = pair.value("endpoint_only", Json(false));
+            check(endpoint.is_boolean(), "offline endpoint type");
+            bool endpointOnly = endpoint.get<bool>();
+            if (endpointOnly) {
+                check(p.srBatch == 4, "offline endpoint requires SR batch candidate");
+                output.resize(size_t(bytes) * p.scale * p.scale);
+            } else {
+                output.resize(size_t(count) * bytes * p.scale * p.scale);
+            }
             check(bool(std::cin.read(input.data(), input.size())), "truncated RGBA8 pair");
-            s.pair(left.get<int>(), pair.at("reset").get<bool>(), input, output);
+            s.pair(left.get<int>(), pair.at("reset").get<bool>(), input, output, endpointOnly);
+            if (!profileDirectory.empty()) {
+                auto sample = s.profileSample;
+                sample["input_sha256"] = sha256(input);
+                sample["output_sha256"] = sha256(output);
+                sample["actual_sr_batch"] = p.srBatch;
+                if (endpointOnly) {
+                    sample["actual_sr_batch"] = 1;
+                }
+                std::ofstream report(profileDirectory / ("pair-" + to_string(profileIndex) + ".json"),
+                    std::ios::binary);
+                string text = sample.dump(2);
+                check(bool(report.write(text.data(), text.size())), "offline profile write");
+                ++profileIndex;
+            }
             if (!diagnosticDirectory.empty()) {
                 s.diagnostic(diagnosticDirectory, diagnosticIndex, left.get<int>(),
                     pair.at("reset").get<bool>(), input, output);
