@@ -1823,7 +1823,12 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
             frames, generated, now - started, cudaWall, std::move(dispatch));
         // WGC 的合成时间可能领先取帧时的 QPC，保留有符号差值以便区分两种口径。
-        report["capture_age_ms"] = received - cap.pts;
+        report["capture_age_ms"] = begin - cap.pts;
+        report["raw_pts_ms"] = cap.pts;
+        report["capture_dequeue_qpc_ms"] = received;
+        report["processing_start_qpc_ms"] = begin;
+        report["present_return_qpc_ms"] = presented;
+        report["capture_timestamp_valid"] = cap.pts <= received;
         report["receive_to_present_ms"] = presented - received;
         report["latency_scope"] = "next() return to final Present return, QPC";
         report["capture_interval_ms"] = dt;
