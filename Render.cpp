@@ -1539,7 +1539,7 @@ struct RtPipelineBank {
     int state = 0;
     uint64_t sequence = 0, epoch = 0;
     bool pair = false;
-    double pts = 0, received = 0, begin = 0, ready = 0, due = 0, period = 0;
+    double pts = 0, received = 0, begin = 0, ready = 0, due = 0, originalDue = 0, period = 0;
     Json dispatch;
 };
 
@@ -1645,9 +1645,12 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     double lastPts = 0, resumeAfter = 0, anchorPts = 0, anchorDue = 0;
     double started = milliseconds();
     double firstSubmit = 0, firstReturn = 0;
+    double firstPrepare = 0, prepareEnter = 0, prepareReady = 0;
+    int preparedBank = -1, preparedSlot = -1;
     std::deque<double> intervals;
     ChihayaPresentTimes times;
     Json slots = Json::array();
+    Json firstGroup;
     RECT client{};
     GetClientRect(hwnd, &client);
     auto retire = [&](int index) {
@@ -1730,6 +1733,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         retire(active);
                         active = -1;
                     }
+                    preparedBank = preparedSlot = -1;
+                    firstGroup = nullptr;
                     {
                         std::lock_guard lock(mutex);
                         for (auto &bank : banks) {
@@ -1788,6 +1793,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                     slots = Json::array();
                     firstSubmit = firstReturn = 0;
+                    firstPrepare = 0;
+                    preparedBank = preparedSlot = -1;
                 }
             }
             if (active >= 0) {
@@ -1816,14 +1823,33 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         {"anchor_due_qpc_ms", anchorDue}, {"guard_submit_due_qpc_ms", earliest},
                         {"guard_delay_ms", earliest - due}, {"phase_deadline_qpc_ms", due + step},
                         {"qpc_ms", now}});
+                    if (preparedBank == active && preparedSlot == slot) {
+                        slots.back()["render_prepare_enter_qpc_ms"] = prepareEnter;
+                        slots.back()["render_prepare_ready_qpc_ms"] = prepareReady;
+                    }
+                    // 准备后的槽仍归 active bank，整组退役查询完成前不能复用其纹理。
+                    preparedBank = preparedSlot = -1;
                     ++expired;
                     ++slot;
                     continue;
                 }
-                if (now >= earliest && !host.pause && !stop.stop_requested()) {
-                    double enter = milliseconds();
+                if (preparedBank != active || preparedSlot != slot) {
+                    if (host.pause || stop.stop_requested()) {
+                        continue;
+                    }
+                    prepareEnter = milliseconds();
+                    preparedBank = active;
+                    preparedSlot = slot;
                     renderer.input(bank.output[slot].texture.get());
                     renderer.output(false, overlay, hwnd, host.hide);
+                    prepareReady = milliseconds();
+                    if (firstPrepare == 0) {
+                        firstPrepare = prepareEnter;
+                    }
+                    continue;
+                }
+                if (now >= earliest && !host.pause && !stop.stop_requested()) {
+                    double enter = milliseconds();
                     UINT flags = 0;
                     if (desc.Flags) {
                         flags = DXGI_PRESENT_ALLOW_TEARING;
@@ -1832,7 +1858,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
                     double returned = milliseconds();
                     if (firstSubmit == 0) {
-                        firstSubmit = enter;
+                        firstSubmit = presentEnter;
                         firstReturn = returned;
                     }
                     Json event{{"event", "present"}, {"slot", slot}, {"phase", (slot + 1.) / 4},
@@ -1840,6 +1866,9 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         {"anchor_due_qpc_ms", anchorDue}, {"guard_submit_due_qpc_ms", earliest},
                         {"guard_delay_ms", earliest - due}, {"minimum_return_step_ms", step},
                         {"guard_late_submit_ms", enter - earliest},
+                        {"render_prepare_enter_qpc_ms", prepareEnter},
+                        {"render_prepare_ready_qpc_ms", prepareReady},
+                        {"present_submit_qpc_ms", presentEnter},
                         {"present_enter_qpc_ms", presentEnter}, {"present_return_qpc_ms", returned},
                         {"late_submit_ms", enter - due}, {"previous_return_gap_ms", nullptr}};
                     if (times.last > 0) {
@@ -1847,6 +1876,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                     times.record(returned, step);
                     slots.push_back(std::move(event));
+                    preparedBank = preparedSlot = -1;
                     if (slot < 3) {
                         ++generated;
                     }
@@ -1863,11 +1893,16 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         report["pipeline_capture_epoch_start_qpc_ms"] = resumeAfter;
                         report["pipeline_epoch"] = epoch;
                         report["pipeline_sequence"] = bank.sequence;
+                        report["pipeline_original_anchor_due_qpc_ms"] = bank.originalDue;
+                        report["pipeline_receive_floor_due_qpc_ms"] = bank.received + bank.period;
+                        report["pipeline_receive_floor_offset_ms"] = bank.due - bank.originalDue;
                         report["pipeline_H_target_ms"] = bank.due - bank.received;
+                        report["pipeline_H_original_target_ms"] = bank.originalDue - bank.received;
+                        report["pipeline_first_render_prepare_qpc_ms"] = firstPrepare;
                         report["pipeline_H_actual_submit_ms"] = firstSubmit - bank.received;
                         report["pipeline_H_actual_return_ms"] = firstReturn - bank.received;
                         report["pipeline_capture_to_first_return_ms"] = firstReturn - bank.pts;
-                        report["pipeline_H_scope"] = "capture dequeue to first scheduled phase; endpoint is H+3*step";
+                        report["pipeline_H_scope"] = "capture dequeue to first Present submit/return; render preparation is separate; endpoint target is H+3*step";
                         report["raw_pts_ms"] = bank.pts;
                         report["capture_dequeue_qpc_ms"] = bank.received;
                         report["capture_timestamp_valid"] = bank.pts <= bank.received;
@@ -1878,6 +1913,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         report["pipeline_queue_ms"] = bank.begin - bank.received;
                         report["pipeline_ready_margin_ms"] = bank.due - bank.ready;
                         report["pipeline_endpoint_anchor_delay_ms"] = returned - (bank.due + 3 * step);
+                        report["pipeline_endpoint_original_anchor_delay_ms"] = returned - (bank.originalDue + 3 * step);
                         report["capture_skipped"] = skipped;
                         report["pair_valid"] = bank.pair;
                         report["present_intervals"] = times.stats();
@@ -1897,16 +1933,50 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                                 selectedPhases.push_back(event.at("phase"));
                             }
                         }
-                        report["presentation_schedule"] = {{"slots", slots}, {"policy", "pipeline_fixed_source_anchor"},
+                        report["presentation_schedule"] = {{"slots", slots}, {"policy", "pipeline_source_anchor_receive_floor"},
                             {"cadence_guard", "each_slot_after_previous_return_plus_step"},
                             {"expected_phases", expectedPhases}, {"selected_phases", selectedPhases},
                             {"deadline_qpc_ms", bank.due + 3 * step}, {"ready_qpc_ms", bank.ready}};
+                        if (firstGroup.is_null()) {
+                            firstGroup = {{"epoch", epoch}, {"sequence", bank.sequence}, {"pair_valid", bank.pair},
+                                {"source_qpc_ms", bank.pts}, {"received_qpc_ms", bank.received},
+                                {"begin_qpc_ms", bank.begin}, {"ready_qpc_ms", bank.ready},
+                                {"render_prepare_qpc_ms", firstPrepare}, {"present_submit_qpc_ms", firstSubmit},
+                                {"first_return_qpc_ms", firstReturn}, {"endpoint_return_qpc_ms", returned},
+                                {"initialization_begin_qpc_ms", initializationBegin}, {"initialized_qpc_ms", initializedAt},
+                                {"receive_after_initialized_ms", bank.received - initializedAt},
+                                {"begin_after_initialized_ms", bank.begin - initializedAt},
+                                {"ready_after_initialized_ms", bank.ready - initializedAt},
+                                {"submit_after_initialized_ms", firstSubmit - initializedAt},
+                                {"return_after_initialized_ms", firstReturn - initializedAt},
+                                {"endpoint_return_after_initialized_ms", returned - initializedAt},
+                                {"epoch_capture_start_qpc_ms", resumeAfter}, {"period_ms", bank.period},
+                                {"original_anchor_due_qpc_ms", bank.originalDue}, {"effective_due_qpc_ms", bank.due},
+                                {"receive_floor_offset_ms", bank.due - bank.originalDue}, {"slots", slots}};
+                        }
+                        report["pipeline_first_group"] = firstGroup;
                         chihayaStats(d, overlay, c, 2, report, intervals);
                         publish(host, std::move(report));
                         clip.update(hwnd, output, c, overlay, q.width * q.scale, q.height * q.scale);
                         retire(active);
                         active = -1;
                     }
+                }
+            }
+            if (active >= 0) {
+                auto &bank = banks[active];
+                double step = bank.period / 4;
+                double due = bank.due + slot * step;
+                if (!bank.pair) {
+                    due = bank.ready;
+                }
+                if (times.last > 0) {
+                    due = std::max(due, times.last + step);
+                }
+                double remaining = due - milliseconds();
+                if (remaining <= 2) {
+                    waitMs(timer.get(), std::min(2., remaining));
+                    continue;
                 }
             }
             int free = -1;
@@ -1958,6 +2028,10 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 bank.due = received;
                 if (pair) {
                     bank.due = anchorDue + cap.pts - anchorPts;
+                }
+                bank.originalDue = bank.due;
+                if (pair) {
+                    bank.due = std::max(bank.originalDue, received + period);
                 }
                 bank.sequence = sequence++;
                 bank.epoch = epoch;
