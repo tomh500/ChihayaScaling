@@ -1399,6 +1399,57 @@ struct Session {
         }
     }
 
+    void diagnostic(const fs::path &directory, int index, int left, bool reset,
+                    const string &input, const string &output) {
+        auto target = directory / ("pair-" + to_string(index));
+        check(fs::create_directory(target), "diagnostic pair directory already exists");
+        Json entries = Json::array();
+        auto save = [&](const string &name, const string &bytes, const Json &shape,
+                        const string &type, const string &layout, const string &stage) {
+            std::ofstream file(target / (name + ".bin"), std::ios::binary);
+            check(bool(file.write(bytes.data(), bytes.size())), "diagnostic write " + name);
+            entries.push_back({{"name", name}, {"file", name + ".bin"}, {"shape", shape},
+                {"dtype", type}, {"layout", layout}, {"stage", stage},
+                {"bytes", bytes.size()}, {"sha256", sha256(bytes)}});
+        };
+        auto device = [&](const string &name, Ptr pointer, size_t bytes, const Json &shape,
+                          const string &type, const string &layout, const string &stage) {
+            string data(bytes, '\0');
+            ok(fn_cuMemcpyDtoH(data.data(), pointer, bytes));
+            save(name, data, shape, type, layout, stage);
+        };
+        int w = p.w, h = p.h, gw = p.grid.w, gh = p.grid.h;
+        save("input", input, {2, h, w, 4}, "uint8", "NHWC RGBA", "source pair");
+        device("flow", field, size_t(gw) * gh * 16, {gh, gw, 4}, "float32-le", "HWC",
+            "motion output before compose");
+        device("mask", mask, size_t(gw) * gh * 4, {gh, gw}, "float32-le", "HW",
+            "motion output before compose");
+        if (p.factor == 4) {
+            device("quarter-flow", uv, size_t(gw) * gh * 32, {2, gh, gw, 4}, "float32-le",
+                "NHWC", "quarter head output before compose");
+            device("quarter-mask", alpha, size_t(gw) * gh * 8, {2, gh, gw}, "float32-le",
+                "NHW", "quarter head output before compose");
+        }
+        if (high) {
+            device("sr-left", slots[1 - slot], size_t(w) * h * 16, {2 * h, 2 * w, 4},
+                "uint8", "HWC RGBA", "SR endpoint before compose; cached when continuous");
+            device("sr-right", slots[slot], size_t(w) * h * 16, {2 * h, 2 * w, 4},
+                "uint8", "HWC RGBA", "SR endpoint before compose");
+        }
+        int size = w * h * p.scale * p.scale * 4;
+        for (size_t j = 0; j < output.size() / size; ++j) {
+            save("phase-" + to_string(j), output.substr(j * size, size),
+                {h * p.scale, w * p.scale, 4}, "uint8", "HWC RGBA", "final output slot");
+        }
+        Json metadata = {{"schema", 1}, {"offline_only", true}, {"dispatch", p.key},
+            {"left", left}, {"reset", reset}, {"pair_index", index}, {"files", entries},
+            {"phase_denominator", p.factor}, {"first_phase_numerator", 1},
+            {"performance_measurement", false}};
+        std::ofstream manifest(target / "manifest.json", std::ios::binary);
+        string text = metadata.dump(2);
+        check(bool(manifest.write(text.data(), text.size())), "diagnostic manifest write");
+    }
+
     ImportedImage &importImage(const ChihayaCudaImage &image, int w, int h) {
         check(image.width == w && image.height == h, "interop image dimensions");
         void *key = image.handle;
@@ -2103,6 +2154,23 @@ int chihayaCudaHost() {
         check(_setmode(_fileno(stdin), _O_BINARY) >= 0 && _setmode(_fileno(stdout), _O_BINARY) >= 0, "pipes");
         auto q = header();
         auto p = prepare(q);
+        fs::path diagnosticDirectory;
+        if (q.contains("diagnostic_directory")) {
+            check(q.at("diagnostic_directory").is_string(), "diagnostic directory type");
+            string name = q.at("diagnostic_directory");
+            check(!name.empty(), "diagnostic directory empty");
+            diagnosticDirectory = fs::u8path(name);
+            check(diagnosticDirectory.is_absolute(), "diagnostic directory must be absolute");
+            bool supported = false;
+            if (p.model == "yaoxi" && p.graph == "bolt344" && p.factor == 4 && p.scale == 1) {
+                supported = true;
+            } else if (p.model == "tsuki" && p.graph == "veil875" && p.factor == 2 && p.scale == 2) {
+                supported = true;
+            }
+            check(supported, "diagnostic requires explicit supported Focus graph");
+            check(q.value("sr_weights", string("base")) == "base", "diagnostic exact Focus SR only");
+            check(!fs::exists(diagnosticDirectory), "diagnostic directory already exists");
+        }
         if (q.value("inspect", false)) {
             std::cout << p.key.dump() << std::endl;
             return 0;
@@ -2121,6 +2189,10 @@ int chihayaCudaHost() {
         string input(2 * bytes, '\0'), output(count * bytes * p.scale * p.scale, '\0');
         p.key["output_bytes"] = output.size();
         std::cout << p.key.dump() << std::endl;
+        int diagnosticIndex = 0;
+        if (!diagnosticDirectory.empty()) {
+            check(fs::create_directories(diagnosticDirectory), "diagnostic directory create");
+        }
         while (std::cin.peek() != EOF) {
             auto pair = header();
             if (pair.value("cut", false)) {
@@ -2131,6 +2203,11 @@ int chihayaCudaHost() {
             check(left.is_number_integer() && left >= 0 && left < INT_MAX, "frame index");
             check(bool(std::cin.read(input.data(), input.size())), "truncated RGBA8 pair");
             s.pair(left.get<int>(), pair.at("reset").get<bool>(), input, output);
+            if (!diagnosticDirectory.empty()) {
+                s.diagnostic(diagnosticDirectory, diagnosticIndex, left.get<int>(),
+                    pair.at("reset").get<bool>(), input, output);
+                ++diagnosticIndex;
+            }
             std::cout.write(output.data(), output.size()).flush();
             check(bool(std::cout), "output pipe");
         }
