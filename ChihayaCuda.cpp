@@ -247,6 +247,9 @@ Plan prepare(const Json &q) {
     check(convolution.is_number_integer(), "convolution selection");
     p.convolution = convolution.get<int>();
     check(p.convolution == 0 || p.convolution == 1, "unsupported convolution selection");
+#if !defined(CHI_CUDNN9) || !defined(CHI_CUDA12)
+    check(p.convolution != 1, "requested cuDNN convolution 1 unsupported: matching CUDA/cuDNN SDK not enabled at build time");
+#endif
     p.graph = q.at("graph");
     auto integer = [&](const char *name, int limit) {
         auto &x = q.at(name);
@@ -725,8 +728,7 @@ struct Session {
         check(length > 0 && length < 32768, "cuDNN executable path");
         auto directory = fs::path(exe).parent_path() / "ChihayaCUDA" / "cudnn";
         if (!fs::exists(directory / "cudnn64_9.dll")) {
-            p.key["convolution_fallback_reason"] = "isolated cuDNN 9 runtime not installed";
-            return;
+            throw std::runtime_error("isolated cuDNN 9 runtime not installed");
         }
         // cuDNN入口库会按裸文件名延迟加载子库，先绝对路径持有整组依赖。
         p.key["cudnn_modules"] = Json::array();
@@ -914,9 +916,16 @@ struct Session {
         }
 #if defined(CHI_CUDNN9)
         if (p.convolution == 1) {
-            initDnn();
+            try {
+                initDnn();
+            } catch (const std::exception &e) {
+                throw std::runtime_error("requested cuDNN convolution 1 unavailable: " + string(e.what()));
+            }
         }
 #endif
+        if (p.convolution == 1) {
+            check(dnnEnabled, "requested cuDNN convolution 1 unavailable; scalar fallback is not allowed");
+        }
         if (interop) {
             ok(fn_cuEventCreate(&elapsedStart, CU_EVENT_DEFAULT));
             ok(fn_cuEventCreate(&elapsedEnd, CU_EVENT_DEFAULT));
