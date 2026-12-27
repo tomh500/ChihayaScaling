@@ -16,6 +16,7 @@ struct ChihayaCudaConfig {
     int height = 0;
     int factor = 0;
     int scale = 0;
+    int convolution = 0;
     bool plus = false;
     std::string model;
     std::string graph;
@@ -59,6 +60,7 @@ struct ChihayaCudaInterop;
 bool chihayaCudaAvailable(const std::string &model);
 int chihayaResourcesProbe(const std::string &root);
 int chihayaInactiveSrProbe();
+int chihayaCudaConvolutionProbe();
 
 // 所有调用须在同一渲染线程串行执行。切设备、尺寸、图、模式时销毁重建。
 ChihayaCudaInterop *chihayaCudaCreate(const ChihayaCudaConfig &config, std::string &error);

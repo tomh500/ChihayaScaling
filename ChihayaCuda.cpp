@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <chrono>
+#include <cmath>
 #include <fcntl.h>
 #include <io.h>
 #if defined(CHI_CUDA12)
@@ -17,6 +18,9 @@
 #include <nvrtc.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
+#if defined(CHI_CUDNN9)
+#include <cudnn.h>
+#endif
 #endif
 
 namespace chihaya {
@@ -47,6 +51,7 @@ string verified(const fs::path &path, string hash) {
 
 struct Plan {
     int w = 0, h = 0, factor = 0, scale = 0;
+    int convolution = 0;
     RtGrid grid;
     string model, graph, kernel, source, compose, motion, sr, side;
     Json layers, srInfo, sideInfo, key;
@@ -237,6 +242,10 @@ Plan prepare(const Json &q) {
     check(q.at("standard") == 2147483647 && q.at("standard").is_number_integer(), "Latest only");
     Plan p;
     p.model = q.at("model");
+    auto convolution = q.value("convolution", Json(0));
+    check(convolution.is_number_integer(), "convolution selection");
+    p.convolution = convolution.get<int>();
+    check(p.convolution == 0 || p.convolution == 1, "unsupported convolution selection");
     p.graph = q.at("graph");
     auto integer = [&](const char *name, int limit) {
         auto &x = q.at(name);
@@ -270,7 +279,7 @@ Plan prepare(const Json &q) {
     auto root = fs::path(exe).parent_path() / "ChihayaCUDA";
     p.key = {{"standard", 2147483647}, {"renderer", renderer}, {"backend", "cuda"}, {"model", p.model},
              {"graph", p.graph}, {"input", {p.w, p.h}}, {"factor", p.factor}, {"scale", p.scale},
-             {"precision", "FP16"}, {"interop", false}};
+             {"precision", "FP16"}, {"interop", false}, {"requested_convolution", p.convolution}};
     if (q.at("plus") == false) {
         p.key["plus"] = false;
         selectGraph(p, root);
@@ -329,6 +338,21 @@ extern "C" __global__ void swap_bgra(const uchar4 *in, uchar4 *out, int n) {
     }
     uchar4 x = in[i];
     out[i] = make_uchar4(x.z, x.y, x.x, x.w);
+}
+extern "C" __global__ void conv_finish(half *out, const half *bias, const half *in,
+    int count, int channels, int residual, float slope) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) {
+        return;
+    }
+    half z = __hadd(out[i], bias[i % channels]);
+    if (residual) {
+        z = __hadd(z, in[i]);
+    }
+    if (slope && __half2float(z) < 0) {
+        z = __float2half(__half2float(z) * slope);
+    }
+    out[i] = z;
 }
 extern "C" __global__ void conv(const half *in, const half *weights, const half *bias, half *out,
     int n, int w, int h, int ow, int oh, int ci, int pitch, int co, int k, int stride, int residual, float slope) {
@@ -417,7 +441,21 @@ struct Library {
 struct Layer {
     int ci, co, k;
     Ptr weights, bias;
+    std::vector<HALF> packed;
+    Ptr dnnWeights = 0;
 };
+
+#if defined(CHI_CUDNN9)
+struct DnnPlan {
+    cudnnTensorDescriptor_t input = nullptr, output = nullptr;
+    cudnnFilterDescriptor_t filter = nullptr;
+    cudnnConvolutionDescriptor_t convolution = nullptr;
+    cudnnConvolutionFwdAlgo_t forward = CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM;
+    cudnnConvolutionBwdDataAlgo_t backward = CUDNN_CONVOLUTION_BWD_DATA_ALGO_0;
+    bool transpose = false;
+    size_t workspace = 0;
+};
+#endif
 
 struct Session {
     Plan &p;
@@ -438,6 +476,37 @@ struct Session {
     CUgraphExec endpointReplay[2] = {};
     int graphBuilds = 0;
     double graphBuildMs = 0;
+    bool planning = false;
+    bool graphRecording = false;
+    bool dnnEnabled = false;
+#if defined(CHI_CUDNN9)
+    Library dnnLibrary;
+    DLL_DIRECTORY_COOKIE dnnDirectory = nullptr;
+    cudnnHandle_t dnn = nullptr;
+    std::map<string, DnnPlan> dnnPlans;
+    Ptr dnnWorkspace = 0;
+    size_t dnnWorkspaceBytes = 0;
+#define DNN(name) decltype(&name) fn_##name = nullptr
+    DNN(cudnnGetVersion);
+    DNN(cudnnCreate);
+    DNN(cudnnDestroy);
+    DNN(cudnnSetStream);
+    DNN(cudnnCreateTensorDescriptor);
+    DNN(cudnnSetTensor4dDescriptorEx);
+    DNN(cudnnDestroyTensorDescriptor);
+    DNN(cudnnCreateFilterDescriptor);
+    DNN(cudnnSetFilter4dDescriptor);
+    DNN(cudnnDestroyFilterDescriptor);
+    DNN(cudnnCreateConvolutionDescriptor);
+    DNN(cudnnSetConvolution2dDescriptor);
+    DNN(cudnnSetConvolutionMathType);
+    DNN(cudnnDestroyConvolutionDescriptor);
+    DNN(cudnnGetConvolutionForwardAlgorithm_v7);
+    DNN(cudnnGetConvolutionBackwardDataAlgorithm_v7);
+    DNN(cudnnConvolutionForward);
+    DNN(cudnnConvolutionBackwardData);
+#undef DNN
+#endif
     std::map<string, CUfunction> functions;
     std::map<string, Layer> layers;
     Ptr time = 0, slots[2] = {}, side[4] = {}, scratch[2] = {};
@@ -543,6 +612,28 @@ struct Session {
                         fn_cuGraphExecDestroy(exec);
                     }
                 }
+#if defined(CHI_CUDNN9)
+                for (auto &[name, plan] : dnnPlans) {
+                    if (plan.input) {
+                        fn_cudnnDestroyTensorDescriptor(plan.input);
+                    }
+                    if (plan.output) {
+                        fn_cudnnDestroyTensorDescriptor(plan.output);
+                    }
+                    if (plan.filter) {
+                        fn_cudnnDestroyFilterDescriptor(plan.filter);
+                    }
+                    if (plan.convolution) {
+                        fn_cudnnDestroyConvolutionDescriptor(plan.convolution);
+                    }
+                }
+                if (dnn) {
+                    fn_cudnnDestroy(dnn);
+                }
+                if (dnnDirectory) {
+                    RemoveDllDirectory(dnnDirectory);
+                }
+#endif
                 fn_cuStreamDestroy(stream);
             }
             // 离线宿主独占上下文，销毁时一并释放模块和所有设备内存。
@@ -603,6 +694,58 @@ struct Session {
         return ptr;
     }
 
+#if defined(CHI_CUDNN9)
+    void dnnOk(cudnnStatus_t status) {
+        check(status == CUDNN_STATUS_SUCCESS, "cuDNN " + to_string(int(status)));
+    }
+
+    void initDnn() {
+        wchar_t exe[32768];
+        DWORD length = GetModuleFileNameW(nullptr, exe, 32768);
+        check(length > 0 && length < 32768, "cuDNN executable path");
+        auto directory = fs::path(exe).parent_path() / "ChihayaCUDA" / "cudnn";
+        if (!fs::exists(directory / "cudnn64_9.dll")) {
+            p.key["convolution_fallback_reason"] = "isolated cuDNN 9 runtime not installed";
+            return;
+        }
+        dnnDirectory = AddDllDirectory(directory.c_str());
+        check(dnnDirectory != nullptr, "cuDNN dependency directory");
+        dnnLibrary.dll = LoadLibraryExW((directory / "cudnn64_9.dll").c_str(), nullptr,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        check(dnnLibrary.dll != nullptr, "cuDNN 9 runtime dependencies unavailable");
+#define LOAD_DNN(name) fn_##name = reinterpret_cast<decltype(&name)>(dnnLibrary.get(#name))
+        LOAD_DNN(cudnnGetVersion);
+        LOAD_DNN(cudnnCreate);
+        LOAD_DNN(cudnnDestroy);
+        LOAD_DNN(cudnnSetStream);
+        LOAD_DNN(cudnnCreateTensorDescriptor);
+        LOAD_DNN(cudnnSetTensor4dDescriptorEx);
+        LOAD_DNN(cudnnDestroyTensorDescriptor);
+        LOAD_DNN(cudnnCreateFilterDescriptor);
+        LOAD_DNN(cudnnSetFilter4dDescriptor);
+        LOAD_DNN(cudnnDestroyFilterDescriptor);
+        LOAD_DNN(cudnnCreateConvolutionDescriptor);
+        LOAD_DNN(cudnnSetConvolution2dDescriptor);
+        LOAD_DNN(cudnnSetConvolutionMathType);
+        LOAD_DNN(cudnnDestroyConvolutionDescriptor);
+        LOAD_DNN(cudnnGetConvolutionForwardAlgorithm_v7);
+        LOAD_DNN(cudnnGetConvolutionBackwardDataAlgorithm_v7);
+        LOAD_DNN(cudnnConvolutionForward);
+        LOAD_DNN(cudnnConvolutionBackwardData);
+#undef LOAD_DNN
+        auto version = fn_cudnnGetVersion();
+        check(CUDNN_VERSION == 90701 && version == CUDNN_VERSION, "cuDNN header/runtime must both be 9.7.1");
+        dnnOk(fn_cudnnCreate(&dnn));
+        dnnOk(fn_cudnnSetStream(dnn, stream));
+        dnnEnabled = true;
+        p.key["convolution_backend"] = "cuDNN-NHWC-FP16";
+        p.key["convolution_fallback_reason"] = nullptr;
+        p.key["cudnn_runtime_version"] = version;
+        p.key["cudnn_header_version"] = CUDNN_VERSION;
+        p.key["tensor_core_execution_verified"] = false;
+    }
+#endif
+
     void upload(const Json &list, const string &data, bool sr) {
         for (const auto &[name, l] : list.items()) {
             int k = l.at("shape")[2], a = l.at("w_offset"), b = l.at("b_offset");
@@ -629,6 +772,9 @@ struct Session {
             }
             Ptr mem = alloc(v.size() * 2, v.data());
             layers[name] = {ci, co, k, mem, mem + 2 * n};
+            if (dnnEnabled) {
+                layers[name].packed = std::move(v);
+            }
         }
     }
 
@@ -728,6 +874,16 @@ struct Session {
         ok(fn_cuCtxGetCurrent(&previousCtx));
         ok(fn_cuCtxCreate(&ctx, 0, dev));
         ok(fn_cuStreamCreate(&stream, CU_STREAM_DEFAULT));
+        p.key["convolution_backend"] = "scalar-fp32-fma";
+        p.key["convolution_fallback_reason"] = "scalar convolution explicitly selected";
+        if (p.convolution == 1) {
+            p.key["convolution_fallback_reason"] = "cuDNN SDK not enabled at build time";
+        }
+#if defined(CHI_CUDNN9)
+        if (p.convolution == 1) {
+            initDnn();
+        }
+#endif
         if (interop) {
             ok(fn_cuEventCreate(&elapsedStart, CU_EVENT_DEFAULT));
             ok(fn_cuEventCreate(&elapsedEnd, CU_EVENT_DEFAULT));
@@ -769,8 +925,12 @@ struct Session {
                                 }
                             }
                         }
-                        layers["side" + to_string(j / 2)] = {ci, co, k, alloc(bytes, v.data()),
-                                                             ptr + list[j + 1].at("offset").get<size_t>()};
+                        string name = "side" + to_string(j / 2);
+                        layers[name] = {ci, co, k, alloc(bytes, v.data()),
+                                        ptr + list[j + 1].at("offset").get<size_t>()};
+                        if (dnnEnabled) {
+                            layers[name].packed = std::move(v);
+                        }
                     }
                 } else {
                     check(j < 4, "quarter ABI");
@@ -792,6 +952,9 @@ struct Session {
             }
             ok(fn_cuModuleGetFunction(&fn, mod, name.c_str()));
         }
+        if (planning) {
+            return;
+        }
         void *params[] = {&args...};
         ok(fn_cuLaunchKernel(fn, (count + 255) / 256, 1, 1, 256, 1, 1, 0, stream, params, nullptr));
     }
@@ -800,6 +963,102 @@ struct Session {
         Ptr ptr;
         int n, w, h, c;
     };
+
+#if defined(CHI_CUDNN9)
+    void planDnn(const string &name, Image in, int ow, int oh, int stride) {
+        if (dnnPlans.contains(name)) {
+            return;
+        }
+        auto &layer = layers.at(name);
+        auto &plan = dnnPlans[name];
+        plan.transpose = stride == -2;
+        dnnOk(fn_cudnnCreateTensorDescriptor(&plan.input));
+        dnnOk(fn_cudnnCreateTensorDescriptor(&plan.output));
+        dnnOk(fn_cudnnCreateFilterDescriptor(&plan.filter));
+        dnnOk(fn_cudnnCreateConvolutionDescriptor(&plan.convolution));
+        dnnOk(fn_cudnnSetTensor4dDescriptorEx(plan.input, CUDNN_DATA_HALF, in.n, in.c, in.h, in.w,
+            in.h * in.w * in.c, 1, in.w * in.c, in.c));
+        dnnOk(fn_cudnnSetTensor4dDescriptorEx(plan.output, CUDNN_DATA_HALF, in.n, layer.co, oh, ow,
+            oh * ow * layer.co, 1, ow * layer.co, layer.co));
+        int filterK = layer.co, filterC = in.c, step = stride, pad = layer.k / 2;
+        if (plan.transpose) {
+            filterK = in.c;
+            filterC = layer.co;
+            step = 2;
+            pad = 1;
+        }
+        dnnOk(fn_cudnnSetFilter4dDescriptor(plan.filter, CUDNN_DATA_HALF, CUDNN_TENSOR_NHWC,
+            filterK, filterC, layer.k, layer.k));
+        dnnOk(fn_cudnnSetConvolution2dDescriptor(plan.convolution, pad, pad, step, step, 1, 1,
+            CUDNN_CROSS_CORRELATION, CUDNN_DATA_FLOAT));
+        dnnOk(fn_cudnnSetConvolutionMathType(plan.convolution, CUDNN_TENSOR_OP_MATH_ALLOW_CONVERSION));
+        std::vector<HALF> weights(size_t(layer.co) * in.c * layer.k * layer.k);
+        for (int o = 0; o < layer.co; ++o) {
+            for (int q = 0; q < layer.k * layer.k; ++q) {
+                for (int c = 0; c < layer.ci; ++c) {
+                    size_t source = ((o / 4 * layer.k * layer.k + q) * layer.ci + c / 4 * 4) * 4
+                        + o % 4 * 4 + c % 4;
+                    size_t target = (size_t(o) * layer.k * layer.k + q) * in.c + c;
+                    if (plan.transpose) {
+                        target = (size_t(c) * layer.k * layer.k + q) * layer.co + o;
+                    }
+                    weights[target] = layer.packed[source];
+                }
+            }
+        }
+        layer.dnnWeights = alloc(weights.size() * sizeof(HALF), weights.data());
+        int found = 0;
+        bool selected = false;
+        if (plan.transpose) {
+            cudnnConvolutionBwdDataAlgoPerf_t choices[8] = {};
+            dnnOk(fn_cudnnGetConvolutionBackwardDataAlgorithm_v7(dnn, plan.filter, plan.input,
+                plan.convolution, plan.output, 8, &found, choices));
+            for (int i = 0; i < found; ++i) {
+                if (choices[i].status != CUDNN_STATUS_SUCCESS || choices[i].memory > 128 * 1024 * 1024) {
+                    continue;
+                }
+                plan.backward = choices[i].algo;
+                plan.workspace = choices[i].memory;
+                dnnOk(fn_cudnnSetConvolutionMathType(plan.convolution, choices[i].mathType));
+                selected = true;
+                break;
+            }
+        } else {
+            cudnnConvolutionFwdAlgoPerf_t choices[8] = {};
+            dnnOk(fn_cudnnGetConvolutionForwardAlgorithm_v7(dnn, plan.input, plan.filter,
+                plan.convolution, plan.output, 8, &found, choices));
+            for (int i = 0; i < found; ++i) {
+                if (choices[i].status != CUDNN_STATUS_SUCCESS || choices[i].memory > 128 * 1024 * 1024) {
+                    continue;
+                }
+                plan.forward = choices[i].algo;
+                plan.workspace = choices[i].memory;
+                dnnOk(fn_cudnnSetConvolutionMathType(plan.convolution, choices[i].mathType));
+                selected = true;
+                break;
+            }
+        }
+        check(selected, "cuDNN supported convolution algorithm " + name);
+        dnnWorkspaceBytes = (std::max)(dnnWorkspaceBytes, plan.workspace);
+    }
+
+    void executeDnn(const string &name, Ptr input, Ptr output) {
+        auto &plan = dnnPlans.at(name);
+        auto &layer = layers.at(name);
+        float alpha = 1, beta = 0;
+        if (plan.transpose) {
+            dnnOk(fn_cudnnConvolutionBackwardData(dnn, &alpha, plan.filter,
+                reinterpret_cast<void *>(layer.dnnWeights), plan.input, reinterpret_cast<void *>(input),
+                plan.convolution, plan.backward, reinterpret_cast<void *>(dnnWorkspace), plan.workspace,
+                &beta, plan.output, reinterpret_cast<void *>(output)));
+        } else {
+            dnnOk(fn_cudnnConvolutionForward(dnn, &alpha, plan.input, reinterpret_cast<void *>(input),
+                plan.filter, reinterpret_cast<void *>(layer.dnnWeights), plan.convolution, plan.forward,
+                reinterpret_cast<void *>(dnnWorkspace), plan.workspace, &beta, plan.output,
+                reinterpret_cast<void *>(output)));
+        }
+    }
+#endif
 
     Image conv(const string &name, Image in, int stride, float slope, int residual = 0, Ptr target = 0) {
         auto &l = layers.at(name);
@@ -817,6 +1076,17 @@ struct Session {
         }
         int count = in.n * w * h * l.co;
         check(count <= capacity, "scratch " + name);
+#if defined(CHI_CUDNN9)
+        if (dnnEnabled) {
+            if (planning) {
+                planDnn(name, in, w, h, stride);
+            } else {
+                executeDnn(name, in.ptr, target);
+                run("conv_finish", count, target, l.bias, in.ptr, count, l.co, residual, slope);
+            }
+            return {target, in.n, w, h, l.co};
+        }
+#endif
         run("conv", count / 4, in.ptr, l.weights, l.bias, target, in.n, in.w, in.h, w, h, l.ci, in.c,
             l.co, l.k, stride, residual, slope);
         return {target, in.n, w, h, l.co};
@@ -866,6 +1136,31 @@ struct Session {
                 }
             }
         }
+#if defined(CHI_CUDNN9)
+        if (dnnEnabled) {
+            planning = true;
+            flow();
+            if (high) {
+                upscale(raw, slots[0]);
+            } else {
+                interpolate();
+            }
+            planning = false;
+            if (dnnWorkspaceBytes) {
+                dnnWorkspace = alloc(dnnWorkspaceBytes);
+            }
+            p.key["cudnn_workspace_bytes"] = dnnWorkspaceBytes;
+            p.key["cudnn_convolution_plans"] = dnnPlans.size();
+            // cuDNN 会延迟加载算法模块，必须在捕获外完成第一次执行。
+            flow();
+            if (high) {
+                upscale(raw, slots[0]);
+            } else {
+                interpolate();
+            }
+            ok(fn_cuStreamSynchronize(stream));
+        }
+#endif
     }
 
     void flow() {
@@ -946,7 +1241,7 @@ struct Session {
     }
 
     void recordGraph(CUevent event) {
-        if (event) {
+        if (event && !planning && graphRecording) {
             ok(fn_cuEventRecordWithFlags(event, stream, CU_EVENT_RECORD_EXTERNAL));
         }
     }
@@ -967,6 +1262,7 @@ struct Session {
         int n = p.w * p.h;
         CUgraph graph = nullptr;
         ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+        graphRecording = true;
         try {
             if (high) {
                 recordGraph(srStart);
@@ -988,12 +1284,14 @@ struct Session {
                 interpolate();
             }
         } catch (...) {
+            graphRecording = false;
             fn_cuStreamEndCapture(stream, &graph);
             if (graph) {
                 fn_cuGraphDestroy(graph);
             }
             throw;
         }
+        graphRecording = false;
         ok(fn_cuStreamEndCapture(stream, &graph));
         auto status = fn_cuGraphInstantiateWithFlags(&exec, graph, 0);
         fn_cuGraphDestroy(graph);
@@ -1009,6 +1307,7 @@ struct Session {
                 double begin = hostTime();
                 CUgraph graph = nullptr;
                 ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+                graphRecording = true;
                 try {
                     recordGraph(srStart);
                     Ptr target = out[p.factor - 1];
@@ -1018,12 +1317,14 @@ struct Session {
                     upscale(raw + 4 * p.w * p.h, target);
                     recordGraph(srEnd);
                 } catch (...) {
+                    graphRecording = false;
                     fn_cuStreamEndCapture(stream, &graph);
                     if (graph) {
                         fn_cuGraphDestroy(graph);
                     }
                     throw;
                 }
+                graphRecording = false;
                 ok(fn_cuStreamEndCapture(stream, &graph));
                 auto status = fn_cuGraphInstantiateWithFlags(&exec, graph, 0);
                 fn_cuGraphDestroy(graph);
@@ -1351,6 +1652,128 @@ struct Session {
 };
 #endif
 
+
+#if defined(CHI_CUDA12) && defined(CHI_CUDNN9)
+Json probeConvolution(Session &s, const string &name, int batches, int w, int h, int ci, int pitch,
+    int co, int k, int stride, int residual, float slope) {
+    int ow = w / stride, oh = h / stride;
+    if (stride == -2) {
+        ow = w * 2;
+        oh = h * 2;
+    }
+    size_t inputs = size_t(batches) * w * h * pitch;
+    size_t outputs = size_t(batches) * ow * oh * co;
+    size_t weights = size_t(co) * ci * k * k;
+    std::vector<HALF> input(inputs), packed(weights + co);
+    for (size_t i = 0; i < inputs; ++i) {
+        int value = int((i * 17 + 11) % 101) - 50;
+        input[i] = XMConvertFloatToHalf(float(value) / 97.f);
+    }
+    for (size_t i = 0; i < weights; ++i) {
+        int value = int((i * 13 + 7) % 43) - 21;
+        packed[i] = XMConvertFloatToHalf(float(value) / 251.f);
+    }
+    for (int i = 0; i < co; ++i) {
+        packed[weights + i] = XMConvertFloatToHalf(float(i - co / 2) / 107.f);
+    }
+    Ptr in = s.alloc(inputs * 2, input.data());
+    Ptr scalar = s.alloc(outputs * 2), candidate = s.alloc(outputs * 2);
+    Ptr weight = s.alloc(packed.size() * 2, packed.data());
+    s.layers[name] = {ci, co, k, weight, weight + weights * 2};
+    s.layers[name].packed = packed;
+    Session::Image image = {in, batches, w, h, pitch};
+    s.planDnn(name, image, ow, oh, stride);
+    s.dnnEnabled = false;
+    s.conv(name, image, stride, slope, residual, scalar);
+    s.dnnEnabled = true;
+    s.conv(name, image, stride, slope, residual, candidate);
+    ok(s.fn_cuStreamSynchronize(s.stream));
+    std::vector<HALF> legacy(outputs), actual(outputs);
+    ok(s.fn_cuMemcpyDtoH(legacy.data(), scalar, outputs * 2));
+    ok(s.fn_cuMemcpyDtoH(actual.data(), candidate, outputs * 2));
+    double maxLegacy = 0, maxReference = 0, squared = 0;
+    size_t failures = 0;
+    for (int b = 0; b < batches; ++b) {
+        for (int y = 0; y < oh; ++y) {
+            for (int x = 0; x < ow; ++x) {
+                for (int o = 0; o < co; ++o) {
+                    double sum = 0;
+                    for (int ky = 0; ky < k; ++ky) {
+                        int v = y * stride + ky - k / 2;
+                        if (stride == -2) {
+                            v = y + 1 - ky;
+                            if (v % 2 != 0) {
+                                continue;
+                            }
+                            v /= 2;
+                        }
+                        if (v < 0 || v >= h) {
+                            continue;
+                        }
+                        for (int kx = 0; kx < k; ++kx) {
+                            int u = x * stride + kx - k / 2;
+                            if (stride == -2) {
+                                u = x + 1 - kx;
+                                if (u % 2 != 0) {
+                                    continue;
+                                }
+                                u /= 2;
+                            }
+                            if (u < 0 || u >= w) {
+                                continue;
+                            }
+                            for (int c = 0; c < ci; ++c) {
+                                size_t a = ((size_t(b) * h + v) * w + u) * pitch + c;
+                                size_t f = ((size_t(o / 4) * k * k + ky * k + kx) * ci + c / 4 * 4) * 4
+                                    + o % 4 * 4 + c % 4;
+                                sum += double(XMConvertHalfToFloat(input[a])) * XMConvertHalfToFloat(packed[f]);
+                            }
+                        }
+                    }
+                    size_t index = ((size_t(b) * oh + y) * ow + x) * co + o;
+                    HALF value = XMConvertFloatToHalf(float(sum + XMConvertHalfToFloat(packed[weights + o])));
+                    if (residual) {
+                        value = XMConvertFloatToHalf(XMConvertHalfToFloat(value) + XMConvertHalfToFloat(input[index]));
+                    }
+                    if (slope != 0 && XMConvertHalfToFloat(value) < 0) {
+                        value = XMConvertFloatToHalf(XMConvertHalfToFloat(value) * slope);
+                    }
+                    double expected = XMConvertHalfToFloat(value);
+                    double result = XMConvertHalfToFloat(actual[index]);
+                    double error = std::abs(result - expected);
+                    maxReference = (std::max)(maxReference, error);
+                    maxLegacy = (std::max)(maxLegacy, std::abs(result - XMConvertHalfToFloat(legacy[index])));
+                    squared += error * error;
+                    if (!std::isfinite(result) || error > .003 + .003 * std::abs(expected)) {
+                        ++failures;
+                    }
+                }
+            }
+        }
+    }
+    // 新卷积路径需同时能被图捕获；不执行任何历史帧向量。
+    ok(s.fn_cuStreamBeginCapture(s.stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+    s.conv(name, image, stride, slope, residual, candidate);
+    CUgraph graph = nullptr;
+    ok(s.fn_cuStreamEndCapture(s.stream, &graph));
+    CUgraphExec executable = nullptr;
+    ok(s.fn_cuGraphInstantiateWithFlags(&executable, graph, 0));
+    ok(s.fn_cuGraphDestroy(graph));
+    ok(s.fn_cuGraphLaunch(executable, s.stream));
+    ok(s.fn_cuStreamSynchronize(s.stream));
+    std::vector<HALF> captured(outputs);
+    ok(s.fn_cuMemcpyDtoH(captured.data(), candidate, outputs * 2));
+    ok(s.fn_cuGraphExecDestroy(executable));
+    bool captureEqual = captured == actual;
+    return {{"case", name}, {"input_nhwc", {batches, h, w, pitch}}, {"weight_ci", ci},
+        {"output_channels", co}, {"kernel", k}, {"stride", stride}, {"residual", residual},
+        {"slope", slope}, {"elements", outputs}, {"max_absolute_vs_scalar", maxLegacy},
+        {"max_absolute_vs_double_reference", maxReference}, {"rms_vs_double_reference", std::sqrt(squared / outputs)},
+        {"absolute_tolerance", .003}, {"relative_tolerance", .003}, {"failed_elements", failures},
+        {"graph_capture_equal", captureEqual}, {"ok", failures == 0 && captureEqual}};
+}
+#endif
+
 Json header() {
     char line[4096];
     check(bool(std::cin.getline(line, sizeof(line))), "invalid host header");
@@ -1505,7 +1928,8 @@ ChihayaCudaInterop *chihayaCudaCreate(const ChihayaCudaConfig &config, std::stri
         Json request = {{"standard", config.standard}, {"width", config.width}, {"height", config.height},
                         {"factor", config.factor}, {"scale", config.scale}, {"model", config.model},
                         {"graph", graph}, {"plus", config.plus}, {"renderer", config.renderer},
-                        {"backend", config.backend}, {"surface", "SDR RGBA8"}, {"sr_weights", config.srWeights}};
+                        {"backend", config.backend}, {"surface", "SDR RGBA8"}, {"sr_weights", config.srWeights},
+                        {"convolution", config.convolution}};
         result->plan = prepare(request);
 #if defined(CHI_CUDA12)
         auto &p = result->plan;
@@ -1589,6 +2013,55 @@ bool chihayaCudaProcess(ChihayaCudaInterop *session,
         chihayaCudaReset(session);
         error = e.what();
         return false;
+    }
+}
+
+
+int chihayaCudaConvolutionProbe() {
+    try {
+#if defined(CHI_CUDA12) && defined(CHI_CUDNN9)
+        Plan p;
+        p.w = 32;
+        p.h = 32;
+        p.factor = 2;
+        p.scale = 1;
+        p.grid.w = 32;
+        p.grid.h = 32;
+        p.grid.stride = 1;
+        p.convolution = 1;
+        p.source = "#include <cuda_fp16.h>\n";
+        Session s(p);
+        s.init(0);
+        check(s.dnnEnabled, "matching isolated cuDNN 9.7.1 runtime unavailable");
+        s.capacity = 65536;
+        s.dnnWorkspace = s.alloc(128 * 1024 * 1024);
+        Json cases = Json::array();
+        cases.push_back(probeConvolution(s, "odd-forward", 1, 9, 7, 8, 8, 12, 3, 1, 0, 0));
+        cases.push_back(probeConvolution(s, "padded-28-of-32", 1, 8, 6, 28, 32, 8, 3, 2, 0, .2f));
+        cases.push_back(probeConvolution(s, "transpose-four", 1, 5, 3, 8, 8, 4, 4, -2, 0, 0));
+        cases.push_back(probeConvolution(s, "residual-slope", 1, 7, 5, 8, 8, 8, 3, 1, 1, .2f));
+        cases.push_back(probeConvolution(s, "pointwise", 1, 7, 5, 12, 12, 4, 1, 1, 0, .1f));
+        cases.push_back(probeConvolution(s, "batch-two", 2, 8, 6, 4, 4, 8, 3, 2, 0, .2f));
+        cases.push_back(probeConvolution(s, "transpose-batch-two", 2, 4, 3, 8, 8, 4, 4, -2, 0, .2f));
+        cases.push_back(probeConvolution(s, "sr-twelve", 1, 9, 7, 16, 16, 12, 3, 1, 0, 0));
+        bool passed = true;
+        for (const auto &item : cases) {
+            if (!item.at("ok").get<bool>()) {
+                passed = false;
+            }
+        }
+        std::cout << Json{{"ok", passed}, {"scope", "new synthetic convolution only"},
+            {"dispatch", p.key}, {"cases", cases}, {"historical_vectors_executed", false}}.dump() << std::endl;
+        if (passed) {
+            return 0;
+        }
+        return 1;
+#else
+        throw std::runtime_error("convolution probe requires CUDA 12 and matching cuDNN 9.7.1 SDK");
+#endif
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << std::endl;
+        return 1;
     }
 }
 
