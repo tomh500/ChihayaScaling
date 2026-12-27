@@ -452,7 +452,8 @@ struct Library {
         error = GetLastError();
         check(length > 0 && length < 32768, "cuDNN module path Win32 " + to_string(error));
         check(fs::equivalent(fs::path(actual), path), "cuDNN module path mismatch " + path.string());
-        return fs::path(actual).string();
+        auto utf8 = fs::path(actual).u8string();
+        return string(utf8.begin(), utf8.end());
     }
     FARPROC get(const char *name) {
         auto fn = GetProcAddress(dll, name);
