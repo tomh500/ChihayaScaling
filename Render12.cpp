@@ -15,6 +15,7 @@
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <fstream>
 
 namespace chihaya {
 namespace {
@@ -73,7 +74,28 @@ struct FrayxelDx : Frayxel {
     Texture images[4];
     Pipeline convert;
     bool fullCopy{}, directInput{}, queued{};
+    bool standardCopyCandidate{}, standardCopy{};
     bool midpoint4608{};
+    bool standardHalfReady{};
+    // Standard 的着色器随 DLL 分发。按实测版本和设备选路，热切换沿用同一判断。
+    static bool standardHalfSupported(IDXGIAdapter *adapter) {
+        DXGI_ADAPTER_DESC gpu{};
+        if (!adapter || FAILED(adapter->GetDesc(&gpu)) || gpu.VendorId != 0x10de || gpu.DeviceId != 0x2f04) {
+            return false;
+        }
+        try {
+            std::ifstream file(root() / L"frayxel_d3d12.dll", std::ios::binary | std::ios::ate);
+            if (!file || file.tellg() != std::streampos(273920)) {
+                return false;
+            }
+            std::string bytes(273920, '\0');
+            file.seekg(0);
+            return file.read(bytes.data(), 273920) &&
+                   sha256(bytes) == "C6639F8EF564A52057EE8BF0D8AF476144560F820BF5E4835E4E99CD06FEDE0D";
+        } catch (const std::exception &) {
+            return false;
+        }
+    }
     bool trial{};
     static wchar_t option(const wchar_t *key) {
         wchar_t value[2]{};
@@ -94,7 +116,15 @@ struct FrayxelDx : Frayxel {
             model = "performance";
         }
         if (model == "standard") {
-            return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_STANDARD") == L'5';
+            if (c.fx11 || api12.abiVersion != FXRT_ABI_V1) {
+                return false;
+            }
+            // 只在未指定试验变量时自动选择。显式 0 保留全分辨率光流。
+            constexpr auto key = L"CHIHAYA_FRAY_STANDARD";
+            if (GetEnvironmentVariableW(key, nullptr, 0) != 0) {
+                return option(key) == L'5';
+            }
+            return standardHalfReady && w == 1280 && h == 720 && !c.nativeHdr;
         } else if (model == "performance") {
             // 原版已经使用半分辨率光流，试验仅减少输入复制和同步等待。
             return !c.fx11 && api12.abiVersion == FXRT_ABI_V1 && option(L"CHIHAYA_FRAY_PERFORMANCE") == L'5';
@@ -126,6 +156,15 @@ struct FrayxelDx : Frayxel {
         if (model == "standard") {
             mode = option(L"CHIHAYA_FRAY_STANDARD");
             eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
+            // dev13 Standard 不使用外部权重。6 只改普通模式的纹理转换，保留全分辨率光流。
+            if (mode == L'0' && option(L"CHIHAYA_FRAY_STANDARD_COPY") == L'6' &&
+                eligible && !trial && !c.nativeHdr &&
+                frames[0].w == images[0].w && frames[0].h == images[0].h &&
+                frames[1].w == images[0].w && frames[1].h == images[0].h) {
+                standardCopyCandidate = true;
+                standardCopy = !c.plusOptimizations;
+                return;
+            }
         } else if (model == "performance") {
             mode = option(L"CHIHAYA_FRAY_PERFORMANCE");
             eligible = c.renderer == "dx12" && s12 && api12.abiVersion == FXRT_ABI_V1;
@@ -641,7 +680,7 @@ struct Render12::Data {
         cmd->OMSetRenderTargets(1, &view, FALSE, nullptr);
     }
     void draw(const Pipeline &pipeline, const Texture &src, const Texture &dst, float ratio = 0,
-              bool fullCopy = false) {
+              bool fullCopy = false, D3D12_RESOURCE_STATES after = common) {
         transition(dst.res, common, target);
         if (fullCopy && src.w == dst.w && src.h == dst.h) {
             // copyFrame 逐像素写满颜色与 alpha，无需先清屏或计算黑边。
@@ -662,7 +701,7 @@ struct Render12::Data {
         }
         cmd->SetGraphicsRootDescriptorTable(2, srv(src));
         cmd->DrawInstanced(3, 1, 0, 0);
-        transition(dst.res, target, common);
+        transition(dst.res, target, after);
     }
 };
 
@@ -738,6 +777,10 @@ Render12::Render12(IDXGIFactory2 *factory, IDXGIAdapter *adapter, ID3D11Device *
     a.scale = a.graphics(cfg.scaleShader(), format);
     if (cfg.frayxel) {
         auto &fx = *(a.fx = std::make_unique<FrayxelDx>());
+        if (!cfg.fxAi && !cfg.fxPerformance && !cfg.fx11 && cfg.renderer == "dx12" &&
+            w == 1280 && h == 720 && cfg.factor == 2 && !cfg.hdr && !cfg.nativeHdr && !cfg.fxWide && !cfg.fxPixel) {
+            fx.standardHalfReady = FrayxelDx::standardHalfSupported(adapter);
+        }
         constexpr auto rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
         fx.convert = a.graphics("copyFrame", rgba);
         constexpr int ids[] = {2, 3, 4, 7}; // HDR 与 FlyHigh 图空出的描述符。
@@ -969,6 +1012,7 @@ void Render12::prepareMode(const Config &cfg) {
         a.wait(a.serial);
         auto next = std::make_unique<FrayxelDx>();
         next->convert = a.fx->convert;
+        next->standardHalfReady = a.fx->standardHalfReady;
         for (unsigned i = 0; i < a.fx->factor; ++i) {
             next->images[i] = a.fx->images[i];
         }
@@ -994,6 +1038,9 @@ void Render12::prepareMode(const Config &cfg) {
 void Render12::switchMode() {
     if (data->pendingFx) {
         data->fx = std::move(data->pendingFx);
+    } else if (data->fx && data->fx->standardCopyCandidate) {
+        // 只在帧边界确认切换后更新，准备失败或取消时仍用原路径。
+        data->fx->standardCopy = !data->fx->standardCopy;
     }
     if (data->c.filter == 3 || data->c.filter == 4) {
         std::swap(data->scale, data->alternate);
@@ -1262,11 +1309,16 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
     auto &fx = *a.fx;
     a.retireFrayxel();
     auto *source = &fx.images[0];
+    constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     if (fx.directInput) {
         source = &a.input[a.current];
         if (fx.s12) {
             a.begin();
         }
+    } else if (fx.standardCopy) {
+        // copyFrame 同尺寸覆盖所有像素，随后同一命令列表直接交给 SDK 读取。
+        a.begin();
+        a.draw(fx.convert, a.frame(a.current), fx.images[0], 1, true, read);
     } else {
         a.begin();
         a.draw(fx.convert, a.frame(a.current), fx.images[0], 1, fx.fullCopy);
@@ -1307,8 +1359,9 @@ unsigned Render12::frayxel(double pts, bool reset, double &pair, double &mid) {
         fx.input(in, pts, reset);
         in.commands = a.cmd.get();
         in.current = source->res.get();
-        constexpr auto read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        a.transition(source->res, common, read);
+        if (!fx.standardCopy) {
+            a.transition(source->res, common, read);
+        }
         for (unsigned i = 1; i < fx.factor; ++i) {
             in.outputs[i - 1] = fx.images[i].res.get();
             a.transition(fx.images[i].res, common, uav);
@@ -1369,6 +1422,9 @@ const char *Render12::frayxelInput() const {
             return "standard-half-direct-deferred";
         }
         return "standard-half-full-copy-deferred";
+    }
+    if (fx.standardCopy) {
+        return "standard-full-copy-to-srv";
     }
     if (fx.queued && fx.s12) {
         if (fx.directInput) {
