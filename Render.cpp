@@ -1603,36 +1603,66 @@ struct ChihayaPresentTimes {
 struct RtPointerWorker {
     std::atomic<bool> enabled = false;
     std::atomic<bool> failed = false;
+    std::mutex statsMutex;
+    ChihayaPresentTimes updateTimes;
+    uint64_t updateCalls = 0, mappedDraws = 0;
+    bool running = false, highResolution = false, mappedVisible = false;
+    bool windowCreated = false, pausedByHost = false, sourceStopped = false;
     std::jthread worker;
 
-    RtPointerWorker(HWND hwnd, HWND output, const Config &c, const Overlay &overlay, int w, int h) {
+    RtPointerWorker(std::stop_token source, Host &host, HWND hwnd, HWND output,
+        const Config &c, const Overlay &overlay, int w, int h) {
         auto crop = overlay.crop;
         int rawW = overlay.rawW;
         int rawH = overlay.rawH;
-        worker = std::jthread([this, hwnd, output, c, crop, rawW, rawH, w, h](std::stop_token stop) {
+        worker = std::jthread([this, source, &host, hwnd, output, c, crop, rawW, rawH, w, h](std::stop_token stop) {
             Overlay pointer;
             pointer.crop = crop;
             pointer.rawW = rawW;
             pointer.rawH = rawH;
             ClipGuard clip;
+            auto timer = frameTimer();
+            {
+                std::lock_guard lock(statsMutex);
+                running = true;
+                highResolution = bool(timer);
+            }
             try {
-                while (!stop.stop_requested()) {
-                    if (enabled.load()) {
+                while (!stop.stop_requested() && !source.stop_requested()) {
+                    bool paused = host.pause.load();
+                    if (enabled.load() && !paused) {
                         clip.update(hwnd, output, c, pointer, w, h);
+                        std::lock_guard lock(statsMutex);
+                        ++updateCalls;
+                        updateTimes.record(milliseconds(), 4.);
+                        mappedDraws = pointer.draws;
+                        mappedVisible = clip.hidden && clip.last.x != LONG_MIN;
+                        windowCreated = clip.layer != nullptr;
+                        pausedByHost = false;
                     } else {
                         clip.restore();
+                        std::lock_guard lock(statsMutex);
+                        updateTimes.last = 0;
+                        mappedVisible = false;
+                        pausedByHost = paused;
                     }
                     MSG message{};
                     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
                         TranslateMessage(&message);
                         DispatchMessageW(&message);
                     }
-                    Sleep(4);
+                    waitMs(timer.get(), 4);
                 }
             } catch (...) {
                 failed = true;
             }
             clip.restore();
+            {
+                std::lock_guard lock(statsMutex);
+                running = false;
+                mappedVisible = false;
+                sourceStopped = source.stop_requested();
+            }
         });
     }
     void restore() {
@@ -1643,6 +1673,17 @@ struct RtPointerWorker {
             throw std::runtime_error("engine.surface");
         }
         enabled = true;
+    }
+    Json stats() {
+        std::lock_guard lock(statsMutex);
+        auto intervals = updateTimes.stats();
+        intervals["scope"] = "completed ClipGuard update return intervals; visible movements counted separately";
+        return {{"enabled", enabled.load()}, {"running", running}, {"failed", failed.load()},
+            {"high_resolution_timer", highResolution}, {"requested_wait_ms", 4.},
+            {"update_calls_completed", updateCalls}, {"mapped_draws", mappedDraws},
+            {"window_created", windowCreated}, {"mapped_visible", mappedVisible},
+            {"host_paused", pausedByHost}, {"source_stopped", sourceStopped},
+            {"last_update_qpc_ms", updateTimes.last}, {"update_intervals", std::move(intervals)}};
     }
 };
 
@@ -2090,7 +2131,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
         }
     });
     // 映射光标是独立窗口，不能跟随整组 CUDA 推理的完成频率更新。
-    RtPointerWorker clip(hwnd, output, c, overlay, q.width * q.scale, q.height * q.scale);
+    RtPointerWorker clip(stop, host, hwnd, output, c, overlay, q.width * q.scale, q.height * q.scale);
     auto timer = frameTimer();
     bool have = false, paused = false, captureStarted = false, switching = false;
     ChihayaCudaConfig requestedConfig;
@@ -2537,6 +2578,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                                 {"receive_floor_offset_ms", bank.due - bank.originalDue}, {"slots", slots}};
                         }
                         report["pipeline_first_group"] = firstGroup;
+                        report["pointer_worker"] = clip.stats();
                         int rendererId = 2;
                         if (q.renderer == "dx12") {
                             rendererId = 3;
@@ -2890,7 +2932,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         return renderChihayaPipeline(stop, host, hwnd, pid, c, q, d.get(), ctx.get(), cap,
             *dx12, chain.get(), desc, overlay, surface, output, monitor, bounds);
     }
-    RtPointerWorker clip(hwnd, output, c, overlay, ow, oh);
+    RtPointerWorker clip(stop, host, hwnd, output, c, overlay, ow, oh);
     auto timer = frameTimer();
     bool have = false, paused = false;
     int frames = 0, generated = 0, skipped = 0;
@@ -3211,6 +3253,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double now = milliseconds();
         auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
             frames, generated, now - started, cudaWall, std::move(dispatch));
+        report["pointer_worker"] = clip.stats();
         // WGC 的合成时间可能领先取帧时的 QPC，保留有符号差值以便区分两种口径。
         report["capture_age_ms"] = begin - cap.pts;
         report["raw_pts_ms"] = cap.pts;
