@@ -1874,7 +1874,63 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             slotWait = now - beforeGroupWait;
             pacing += slotWait;
         }
-        if (pair) {
+        auto waitForSlot = [&](double due) {
+            slotDue = due;
+            double waitBegin = milliseconds();
+            double now = waitBegin;
+            while (now < due && !stop.stop_requested() && !host.pause) {
+                waitMs(timer.get(), std::min(2., due - now));
+                now = milliseconds();
+            }
+            double waited = now - waitBegin;
+            slotWait += waited;
+            pacing += waited;
+        };
+        double selectionBudget = deadline - milliseconds();
+        int budgetMode = 0;
+        bool endpointBudgetConflict = false;
+        const char *selectionReason = "original_phase_schedule";
+        if (!pair) {
+            selectionReason = "initial_or_discontinuous_endpoint";
+        } else if (deadline - ready < (count - 1) * step) {
+            budgetMode = 2;
+            selectionReason = "ready_budget_endpoint_only";
+            if (count == 4) {
+                if (selectionBudget >= step) {
+                    budgetMode = 1;
+                    selectionReason = "ready_budget_midpoint_and_endpoint";
+                }
+            }
+        }
+        if (pair && budgetMode == 1) {
+            // 欠预算时保留等分中点，不把三个相位压缩到剩余时间内。
+            skipPhase(0, "ready_budget_select_midpoint");
+            skipPhase(2, "ready_budget_select_midpoint");
+            expired += 2;
+            waitForSlot(std::max(begin + period * .5, slotDue));
+            if (!stop.stop_requested() && !host.pause) {
+                if (deadline - milliseconds() >= step) {
+                    present(1, slotDue, slotWait);
+                    ++generated;
+                    presentTimes.record(presentReturn, step);
+                    if (deadline - presentReturn < step) {
+                        endpointBudgetConflict = true;
+                    }
+                    slotWait = 0;
+                    waitForSlot(deadline);
+                } else {
+                    skipPhase(1, "midpoint_wait_exhausted_endpoint_reserve");
+                    ++expired;
+                    budgetMode = 2;
+                    selectionReason = "midpoint_wait_endpoint_only";
+                }
+            }
+        } else if (pair && budgetMode == 2) {
+            for (int i = 0; i < count - 1; ++i) {
+                skipPhase(i, "ready_budget_endpoint_only");
+                ++expired;
+            }
+        } else if (pair) {
             // 推理结束后才有可显示的帧。留不足半槽时跳过过期相位，等待不跨入下一源帧周期。
             int first = 0;
             while (first < count - 1 && deadline - ready < (count - 1 - first) * step * .5) {
@@ -1903,9 +1959,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 slotDue = due;
                 slotWait = 0;
                 if (due > beforeWait) {
-                    waitMs(timer.get(), due - beforeWait);
-                    slotWait = milliseconds() - beforeWait;
-                    pacing += slotWait;
+                    waitForSlot(due);
                 }
                 phaseDiagnostics.back()["next_submit_due_qpc_ms"] = due;
                 phaseDiagnostics.back()["next_spacing_ms"] = spacing;
@@ -1957,6 +2011,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         report["expired_phases"] = expired;
         report["presentation_schedule"] = {{"ready_qpc_ms", ready}, {"deadline_qpc_ms", deadline},
             {"ready_budget_ms", deadline - ready}, {"step_ms", step},
+            {"post_group_wait_budget_ms", selectionBudget},
+            {"full_phase_budget_ms", (count - 1) * step}, {"budget_mode", budgetMode},
+            {"selection_reason", selectionReason}, {"endpoint_budget_conflict", endpointBudgetConflict},
             {"expected_phases", std::move(expectedPhases)}, {"selected_phases", std::move(selectedPhases)},
             {"call_scope", "DXGI Present, or complete Vulkan present path"},
             {"slots", std::move(phaseDiagnostics)}};
