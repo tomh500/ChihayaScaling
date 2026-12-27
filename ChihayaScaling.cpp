@@ -32,6 +32,7 @@ int chihayaReviewProbe();
 int chihayaConvolutionBuildProbe();
 int chihayaGalaxyReviewProbe();
 int chihayaStatusContractProbe();
+int chihayaPipelineSelectionProbe();
 int chihayaEffectiveRequestProbe();
 int chihayaInactiveFilterProbe();
 #ifdef CHI_VULKAN
@@ -4449,6 +4450,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
 #ifdef CHI_PREVIEW_BUILD
         if (mode == L"--chihaya-convolution-build-probe") {
             return chihayaConvolutionBuildProbe();
+        }
+        if (mode == L"--chihaya-pipeline-selection-probe") {
+            return chihayaPipelineSelectionProbe();
         }
         if (mode == L"--chihaya-integration-probe") {
             return chihayaIntegrationProbe();

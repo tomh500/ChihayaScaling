@@ -1713,6 +1713,80 @@ static bool rtSelectedPipeline(const ChihayaCudaConfig &q, int requested) {
     }
     return false;
 }
+static void rtPipelineSelectionCase(Json &cases, const char *name, const Json &request,
+    int width, int height, int expectedRequest, bool expectedPipeline, int boundary = 0) {
+    Config c(request);
+    LUID luid{};
+    auto q = rtConfig(c, width, height, luid);
+    // 配置入口先拒绝这两种组合；这里只核自动选择器自身的隔离边界。
+    if (boundary == 1) {
+        q.standard = 103;
+    } else if (boundary == 2) {
+        q.srFusion = 1;
+    }
+    bool effective = rtSelectedPipeline(q, c.rtPipelineRequested);
+    if (c.rtPipelineRequested != expectedRequest || effective != expectedPipeline) {
+        throw std::runtime_error(std::string("Chihaya pipeline selection mismatch: ") + name);
+    }
+    cases.push_back({{"name", name}, {"requested", c.rtPipelineRequested}, {"effective", effective},
+        {"selected_convolution", q.convolution}, {"plus", q.plus}, {"width", q.width}, {"height", q.height},
+        {"post_config_boundary", boundary}, {"ok", true}});
+}
+int chihayaPipelineSelectionProbe() {
+    bool available = false;
+    if (cudnnBuildVersion == 90701) {
+        available = true;
+    }
+    Json base{{"implementation_standard", 2147483647}, {"model", "Chihaya-tsuki"},
+        {"renderer", "dx11-enhanced"}, {"fg", true}, {"factor", 4}, {"chihaya_scale", 2},
+        {"chihaya_sr_weights", "base"}, {"plus_optimizations", false}};
+    Json cases = Json::array();
+    rtPipelineSelectionCase(cases, "missing-ordinary", base, 1280, 720, -1, available);
+    auto request = base;
+    request["plus_optimizations"] = true;
+    rtPipelineSelectionCase(cases, "missing-plus", request, 1280, 720, -1, available);
+    request["chihaya_pipeline"] = false;
+    rtPipelineSelectionCase(cases, "explicit-false-plus", request, 1280, 720, 0, false);
+    request = base;
+    request["chihaya_pipeline"] = false;
+    rtPipelineSelectionCase(cases, "explicit-false-ordinary", request, 1280, 720, 0, false);
+    rtPipelineSelectionCase(cases, "actual-size-mismatch", base, 1280, 721, -1, false);
+    request = base;
+    request["chihaya_convolution"] = 0;
+    rtPipelineSelectionCase(cases, "explicit-scalar", request, 1280, 720, -1, false);
+    request = base;
+    request["renderer"] = "dx11";
+    rtPipelineSelectionCase(cases, "renderer-mismatch", request, 1280, 720, -1, false);
+    request = base;
+    request["model"] = "Chihaya-yaoxi";
+    rtPipelineSelectionCase(cases, "model-mismatch", request, 1280, 720, -1, false);
+    request = base;
+    request["chihaya_sr_weights"] = "extra8";
+    rtPipelineSelectionCase(cases, "weights-mismatch", request, 1280, 720, -1, false);
+    rtPipelineSelectionCase(cases, "standard-boundary", base, 1280, 720, -1, false, 1);
+    rtPipelineSelectionCase(cases, "fusion-boundary", base, 1280, 720, -1, false, 2);
+    for (const auto &invalid : {Json(1), Json("false")}) {
+        request = base;
+        request["chihaya_pipeline"] = invalid;
+        bool rejected = false;
+        try {
+            Config c(request);
+        } catch (const std::runtime_error &error) {
+            if (std::string_view(error.what()) != "Chihaya pipeline selection must be a boolean") {
+                throw;
+            }
+            rejected = true;
+        }
+        if (!rejected) {
+            throw std::runtime_error("Chihaya pipeline selection accepted an invalid type");
+        }
+        cases.push_back({{"name", "invalid-type"}, {"input", invalid}, {"rejected", true}, {"ok", true}});
+    }
+    std::cout << Json{{"ok", true}, {"cases", cases.size()}, {"results", cases},
+        {"cudnn_build_version", cudnnBuildVersion}, {"cuda_model_execution", false},
+        {"scope", "new pipeline request parsing and CPU route selection; no device or Session"}}.dump() << std::endl;
+    return 0;
+}
 
 struct RtPipelineBank {
     Image input[2], output[4];
