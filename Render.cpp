@@ -1654,6 +1654,17 @@ static bool rtDx12PipelineGraph(const ChihayaCudaConfig &q) {
     }
     return false;
 }
+static bool rtDx12PipelineSize(const ChihayaCudaConfig &q) {
+    if (q.width != 1920) {
+        return false;
+    }
+    if (q.height == 1080) {
+        return true;
+    } else if (q.height == 1117) {
+        return true;
+    }
+    return false;
+}
 static bool rtDx12PipelineResources(const ChihayaCudaConfig &q) {
     if (q.standard != 2147483647) {
         return false;
@@ -1670,10 +1681,7 @@ static bool rtDx12PipelineResources(const ChihayaCudaConfig &q) {
     if (q.scale != 2) {
         return false;
     }
-    if (q.width != 1920) {
-        return false;
-    }
-    if (q.height != 1117) {
+    if (!rtDx12PipelineSize(q)) {
         return false;
     }
     if (q.convolution != 1) {
@@ -1894,6 +1902,7 @@ struct RtPipelineBank {
     uint64_t sequence = 0, epoch = 0;
     bool pair = false;
     double pts = 0, received = 0, begin = 0, ready = 0, due = 0, originalDue = 0, period = 0;
+    double copyBegin = 0, copied = 0, flushed = 0, enqueued = 0;
     Json dispatch;
 };
 
@@ -1906,7 +1915,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     int count = q.factor;
     double receiveFloorPeriods = 1.;
     if (rtDx12PipelineResources(q)) {
-        receiveFloorPeriods = .5;
+        receiveFloorPeriods = .75;
     }
     auto protection = winrt::com_ptr<ID3D11Multithread>();
     check(ctx->QueryInterface(IID_PPV_ARGS(protection.put())));
@@ -1940,8 +1949,31 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     ChihayaCudaConfig switchConfig;
     std::string switchError;
     auto initialConfig = q;
+    int producerWaitMode = 0;
+    if (rtDx12PipelineResources(q)) {
+        producerWaitMode = 1;
+    }
+    winrt::handle producerWake(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    if (!producerWake) {
+        check(HRESULT_FROM_WIN32(GetLastError()));
+    }
+    auto notifyProducer = [&]() {
+        SetEvent(producerWake.get());
+    };
+    auto waitProducer = [&]() {
+        if (producerWaitMode == 0) {
+            Sleep(2);
+            return;
+        }
+        if (WaitForSingleObject(producerWake.get(), 50) == WAIT_FAILED) {
+            check(HRESULT_FROM_WIN32(GetLastError()));
+        }
+    };
+    std::stop_callback sourceStop(stop, notifyProducer);
     // Session、其统计及 CUDA 资源只归生产者。通过锁发布完整的不可变 dispatch 副本。
     std::jthread producer([&](std::stop_token token) {
+        // 停止回调也覆盖异常展开时 jthread 析构，事件句柄晚于线程释放。
+        std::stop_callback producerStop(token, notifyProducer);
         try {
             RtSession session;
             session.create(initialConfig);
@@ -1955,7 +1987,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
             }
             while (!token.stop_requested() && !stop.stop_requested()) {
                 if (host.pause) {
-                    Sleep(2);
+                    waitProducer();
                     continue;
                 }
                 bool change = false;
@@ -2001,7 +2033,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                                 break;
                             }
                         }
-                        Sleep(2);
+                        waitProducer();
                     }
                     // 旧 Session 注销共享纹理后才通知主线程，避免新输入复制撞上注销。
                     chihayaCudaDestroy(nextSession.value);
@@ -2031,7 +2063,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                 }
                 if (index < 0) {
-                    Sleep(2);
+                    waitProducer();
                     continue;
                 }
                 if (token.stop_requested() || stop.stop_requested()) {
@@ -2224,6 +2256,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
             if (paused) {
                 paused = false;
                 resumeAfter = milliseconds();
+                notifyProducer();
             }
             RECT current{};
             GetClientRect(hwnd, &current);
@@ -2267,6 +2300,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 }
             }
             if (switching) {
+                bool queued = false;
                 {
                     std::lock_guard lock(mutex);
                     bool idle = true;
@@ -2283,7 +2317,11 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         switchRevision = requestedRevision;
                         switchError.clear();
                         switchState = 1;
+                        queued = true;
                     }
+                }
+                if (queued) {
+                    notifyProducer();
                 }
                 // 先停入队并等输出查询退役，候选创建及旧 Session 销毁都只在生产者。
                 waitMs(timer.get(), 2);
@@ -2408,6 +2446,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         report["chihaya_pipeline"] = true;
                         report["pipeline_banks"] = 2;
                         report["pipeline_receive_floor_periods"] = receiveFloorPeriods;
+                        report["pipeline_producer_wake_mode"] = producerWaitMode;
                         report["pipeline_factor"] = count;
                         report["pipeline_initialized"] = true;
                         report["pipeline_initialization_ms"] = initializedAt - initializationBegin;
@@ -2433,6 +2472,13 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         report["receive_to_present_ms"] = returned - bank.received;
                         report["capture_to_present_ms"] = returned - bank.pts;
                         report["pipeline_queue_ms"] = bank.begin - bank.received;
+                        report["pipeline_receive_to_copy_ms"] = bank.copyBegin - bank.received;
+                        report["pipeline_input_copy_issue_ms"] = bank.copied - bank.copyBegin;
+                        report["pipeline_input_flush_ms"] = bank.flushed - bank.copied;
+                        report["pipeline_enqueue_prepare_ms"] = bank.enqueued - bank.flushed;
+                        report["pipeline_producer_pickup_ms"] = bank.begin - bank.enqueued;
+                        report["pipeline_receive_to_enqueue_ms"] = bank.enqueued - bank.received;
+                        report["pipeline_queue_scope"] = "capture dequeue to producer process call; copy issue, flush, enqueue and pickup are separate";
                         report["pipeline_ready_margin_ms"] = bank.due - bank.ready;
                         report["pipeline_endpoint_anchor_delay_ms"] = returned - (bank.due + (count - 1) * step);
                         report["pipeline_endpoint_original_anchor_delay_ms"] = returned - (bank.originalDue + (count - 1) * step);
@@ -2552,6 +2598,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     period = 1000. / 30;
                 }
                 auto &bank = banks[free];
+                bank.copyBegin = milliseconds();
                 ctx->CopyResource(bank.input[1].texture.get(), cap.src.texture.get());
                 if (pair) {
                     ctx->CopyResource(bank.input[0].texture.get(), previous.texture.get());
@@ -2560,8 +2607,10 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     anchorPts = anchorDue = 0;
                 }
                 ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
+                bank.copied = milliseconds();
                 // 在 CUDA map 前提交输入副本；map/unmap 与 stream sync 完成该 bank 的跨 API 交接。
                 ctx->Flush();
+                bank.flushed = milliseconds();
                 if (pair && anchorPts == 0) {
                     anchorPts = cap.pts;
                     anchorDue = received + period * receiveFloorPeriods;
@@ -2584,14 +2633,17 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 have = true;
                 {
                     std::lock_guard lock(mutex);
+                    bank.enqueued = milliseconds();
                     bank.state = 1;
                 }
+                notifyProducer();
             } else {
                 waitMs(timer.get(), 1);
             }
         }
     } catch (...) {
         producer.request_stop();
+        notifyProducer();
         producer.join();
         clip.restore();
         if (active >= 0) {
@@ -2601,6 +2653,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
         throw;
     }
     producer.request_stop();
+    notifyProducer();
     producer.join();
     clip.restore();
     if (active >= 0) {
