@@ -29,8 +29,10 @@ namespace chihaya {
 #ifdef CHI_PREVIEW_BUILD
 int chihayaInteropProbe(const Json &request);
 int chihayaReviewProbe();
+int chihayaConvolutionBuildProbe();
 int chihayaGalaxyReviewProbe();
 int chihayaStatusContractProbe();
+int chihayaPipelineSelectionProbe();
 int chihayaEffectiveRequestProbe();
 int chihayaInactiveFilterProbe();
 #ifdef CHI_VULKAN
@@ -4446,6 +4448,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             return settingsProbe();
         }
 #ifdef CHI_PREVIEW_BUILD
+        if (mode == L"--chihaya-convolution-build-probe") {
+            return chihayaConvolutionBuildProbe();
+        }
+        if (mode == L"--chihaya-pipeline-selection-probe") {
+            return chihayaPipelineSelectionProbe();
+        }
         if (mode == L"--chihaya-integration-probe") {
             return chihayaIntegrationProbe();
         }
@@ -4462,6 +4470,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             Json q;
             std::cin >> q;
             return chihayaResourcesProbe(q.at("root").get<std::string>());
+        }
+        if (mode == L"--chihaya-cuda-convolution-probe") {
+            return chihayaCudaConvolutionProbe();
         }
         if (mode == L"--chihaya-inactive-sr-probe") {
             return chihayaInactiveSrProbe();

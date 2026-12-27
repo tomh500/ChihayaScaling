@@ -106,6 +106,10 @@ struct Config {
     // 只在 Latest 的 Chihaya 会话使用；基础资源和追加候选独立选择。
     std::string rtGraph, rtSrWeights = "base";
     int rtUpscale = 1;
+    int rtConvolution = -1;
+    int rtSrFusion = 0;
+    int rtPipelineRequested = -1;
+    bool rtPipeline = false;
     bool pin, staticHud, decisive, coherent, contrail, linear;
     bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;
     int osd, font, corner, opacity, color;

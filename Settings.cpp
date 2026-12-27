@@ -398,6 +398,12 @@ Json request(const Json &profile, int standard) {
     if (standard == 2147483647 && rt) {
         result["chihaya_graph"] = s.value("ChihayaGraph", "");
         result["chihaya_sr_weights"] = s.value("ChihayaSrWeights", "base");
+        if (s.contains("ChihayaConvolution")) {
+            result["chihaya_convolution"] = s.at("ChihayaConvolution");
+        }
+        if (s.contains("ChihayaPipeline")) {
+            result["chihaya_pipeline"] = s.at("ChihayaPipeline");
+        }
         result["chihaya_scale"] = 1;
         if (s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
             result["chihaya_scale"] = 2;
@@ -981,6 +987,10 @@ Config::Config(const Json &j) {
         rtGraph = j.value("chihaya_graph", "");
         rtSrWeights = j.value("chihaya_sr_weights", "base");
         rtUpscale = j.value("chihaya_scale", 1);
+        rtConvolution = j.value("chihaya_convolution", -1);
+        if (rtConvolution != -1 && rtConvolution != 0 && rtConvolution != 1) {
+            throw std::runtime_error("engine.rtMode");
+        }
         if (rtUpscale != 1 && rtUpscale != 2) {
             throw std::runtime_error("engine.rtMode");
         }
@@ -1024,6 +1034,57 @@ Config::Config(const Json &j) {
         configureRt();
     } else if (model == "Chihaya-tsuki") {
         configureRt();
+    }
+    auto fusion = j.value("chihaya_sr_fusion", Json(0));
+    if (!fusion.is_number_integer()) {
+        throw std::runtime_error("Chihaya SR fusion selection must be an integer");
+    }
+    if (fusion != 0 && fusion != 1) {
+        throw std::runtime_error("Chihaya SR fusion selection is unsupported");
+    }
+    rtSrFusion = fusion.get<int>();
+    rtPipelineRequested = -1;
+    rtPipeline = false;
+    if (j.contains("chihaya_pipeline")) {
+        if (!j.at("chihaya_pipeline").is_boolean()) {
+            throw std::runtime_error("Chihaya pipeline selection must be a boolean");
+        }
+        rtPipelineRequested = 0;
+        if (j.at("chihaya_pipeline").get<bool>()) {
+            rtPipelineRequested = 1;
+            rtPipeline = true;
+        }
+    }
+    if (rtSrFusion == 1) {
+        if (implementationStandard != 2147483647) {
+            throw std::runtime_error("Chihaya SR fusion requires Latest");
+        }
+        if (!rtPipeline) {
+            throw std::runtime_error("Chihaya SR fusion requires explicit pipeline mode");
+        }
+    }
+    if (rtPipeline) {
+        if (implementationStandard != 2147483647) {
+            throw std::runtime_error("Chihaya pipeline requires Latest");
+        }
+        if (model != "Chihaya-tsuki") {
+            throw std::runtime_error("Chihaya pipeline requires Tsuki");
+        }
+        if (plusOptimizations) {
+            throw std::runtime_error("Chihaya pipeline requires ordinary mode");
+        }
+        if (renderer != "dx11-enhanced") {
+            throw std::runtime_error("Chihaya pipeline requires DX11 Enhanced");
+        }
+        if (!fg || captureOnly || factor != 4 || rtUpscale != 2) {
+            throw std::runtime_error("Chihaya pipeline requires FG4 SR2");
+        }
+        if (rtSrWeights != "base") {
+            throw std::runtime_error("Chihaya pipeline requires base SR weights");
+        }
+        if (!rtGraph.empty() && rtGraph != "swift") {
+            throw std::runtime_error("Chihaya pipeline requires Swift");
+        }
     }
 }
 
