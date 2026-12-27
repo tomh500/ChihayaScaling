@@ -52,7 +52,7 @@ string verified(const fs::path &path, string hash) {
 
 struct Plan {
     int w = 0, h = 0, factor = 0, scale = 0;
-    int convolution = 0;
+    int convolution = 0, srFusion = 0;
     RtGrid grid;
     string model, graph, kernel, source, compose, motion, sr, side;
     Json layers, srInfo, sideInfo, key;
@@ -326,6 +326,28 @@ Plan prepare(const Json &q) {
     if (!p.sr.empty()) {
         p.key["sr"] = sha256(p.sr);
     }
+    auto fusion = q.value("sr_fusion", Json(0));
+    check(fusion.is_number_integer(), "SR fusion selection");
+    p.srFusion = fusion.get<int>();
+    check(p.srFusion == 0 || p.srFusion == 1, "unsupported SR fusion selection");
+    if (p.srFusion == 1) {
+        check(p.model == "Chihaya-tsuki", "SR fusion requires Tsuki");
+        check(q.at("plus") == false, "SR fusion requires ordinary mode");
+        check(p.graph == "swift" && p.kernel == "Swift", "SR fusion requires exact Swift graph");
+        check(p.factor == 4 && p.scale == 2, "SR fusion requires FG4 SR2");
+        check(p.w == 1280 && p.h == 720, "SR fusion requires 1280x720 input");
+        check(p.convolution == 1, "SR fusion requires cuDNN convolution 1");
+        check(srWeights == "base", "SR fusion requires base weights");
+        check(p.key.at("motion") == "6707D5EDD323395B301D1B9EFA32D19EFBB37157BE71A1207067DBFEE87BAACE",
+            "SR fusion exact motion weights");
+        check(p.key.at("sr") == "8BA96C6328196B3833A9F118D0A9FEABBC5C678B4968B73B234D2932715548D3",
+            "SR fusion exact SR weights");
+        check(p.key.at("kernel") == "DE16EA4AC2BE561764F4BC0DBB05E40F4F6F84004EA7E74343E470A65AA171C7",
+            "SR fusion exact Swift kernel");
+        p.key["sr_fusion"] = 1;
+        p.key["sr_fusion_rounding_verified"] = false;
+        p.key["sr_fusion_scope"] = "offline five SR 32x32 layers; HALF virtual conv/bias; FP32 compute";
+    }
     return p;
 }
 
@@ -482,6 +504,13 @@ struct DnnPlan {
     bool transpose = false;
     size_t workspace = 0;
 };
+
+struct DnnFusionPlan {
+    std::vector<cudnnBackendDescriptor_t> owned;
+    cudnnBackendDescriptor_t execution = nullptr;
+    std::map<std::pair<Ptr, Ptr>, cudnnBackendDescriptor_t> variants;
+    size_t workspace = 0;
+};
 #endif
 
 struct Session {
@@ -510,6 +539,7 @@ struct Session {
     Library dnnLibrary;
     cudnnHandle_t dnn = nullptr;
     std::map<string, DnnPlan> dnnPlans;
+    std::map<string, DnnFusionPlan> dnnFusionPlans;
     Ptr dnnWorkspace = 0;
     size_t dnnWorkspaceBytes = 0;
 #define DNN(name) decltype(&name) fn_##name = nullptr
@@ -531,6 +561,12 @@ struct Session {
     DNN(cudnnGetConvolutionBackwardDataAlgorithm_v7);
     DNN(cudnnConvolutionForward);
     DNN(cudnnConvolutionBackwardData);
+    DNN(cudnnBackendCreateDescriptor);
+    DNN(cudnnBackendDestroyDescriptor);
+    DNN(cudnnBackendSetAttribute);
+    DNN(cudnnBackendGetAttribute);
+    DNN(cudnnBackendFinalize);
+    DNN(cudnnBackendExecute);
 #undef DNN
 #endif
     std::map<string, CUfunction> functions;
@@ -639,6 +675,11 @@ struct Session {
                     }
                 }
 #if defined(CHI_CUDNN9)
+                for (auto &[name, plan] : dnnFusionPlans) {
+                    for (auto it = plan.owned.rbegin(); it != plan.owned.rend(); ++it) {
+                        fn_cudnnBackendDestroyDescriptor(*it);
+                    }
+                }
                 for (auto &[name, plan] : dnnPlans) {
                     if (plan.input) {
                         fn_cudnnDestroyTensorDescriptor(plan.input);
@@ -767,6 +808,14 @@ struct Session {
         LOAD_DNN(cudnnGetConvolutionBackwardDataAlgorithm_v7);
         LOAD_DNN(cudnnConvolutionForward);
         LOAD_DNN(cudnnConvolutionBackwardData);
+        if (p.srFusion == 1) {
+            LOAD_DNN(cudnnBackendCreateDescriptor);
+            LOAD_DNN(cudnnBackendDestroyDescriptor);
+            LOAD_DNN(cudnnBackendSetAttribute);
+            LOAD_DNN(cudnnBackendGetAttribute);
+            LOAD_DNN(cudnnBackendFinalize);
+            LOAD_DNN(cudnnBackendExecute);
+        }
 #undef LOAD_DNN
         auto version = fn_cudnnGetVersion();
         check(CUDNN_VERSION == 90701 && version == CUDNN_VERSION, "cuDNN header/runtime must both be 9.7.1");
@@ -814,6 +863,9 @@ struct Session {
     }
 
     void init(int ordinal, const ChihayaCudaConfig *interop = nullptr) {
+        if (p.srFusion == 1) {
+            check(interop == nullptr, "SR fusion is offline only");
+        }
         wchar_t path[32768];
         DWORD n = GetEnvironmentVariableW(L"CUDA_PATH", path, 32768);
         check(n > 0 && n < 32768 && fs::path(path).is_absolute(), "CUDA_PATH");
@@ -1084,6 +1136,215 @@ struct Session {
         dnnWorkspaceBytes = (std::max)(dnnWorkspaceBytes, plan.workspace);
     }
 
+    void fusionOk(cudnnStatus_t status, const string &stage) {
+        check(status == CUDNN_STATUS_SUCCESS,
+            "SR fusion unsupported at " + stage + ": cuDNN " + to_string(int(status)));
+    }
+
+    cudnnBackendDescriptor_t fusionDescriptor(DnnFusionPlan &plan, cudnnBackendDescriptorType_t type) {
+        cudnnBackendDescriptor_t descriptor = nullptr;
+        fusionOk(fn_cudnnBackendCreateDescriptor(type, &descriptor), "create descriptor");
+        plan.owned.push_back(descriptor);
+        return descriptor;
+    }
+
+    void fusionSet(cudnnBackendDescriptor_t descriptor, cudnnBackendAttributeName_t attribute,
+        cudnnBackendAttributeType_t type, int64_t count, const void *value) {
+        fusionOk(fn_cudnnBackendSetAttribute(descriptor, attribute, type, count, value),
+            "attribute " + to_string(int(attribute)));
+    }
+
+    void fusionGet(cudnnBackendDescriptor_t descriptor, cudnnBackendAttributeName_t attribute,
+        cudnnBackendAttributeType_t type, int64_t count, int64_t &actual, void *value) {
+        fusionOk(fn_cudnnBackendGetAttribute(descriptor, attribute, type, count, &actual, value),
+            "query " + to_string(int(attribute)));
+    }
+
+    cudnnBackendDescriptor_t fusionTensor(DnnFusionPlan &plan, int64_t id,
+        const std::array<int64_t, 4> &dimensions, const std::array<int64_t, 4> &strides, bool transient) {
+        auto tensor = fusionDescriptor(plan, CUDNN_BACKEND_TENSOR_DESCRIPTOR);
+        auto half = CUDNN_DATA_HALF;
+        int64_t alignment = 16;
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_DATA_TYPE, CUDNN_TYPE_DATA_TYPE, 1, &half);
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_DIMENSIONS, CUDNN_TYPE_INT64, 4, dimensions.data());
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_STRIDES, CUDNN_TYPE_INT64, 4, strides.data());
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_UNIQUE_ID, CUDNN_TYPE_INT64, 1, &id);
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_BYTE_ALIGNMENT, CUDNN_TYPE_INT64, 1, &alignment);
+        fusionSet(tensor, CUDNN_ATTR_TENSOR_IS_VIRTUAL, CUDNN_TYPE_BOOLEAN, 1, &transient);
+        fusionOk(fn_cudnnBackendFinalize(tensor), "tensor " + to_string(id));
+        return tensor;
+    }
+
+    void planFusion(const string &name, const Image &in) {
+        if (dnnFusionPlans.contains(name)) {
+            return;
+        }
+        auto &layer = layers.at(name);
+        check(in.n == 1 && in.c == 32 && layer.ci == 32 && layer.co == 32 && layer.k == 3,
+            "SR fusion exact 32x32 shape");
+        auto &plan = dnnFusionPlans[name];
+        std::array<int64_t, 4> dimensions{1, 32, in.h, in.w};
+        std::array<int64_t, 4> strides{int64_t(in.h) * in.w * 32, 1, int64_t(in.w) * 32, 32};
+        auto x = fusionTensor(plan, 1, dimensions, strides, false);
+        auto w = fusionTensor(plan, 2, {32, 32, 3, 3}, {288, 1, 96, 32}, false);
+        auto b = fusionTensor(plan, 3, {1, 32, 1, 1}, {32, 1, 32, 32}, false);
+        auto c = fusionTensor(plan, 4, dimensions, strides, true);
+        auto z = fusionTensor(plan, 5, dimensions, strides, true);
+        auto y = fusionTensor(plan, 6, dimensions, strides, false);
+        auto convolution = fusionDescriptor(plan, CUDNN_BACKEND_CONVOLUTION_DESCRIPTOR);
+        auto fp32 = CUDNN_DATA_FLOAT;
+        auto mode = CUDNN_CROSS_CORRELATION;
+        int64_t spatial = 2, ones[2]{1, 1};
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_COMP_TYPE, CUDNN_TYPE_DATA_TYPE, 1, &fp32);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_CONV_MODE, CUDNN_TYPE_CONVOLUTION_MODE, 1, &mode);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_SPATIAL_DIMS, CUDNN_TYPE_INT64, 1, &spatial);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_DILATIONS, CUDNN_TYPE_INT64, 2, ones);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_FILTER_STRIDES, CUDNN_TYPE_INT64, 2, ones);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS, CUDNN_TYPE_INT64, 2, ones);
+        fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_POST_PADDINGS, CUDNN_TYPE_INT64, 2, ones);
+        fusionOk(fn_cudnnBackendFinalize(convolution), name + " convolution");
+        auto conv = fusionDescriptor(plan, CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR);
+        float one = 1, zero = 0, slope = .1f;
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &convolution);
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &x);
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &w);
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_Y, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &c);
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_ALPHA, CUDNN_TYPE_FLOAT, 1, &one);
+        fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_BETA, CUDNN_TYPE_FLOAT, 1, &zero);
+        fusionOk(fn_cudnnBackendFinalize(conv), name + " convolution operation");
+        auto addDescriptor = fusionDescriptor(plan, CUDNN_BACKEND_POINTWISE_DESCRIPTOR);
+        auto addMode = CUDNN_POINTWISE_ADD;
+        fusionSet(addDescriptor, CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, 1, &addMode);
+        fusionSet(addDescriptor, CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE, 1, &fp32);
+        fusionOk(fn_cudnnBackendFinalize(addDescriptor), name + " bias descriptor");
+        auto add = fusionDescriptor(plan, CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &addDescriptor);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_XDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &c);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_BDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &b);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_YDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &z);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1, CUDNN_TYPE_FLOAT, 1, &one);
+        fusionSet(add, CUDNN_ATTR_OPERATION_POINTWISE_ALPHA2, CUDNN_TYPE_FLOAT, 1, &one);
+        fusionOk(fn_cudnnBackendFinalize(add), name + " bias operation");
+        auto activationDescriptor = fusionDescriptor(plan, CUDNN_BACKEND_POINTWISE_DESCRIPTOR);
+        auto activationMode = CUDNN_POINTWISE_RELU_FWD;
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, 1, &activationMode);
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE, 1, &fp32);
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP, CUDNN_TYPE_FLOAT, 1, &zero);
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE, CUDNN_TYPE_FLOAT, 1, &slope);
+        fusionOk(fn_cudnnBackendFinalize(activationDescriptor), name + " activation descriptor");
+        auto activation = fusionDescriptor(plan, CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
+        fusionSet(activation, CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &activationDescriptor);
+        fusionSet(activation, CUDNN_ATTR_OPERATION_POINTWISE_XDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &z);
+        fusionSet(activation, CUDNN_ATTR_OPERATION_POINTWISE_YDESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &y);
+        fusionSet(activation, CUDNN_ATTR_OPERATION_POINTWISE_ALPHA1, CUDNN_TYPE_FLOAT, 1, &one);
+        fusionOk(fn_cudnnBackendFinalize(activation), name + " activation operation");
+        auto graph = fusionDescriptor(plan, CUDNN_BACKEND_OPERATIONGRAPH_DESCRIPTOR);
+        cudnnBackendDescriptor_t ops[]{conv, add, activation};
+        fusionSet(graph, CUDNN_ATTR_OPERATIONGRAPH_HANDLE, CUDNN_TYPE_HANDLE, 1, &dnn);
+        fusionSet(graph, CUDNN_ATTR_OPERATIONGRAPH_OPS, CUDNN_TYPE_BACKEND_DESCRIPTOR, 3, ops);
+        fusionOk(fn_cudnnBackendFinalize(graph), name + " operation graph");
+        auto heuristics = fusionDescriptor(plan, CUDNN_BACKEND_ENGINEHEUR_DESCRIPTOR);
+        auto heuristicMode = CUDNN_HEUR_MODE_A;
+        fusionSet(heuristics, CUDNN_ATTR_ENGINEHEUR_OPERATION_GRAPH, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &graph);
+        fusionSet(heuristics, CUDNN_ATTR_ENGINEHEUR_MODE, CUDNN_TYPE_HEUR_MODE, 1, &heuristicMode);
+        fusionOk(fn_cudnnBackendFinalize(heuristics), name + " heuristics A");
+        int64_t count = 0, actual = 0;
+        fusionGet(heuristics, CUDNN_ATTR_ENGINEHEUR_RESULTS, CUDNN_TYPE_BACKEND_DESCRIPTOR, 0, count, nullptr);
+        check(count > 0, "SR fusion unsupported: no heuristic A engine for " + name);
+        count = (std::min)(count, int64_t(8));
+        std::vector<cudnnBackendDescriptor_t> configurations;
+        for (int64_t i = 0; i < count; ++i) {
+            configurations.push_back(fusionDescriptor(plan, CUDNN_BACKEND_ENGINECFG_DESCRIPTOR));
+        }
+        fusionGet(heuristics, CUDNN_ATTR_ENGINEHEUR_RESULTS, CUDNN_TYPE_BACKEND_DESCRIPTOR,
+            count, actual, configurations.data());
+        count = (std::min)(count, actual);
+        Json rejected = Json::array();
+        cudnnBackendDescriptor_t selected = nullptr;
+        for (int64_t i = 0; i < count; ++i) {
+            auto execution = fusionDescriptor(plan, CUDNN_BACKEND_EXECUTION_PLAN_DESCRIPTOR);
+            fusionSet(execution, CUDNN_ATTR_EXECUTION_PLAN_HANDLE, CUDNN_TYPE_HANDLE, 1, &dnn);
+            fusionSet(execution, CUDNN_ATTR_EXECUTION_PLAN_ENGINE_CONFIG, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &configurations[size_t(i)]);
+            auto status = fn_cudnnBackendFinalize(execution);
+            if (status != CUDNN_STATUS_SUCCESS) {
+                rejected.push_back({{"heuristic_index", i}, {"status", int(status)}});
+                continue;
+            }
+            int64_t workspace = 0;
+            fusionGet(execution, CUDNN_ATTR_EXECUTION_PLAN_WORKSPACE_SIZE, CUDNN_TYPE_INT64, 1, actual, &workspace);
+            if (workspace < 0 || workspace > 128 * 1024 * 1024) {
+                rejected.push_back({{"heuristic_index", i}, {"workspace_bytes", workspace}});
+                continue;
+            }
+            plan.execution = execution;
+            plan.workspace = size_t(workspace);
+            selected = configurations[size_t(i)];
+            break;
+        }
+        check(selected != nullptr, "SR fusion unsupported engine plans " + name + ": " + rejected.dump());
+        auto engine = fusionDescriptor(plan, CUDNN_BACKEND_ENGINE_DESCRIPTOR);
+        fusionGet(selected, CUDNN_ATTR_ENGINECFG_ENGINE, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, actual, &engine);
+        int64_t engineIndex = -1;
+        fusionGet(engine, CUDNN_ATTR_ENGINE_GLOBAL_INDEX, CUDNN_TYPE_INT64, 1, actual, &engineIndex);
+        Json notes = Json::array(), behaviors = Json::array(), knobs = Json::array();
+        cudnnBackendNumericalNote_t numerical[32]{};
+        fusionGet(engine, CUDNN_ATTR_ENGINE_NUMERICAL_NOTE, CUDNN_TYPE_NUMERICAL_NOTE, 32, actual, numerical);
+        check(actual <= 32, "SR fusion numerical notes count");
+        for (int64_t i = 0; i < actual; ++i) {
+            notes.push_back(int(numerical[i]));
+        }
+        cudnnBackendBehaviorNote_t behavior[32]{};
+        fusionGet(engine, CUDNN_ATTR_ENGINE_BEHAVIOR_NOTE, CUDNN_TYPE_BEHAVIOR_NOTE, 32, actual, behavior);
+        check(actual <= 32, "SR fusion behavior notes count");
+        for (int64_t i = 0; i < actual; ++i) {
+            behaviors.push_back(int(behavior[i]));
+        }
+        fusionGet(selected, CUDNN_ATTR_ENGINECFG_KNOB_CHOICES, CUDNN_TYPE_BACKEND_DESCRIPTOR, 0, count, nullptr);
+        check(count >= 0 && count <= 64, "SR fusion knob count");
+        std::vector<cudnnBackendDescriptor_t> choices;
+        for (int64_t i = 0; i < count; ++i) {
+            choices.push_back(fusionDescriptor(plan, CUDNN_BACKEND_KNOB_CHOICE_DESCRIPTOR));
+        }
+        if (count) {
+            fusionGet(selected, CUDNN_ATTR_ENGINECFG_KNOB_CHOICES, CUDNN_TYPE_BACKEND_DESCRIPTOR,
+                count, actual, choices.data());
+            check(actual == count, "SR fusion knob result count");
+            for (auto choice : choices) {
+                cudnnBackendKnobType_t type{};
+                int64_t value = 0;
+                fusionGet(choice, CUDNN_ATTR_KNOB_CHOICE_KNOB_TYPE, CUDNN_TYPE_KNOB_TYPE, 1, actual, &type);
+                fusionGet(choice, CUDNN_ATTR_KNOB_CHOICE_KNOB_VALUE, CUDNN_TYPE_INT64, 1, actual, &value);
+                knobs.push_back({{"type", int(type)}, {"value", value}});
+            }
+        }
+        p.key["sr_fusion_plans"][name] = {{"engine_global_index", engineIndex}, {"workspace_bytes", plan.workspace},
+            {"numerical_notes", notes}, {"behavior_notes", behaviors}, {"knobs", knobs},
+            {"rejected_plans", rejected}, {"virtual_tensor_type", "HALF"}, {"compute_type", "FLOAT"},
+            {"rounding_equivalence_verified", false}, {"single_kernel_verified", false}};
+        dnnWorkspaceBytes = (std::max)(dnnWorkspaceBytes, plan.workspace);
+    }
+
+    void executeFusion(const string &name, Ptr input, Ptr output) {
+        auto &plan = dnnFusionPlans.at(name);
+        auto key = std::make_pair(input, output);
+        auto found = plan.variants.find(key);
+        if (found == plan.variants.end()) {
+            check(!graphRecording, "SR fusion variant must be prepared outside CUDA capture");
+            auto variant = fusionDescriptor(plan, CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR);
+            int64_t ids[]{1, 2, 3, 6};
+            auto &layer = layers.at(name);
+            void *pointers[]{reinterpret_cast<void *>(input), reinterpret_cast<void *>(layer.dnnWeights),
+                reinterpret_cast<void *>(layer.bias), reinterpret_cast<void *>(output)};
+            void *workspace = reinterpret_cast<void *>(dnnWorkspace);
+            fusionSet(variant, CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, CUDNN_TYPE_INT64, 4, ids);
+            fusionSet(variant, CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, 4, pointers);
+            fusionSet(variant, CUDNN_ATTR_VARIANT_PACK_WORKSPACE, CUDNN_TYPE_VOID_PTR, 1, &workspace);
+            fusionOk(fn_cudnnBackendFinalize(variant), name + " variant pack");
+            found = plan.variants.emplace(key, variant).first;
+        }
+        fusionOk(fn_cudnnBackendExecute(dnn, plan.execution, found->second), name + " execute");
+    }
+
     void executeDnn(const string &name, Ptr input, Ptr output) {
         auto &plan = dnnPlans.at(name);
         auto &layer = layers.at(name);
@@ -1120,8 +1381,22 @@ struct Session {
         check(count <= capacity, "scratch " + name);
 #if defined(CHI_CUDNN9)
         if (dnnEnabled) {
+            bool fused = false;
+            if (p.srFusion == 1) {
+                for (int i = 0; i < 5; ++i) {
+                    if (name == "layers." + to_string(i)) {
+                        fused = true;
+                    }
+                }
+            }
             if (planning) {
                 planDnn(name, in, w, h, stride);
+                if (fused) {
+                    check(stride == 1 && residual == 0 && slope == .1f, "SR fusion layer operation");
+                    planFusion(name, in);
+                }
+            } else if (fused) {
+                executeFusion(name, in.ptr, target);
             } else {
                 executeDnn(name, in.ptr, target);
                 run("conv_finish", count, target, l.bias, in.ptr, count, l.co, residual, slope);
@@ -1188,6 +1463,9 @@ struct Session {
                 interpolate();
             }
             planning = false;
+            if (p.srFusion == 1) {
+                check(dnnFusionPlans.size() == 5, "SR fusion requires five complete backend plans");
+            }
             if (dnnWorkspaceBytes) {
                 dnnWorkspace = alloc(dnnWorkspaceBytes);
             }
@@ -1201,6 +1479,11 @@ struct Session {
                 interpolate();
             }
             ok(fn_cuStreamSynchronize(stream));
+            if (p.srFusion == 1) {
+                p.key["sr_fusion_backend"] = "cuDNN backend Conv-Bias-LeakyReLU HALF-virtual";
+                p.key["sr_fusion_fallback_reason"] = nullptr;
+                p.key["sr_fusion_warmed_outside_capture"] = true;
+            }
         }
 #endif
     }
