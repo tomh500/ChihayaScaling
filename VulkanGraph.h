@@ -32,7 +32,8 @@ struct VulkanGraph {
     VkDeviceMemory memory[Count]{};
     void* previous{};
     uint32_t w{},h{};
-    double period{},pair{},mid{};
+    double period{},pair{},mid{},extra{};
+    int pendingPhase{},timingMode{};
     bool pending=false,first=true,hud=false;
 
     ~VulkanGraph() {
@@ -64,6 +65,9 @@ struct VulkanGraph {
         w=s.input.width;
         h=s.input.height;
         hud=cfg.staticHud;
+        if (cfg.implementationStandard==2147483647) {
+            timingMode=1;
+        }
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(s.physical,&props);
         period=props.limits.timestampPeriod/1e6;
@@ -188,14 +192,36 @@ struct VulkanGraph {
         }
     }
     void timing() {
-        if (!pending) {
+        if (!timingMode) {
+            if (!pending) {
+                return;
+            }
+            uint64_t ticks[3]{};
+            checkVk(vkGetQueryPoolResults(d,queries,0,3,sizeof ticks,ticks,8,VK_QUERY_RESULT_64_BIT));
+            pair=(ticks[1]-ticks[0])*period;
+            mid=(ticks[2]-ticks[1])*period;
+            pending=false;
+            return;
+        }
+        if (!pendingPhase) {
             return;
         }
         uint64_t ticks[3]{};
-        checkVk(vkGetQueryPoolResults(d,queries,0,3,sizeof ticks,ticks,8,VK_QUERY_RESULT_64_BIT));
-        pair=(ticks[1]-ticks[0])*period;
-        mid=(ticks[2]-ticks[1])*period;
-        pending=false;
+        unsigned count=2;
+        if (pendingPhase==1) {
+            count=3;
+        }
+        checkVk(vkGetQueryPoolResults(d,queries,0,count,sizeof ticks,ticks,8,VK_QUERY_RESULT_64_BIT));
+        double ms=(ticks[1]-ticks[0])*period;
+        if (pendingPhase==1) {
+            pair=ms;
+            mid=(ticks[2]-ticks[1])*period;
+            extra=0;
+        } else {
+            // 每个附加相位只计实际执行的算子。四倍时发布第二、第三相位的均值。
+            extra+=(ms-extra)/(pendingPhase-1);
+        }
+        pendingPhase=0;
     }
     VkBuffer run(VkCommandBuffer cmd,VkBuffer current,const void* last,int phase,int factor) {
         constexpr auto compute=VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -248,12 +274,17 @@ struct VulkanGraph {
             }
             first=false;
             barrier(true);
+        }
+        if (timingMode) {
+            vkCmdResetQueryPool(cmd,queries,0,3);
+        } else if (phase==1) {
             vkCmdResetQueryPool(cmd,queries,0,3);
         }
-        auto mark=[&](int index) {
-            if (phase==1) {
-                vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,index);
+        auto mark=[&](unsigned index) {
+            if (!timingMode && phase!=1) {
+                return;
             }
+            vkCmdWriteTimestamp(cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,queries,index);
         };
         mark(0);
         vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,layout,0,1,&set,0,nullptr);
@@ -286,20 +317,28 @@ struct VulkanGraph {
             }
         }
         for (size_t i=start;i<net->plan.size();++i) {
-            if (int(i)==net->phaseStart) {
+            if (phase==1 && int(i)==net->phaseStart) {
                 mark(1);
             }
             const auto& step=net->step(i);
             dispatch(step.shader,step.constants,step.x,step.y,step.z);
         }
-        if (net->phaseStart==int(net->plan.size())) {
+        if (phase==1 && net->phaseStart==int(net->plan.size())) {
             mark(1);
         }
         time[0]=t;
         time[2]=float(net->linear);
         dispatch(8,net->render,(w+7)/8,(h+7)/8,1);
-        mark(2);
-        pending=phase==1;
+        if (phase==1) {
+            mark(2);
+        } else {
+            mark(1);
+        }
+        if (timingMode) {
+            pendingPhase=phase;
+        } else {
+            pending=phase==1;
+        }
         return buffers[Output];
     }
 };
