@@ -121,6 +121,33 @@ void track(History &h, const Json &report) {
         file.exceptions(std::ios::failbit | std::ios::badbit);
         file.seekp(0, std::ios::end);
         write(file, sample);
+        auto generation = report.find("generation");
+        if (generation == report.end() || !generation->is_object()) {
+            return;
+        }
+        if (generation->value("standard", 0) != 2147483647) {
+            return;
+        }
+        int model = 0;
+        auto name = generation->value("model", "");
+        if (name == "Chihaya-sq") {
+            model = 1;
+        } else if (name == "Chihaya-lemoe") {
+            model = 2;
+        } else if (name == "Chihaya-yaoxi") {
+            model = 3;
+        } else if (name == "Chihaya-tsuki") {
+            model = 4;
+        }
+        if (!model) {
+            return;
+        }
+        auto path = h.file;
+        path.replace_extension(".jsonl");
+        std::ofstream state(path, std::ios::app);
+        state.exceptions(std::ios::failbit | std::ios::badbit);
+        state << Json{{"utc", std::format("{:%FT%T}Z", std::chrono::floor<std::chrono::milliseconds>(sample.time))},
+                      {"status", report}}.dump() << '\n';
     }
 }
 void exportHistory(const History &h, const fs::path &path) {
