@@ -32,6 +32,7 @@
 #include <iostream>
 #include <dwmapi.h>
 #include <fstream>
+#include <d3d11_4.h>
 
 namespace chihaya {
 namespace {
@@ -410,7 +411,8 @@ winrt::handle frameTimer() {
     return winrt::handle(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                 TIMER_MODIFY_STATE | SYNCHRONIZE));
 }
-bool next(Capture &cap, HWND hwnd, ID3D11DeviceContext *ctx, int &skipped, HANDLE timer, Render12 *direct = nullptr) {
+bool next(Capture &cap, HWND hwnd, ID3D11DeviceContext *ctx, int &skipped, HANDLE timer,
+    Render12 *direct = nullptr, bool poll = false) {
     auto &a = cap.src;
     com_ptr<ID3D11Texture2D> frame;
     if (!cap.desktop) {
@@ -419,7 +421,9 @@ bool next(Capture &cap, HWND hwnd, ID3D11DeviceContext *ctx, int &skipped, HANDL
             f = cap.pool.TryGetNextFrame();
         }
         if (!f) {
-            waitMs(timer, 1);
+            if (!poll) {
+                waitMs(timer, 1);
+            }
             return false;
         }
         while (auto newer = cap.pool.TryGetNextFrame()) {
@@ -472,7 +476,11 @@ bool next(Capture &cap, HWND hwnd, ID3D11DeviceContext *ctx, int &skipped, HANDL
     D3D11_BOX box{x, y, 0, x + a.w, y + a.h, 1};
     DXGI_OUTDUPL_FRAME_INFO info{};
     com_ptr<IDXGIResource> resource;
-    auto hr = cap.desktop->AcquireNextFrame(8, &info, resource.put());
+    UINT timeout = 8;
+    if (poll) {
+        timeout = 0;
+    }
+    auto hr = cap.desktop->AcquireNextFrame(timeout, &info, resource.put());
     if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
         return false;
     }
@@ -1489,6 +1497,453 @@ struct ChihayaPresentTimes {
     }
 };
 
+static void rtRequirePipeline(const ChihayaCudaConfig &q) {
+    if (q.standard != 2147483647) {
+        throw std::runtime_error("Chihaya pipeline requires Latest");
+    }
+    if (q.model != "Chihaya-tsuki") {
+        throw std::runtime_error("Chihaya pipeline requires Tsuki");
+    }
+    if (q.plus) {
+        throw std::runtime_error("Chihaya pipeline requires ordinary mode");
+    }
+    if (q.renderer != "dx11-enhanced") {
+        throw std::runtime_error("Chihaya pipeline requires DX11 Enhanced");
+    }
+    if (q.factor != 4 || q.scale != 2) {
+        throw std::runtime_error("Chihaya pipeline requires FG4 SR2");
+    }
+    if (q.width != 1280 || q.height != 720) {
+        throw std::runtime_error("Chihaya pipeline requires 1280x720 input");
+    }
+    if (q.graph != "swift") {
+        throw std::runtime_error("Chihaya pipeline requires Swift");
+    }
+    if (q.srWeights != "base") {
+        throw std::runtime_error("Chihaya pipeline requires base SR weights");
+    }
+    if (q.convolution != 1) {
+        throw std::runtime_error("Chihaya pipeline requires cuDNN convolution 1");
+    }
+    if (q.backend != "cuda") {
+        throw std::runtime_error("Chihaya pipeline requires CUDA");
+    }
+}
+
+struct RtPipelineBank {
+    Image input[2], output[4];
+    std::array<ChihayaCudaImage, 2> inputs{};
+    std::array<ChihayaCudaImage, 4> outputs{};
+    com_ptr<ID3D11Query> retired;
+    // 0 空闲，1 待生产，2 生产中，3 就绪，4 呈现中，5 等 GPU 退役。
+    int state = 0;
+    uint64_t sequence = 0, epoch = 0;
+    bool pair = false;
+    double pts = 0, received = 0, begin = 0, ready = 0, due = 0, period = 0;
+    Json dispatch;
+};
+
+static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c,
+    const ChihayaCudaConfig &q, ID3D11Device *d, ID3D11DeviceContext *ctx, Capture &cap,
+    Render12 &renderer, IDXGISwapChain1 *chain, const DXGI_SWAP_CHAIN_DESC1 &desc,
+    Overlay &overlay, const std::shared_ptr<Surface> &surface, HWND output, HMONITOR monitor,
+    const RECT &bounds) {
+    rtRequirePipeline(q);
+    auto protection = winrt::com_ptr<ID3D11Multithread>();
+    check(ctx->QueryInterface(IID_PPV_ARGS(protection.put())));
+    protection->SetMultithreadProtected(TRUE);
+    // 捕获、桥接、查询和 Present 都只在本线程调用；生产线程不取得 immediate context。
+    RtPipelineBank banks[2];
+    D3D11_QUERY_DESC query{D3D11_QUERY_EVENT, 0};
+    for (auto &bank : banks) {
+        check(d->CreateQuery(&query, bank.retired.put()));
+        for (int i = 0; i < 2; ++i) {
+            bank.input[i] = image(d, q.width, q.height);
+            bank.inputs[i].texture = bank.input[i].texture.get();
+            bank.inputs[i].width = q.width;
+            bank.inputs[i].height = q.height;
+        }
+        for (int i = 0; i < 4; ++i) {
+            bank.output[i] = image(d, q.width * q.scale, q.height * q.scale, true);
+            bank.outputs[i].texture = bank.output[i].texture.get();
+            bank.outputs[i].width = q.width * q.scale;
+            bank.outputs[i].height = q.height * q.scale;
+        }
+    }
+    Image previous = image(d, q.width, q.height);
+    std::mutex mutex;
+    std::exception_ptr failure;
+    // Session、其统计及 CUDA 资源只归生产者。通过锁发布完整的不可变 dispatch 副本。
+    std::jthread producer([&](std::stop_token token) {
+        try {
+            RtSession session;
+            session.create(q);
+            if (chihayaCudaOutputCount(session.value) != 4) {
+                throw std::runtime_error("Chihaya pipeline output slot ABI mismatch");
+            }
+            while (!token.stop_requested() && !stop.stop_requested()) {
+                if (host.pause) {
+                    Sleep(2);
+                    continue;
+                }
+                int index = -1;
+                {
+                    std::lock_guard lock(mutex);
+                    for (int i = 0; i < 2; ++i) {
+                        if (banks[i].state != 1) {
+                            continue;
+                        }
+                        if (index < 0) {
+                            index = i;
+                        } else if (banks[i].sequence < banks[index].sequence) {
+                            index = i;
+                        }
+                    }
+                    if (index >= 0) {
+                        banks[index].state = 2;
+                    }
+                }
+                if (index < 0) {
+                    Sleep(2);
+                    continue;
+                }
+                if (token.stop_requested() || stop.stop_requested()) {
+                    return;
+                }
+                auto &bank = banks[index];
+                std::string error;
+                bank.begin = milliseconds();
+                if (!chihayaCudaProcess(session.value, bank.inputs, bank.outputs, 4, bank.sequence,
+                    !bank.pair, {}, error, !bank.pair)) {
+                    throw std::runtime_error("Chihaya pipeline CUDA " + error);
+                }
+                bank.ready = milliseconds();
+                auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
+                {
+                    std::lock_guard lock(mutex);
+                    bank.dispatch = std::move(dispatch);
+                    bank.state = 3;
+                }
+            }
+        } catch (...) {
+            std::lock_guard lock(mutex);
+            failure = std::current_exception();
+        }
+    });
+    ClipGuard clip;
+    auto timer = frameTimer();
+    bool have = false, paused = false;
+    uint64_t epoch = 0, sequence = 0;
+    int active = -1, slot = 0, frames = 0, generated = 0, skipped = 0, expired = 0;
+    double lastPts = 0, resumeAfter = 0, anchorPts = 0, anchorDue = 0;
+    double started = milliseconds();
+    double firstSubmit = 0, firstReturn = 0;
+    std::deque<double> intervals;
+    ChihayaPresentTimes times;
+    Json slots = Json::array();
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    auto retire = [&](int index) {
+        ctx->End(banks[index].retired.get());
+        ctx->Flush();
+        std::lock_guard lock(mutex);
+        banks[index].state = 5;
+    };
+    auto drain = [&] {
+        renderer.finish();
+        ctx->Flush();
+        double until = milliseconds() + 5000;
+        for (auto &bank : banks) {
+            if (bank.state != 5) {
+                continue;
+            }
+            auto result = ctx->GetData(bank.retired.get(), nullptr, 0, 0);
+            while (result == S_FALSE) {
+                check(d->GetDeviceRemovedReason());
+                if (milliseconds() >= until) {
+                    throw std::runtime_error("Chihaya pipeline GPU retirement timeout");
+                }
+                Sleep(2);
+                result = ctx->GetData(bank.retired.get(), nullptr, 0, 0);
+            }
+            check(result);
+        }
+    };
+    try {
+        while (!stop.stop_requested() && alive(hwnd, pid) && !surface->closed) {
+            {
+                std::lock_guard lock(mutex);
+                if (failure) {
+                    std::rethrow_exception(failure);
+                }
+                for (auto &bank : banks) {
+                    if (bank.state == 3 && bank.epoch != epoch) {
+                        bank.state = 0;
+                    }
+                    if (bank.state == 5) {
+                        auto result = ctx->GetData(bank.retired.get(), nullptr, 0,
+                            D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                        check(result);
+                        if (result == S_OK) {
+                            bank.state = 0;
+                        }
+                    }
+                }
+            }
+            if (host.requestedPlus) {
+                std::lock_guard lock(host.mutex);
+                host.requestedPlus = false;
+                host.switchError = "Chihaya pipeline does not support Plus; stop and disable pipeline first";
+            }
+            bool inactive = host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
+            if (inactive) {
+                if (!paused) {
+                    ++epoch;
+                    if (active >= 0) {
+                        retire(active);
+                        active = -1;
+                    }
+                    {
+                        std::lock_guard lock(mutex);
+                        for (auto &bank : banks) {
+                            if (bank.state == 1 || bank.state == 3) {
+                                bank.state = 0;
+                            }
+                        }
+                    }
+                    have = false;
+                    anchorPts = anchorDue = 0;
+                    intervals.clear();
+                    times = {};
+                    surface->visible = false;
+                    clip.restore();
+                    publish(host, {{"state", "paused"}, {"chihaya_pipeline", true}, {"frames", frames}});
+                    paused = true;
+                }
+                if (cap.pending) {
+                    cap.pending.Close();
+                    cap.pending = nullptr;
+                }
+                if (cap.pool) {
+                    while (auto stale = cap.pool.TryGetNextFrame()) {
+                        stale.Close();
+                    }
+                }
+                waitMs(timer.get(), 2);
+                continue;
+            }
+            if (paused) {
+                paused = false;
+                resumeAfter = milliseconds();
+            }
+            RECT current{};
+            GetClientRect(hwnd, &current);
+            if (!EqualRect(&client, &current) || MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) != monitor) {
+                throw std::runtime_error("engine.resize");
+            }
+            if (active < 0) {
+                std::lock_guard lock(mutex);
+                for (int i = 0; i < 2; ++i) {
+                    if (banks[i].state != 3) {
+                        continue;
+                    }
+                    if (active < 0) {
+                        active = i;
+                    } else if (banks[i].sequence < banks[active].sequence) {
+                        active = i;
+                    }
+                }
+                if (active >= 0) {
+                    banks[active].state = 4;
+                    slot = 0;
+                    if (!banks[active].pair) {
+                        slot = 3;
+                    }
+                    slots = Json::array();
+                    firstSubmit = firstReturn = 0;
+                }
+            }
+            if (active >= 0) {
+                auto &bank = banks[active];
+                double step = bank.period / 4;
+                double due = bank.due + slot * step;
+                double now = milliseconds();
+                if (!bank.pair) {
+                    due = now;
+                }
+                // 迟到一整槽才丢弃。绝不压缩剩余槽以追赶名义 120fps。
+                if (bank.pair && slot < 3 && now >= due + step) {
+                    slots.push_back({{"event", "skip"}, {"slot", slot}, {"phase", (slot + 1.) / 4},
+                        {"reason", "pipeline_late_full_slot"}, {"target_submit_due_qpc_ms", due},
+                        {"qpc_ms", now}});
+                    ++expired;
+                    ++slot;
+                    continue;
+                }
+                if (now >= due && !host.pause && !stop.stop_requested()) {
+                    double enter = milliseconds();
+                    renderer.input(bank.output[slot].texture.get());
+                    renderer.output(false, overlay, hwnd, host.hide);
+                    UINT flags = 0;
+                    if (desc.Flags) {
+                        flags = DXGI_PRESENT_ALLOW_TEARING;
+                    }
+                    double presentEnter = milliseconds();
+                    check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
+                    double returned = milliseconds();
+                    if (firstSubmit == 0) {
+                        firstSubmit = enter;
+                        firstReturn = returned;
+                    }
+                    Json event{{"event", "present"}, {"slot", slot}, {"phase", (slot + 1.) / 4},
+                        {"target_submit_due_qpc_ms", due}, {"submit_enter_qpc_ms", enter},
+                        {"present_enter_qpc_ms", presentEnter}, {"present_return_qpc_ms", returned},
+                        {"late_submit_ms", enter - due}, {"previous_return_gap_ms", nullptr}};
+                    if (times.last > 0) {
+                        event["previous_return_gap_ms"] = returned - times.last;
+                    }
+                    times.record(returned, step);
+                    slots.push_back(std::move(event));
+                    if (slot < 3) {
+                        ++generated;
+                    }
+                    ++slot;
+                    surface->visible = true;
+                    if (slot == 4) {
+                        ++frames;
+                        auto report = chihayaRunningState(c, q.width, q.height, bounds.right, bounds.bottom,
+                            frames, generated, returned - started, bank.ready - bank.begin, bank.dispatch);
+                        report["chihaya_pipeline"] = true;
+                        report["pipeline_banks"] = 2;
+                        report["pipeline_epoch"] = epoch;
+                        report["pipeline_sequence"] = bank.sequence;
+                        report["pipeline_H_target_ms"] = bank.due - bank.received;
+                        report["pipeline_H_actual_submit_ms"] = firstSubmit - bank.received;
+                        report["pipeline_H_actual_return_ms"] = firstReturn - bank.received;
+                        report["pipeline_capture_to_first_return_ms"] = firstReturn - bank.pts;
+                        report["pipeline_H_scope"] = "capture dequeue to first scheduled phase; endpoint is H+3*step";
+                        report["raw_pts_ms"] = bank.pts;
+                        report["capture_dequeue_qpc_ms"] = bank.received;
+                        report["capture_timestamp_valid"] = bank.pts <= bank.received;
+                        report["processing_start_qpc_ms"] = bank.begin;
+                        report["pipeline_ready_qpc_ms"] = bank.ready;
+                        report["receive_to_present_ms"] = returned - bank.received;
+                        report["capture_to_present_ms"] = returned - bank.pts;
+                        report["pipeline_queue_ms"] = bank.begin - bank.received;
+                        report["pipeline_ready_margin_ms"] = bank.due - bank.ready;
+                        report["capture_skipped"] = skipped;
+                        report["pair_valid"] = bank.pair;
+                        report["present_intervals"] = times.stats();
+                        report["present_step_ms"] = step;
+                        report["expired_phases"] = expired;
+                        Json expectedPhases = Json::array();
+                        Json selectedPhases = Json::array();
+                        if (bank.pair) {
+                            for (int i = 0; i < 4; ++i) {
+                                expectedPhases.push_back((i + 1.) / 4);
+                            }
+                        } else {
+                            expectedPhases.push_back(1.);
+                        }
+                        for (const auto &event : slots) {
+                            if (event.at("event") == "present") {
+                                selectedPhases.push_back(event.at("phase"));
+                            }
+                        }
+                        report["presentation_schedule"] = {{"slots", slots}, {"policy", "pipeline_fixed_source_anchor"},
+                            {"expected_phases", expectedPhases}, {"selected_phases", selectedPhases},
+                            {"deadline_qpc_ms", bank.due + 3 * step}, {"ready_qpc_ms", bank.ready}};
+                        chihayaStats(d, overlay, c, 2, report, intervals);
+                        publish(host, std::move(report));
+                        clip.update(hwnd, output, c, overlay, q.width * q.scale, q.height * q.scale);
+                        retire(active);
+                        active = -1;
+                    }
+                }
+            }
+            int free = -1;
+            {
+                std::lock_guard lock(mutex);
+                for (int i = 0; i < 2; ++i) {
+                    if (banks[i].state == 0) {
+                        free = i;
+                        break;
+                    }
+                }
+            }
+            if (free >= 0 && next(cap, hwnd, ctx, skipped, timer.get(), nullptr, true) && cap.pts >= resumeAfter) {
+                double received = milliseconds();
+                double dt = cap.pts - lastPts;
+                if (have && dt < 1) {
+                    continue;
+                }
+                bool pair = have && dt <= 150;
+                if (pair) {
+                    intervals.push_back(dt);
+                    if (intervals.size() > 240) {
+                        intervals.pop_front();
+                    }
+                }
+                double period = chihayaPeriod(intervals);
+                if (period <= 0) {
+                    period = 1000. / 30;
+                }
+                auto &bank = banks[free];
+                ctx->CopyResource(bank.input[1].texture.get(), cap.src.texture.get());
+                if (pair) {
+                    ctx->CopyResource(bank.input[0].texture.get(), previous.texture.get());
+                } else {
+                    ctx->CopyResource(bank.input[0].texture.get(), cap.src.texture.get());
+                    anchorPts = anchorDue = 0;
+                }
+                ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
+                // 在 CUDA map 前提交输入副本；map/unmap 与 stream sync 完成该 bank 的跨 API 交接。
+                ctx->Flush();
+                if (pair && anchorPts == 0) {
+                    anchorPts = cap.pts;
+                    anchorDue = received + period;
+                }
+                bank.pair = pair;
+                bank.pts = cap.pts;
+                bank.received = received;
+                bank.period = period;
+                bank.due = received;
+                if (pair) {
+                    bank.due = anchorDue + cap.pts - anchorPts;
+                }
+                bank.sequence = sequence++;
+                bank.epoch = epoch;
+                lastPts = cap.pts;
+                have = true;
+                {
+                    std::lock_guard lock(mutex);
+                    bank.state = 1;
+                }
+            } else {
+                waitMs(timer.get(), 1);
+            }
+        }
+    } catch (...) {
+        producer.request_stop();
+        producer.join();
+        clip.restore();
+        if (active >= 0) {
+            retire(active);
+        }
+        drain();
+        throw;
+    }
+    producer.request_stop();
+    producer.join();
+    clip.restore();
+    if (active >= 0) {
+        retire(active);
+    }
+    drain();
+    ctx->ClearState();
+    ctx->Flush();
+}
+
 // 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
 static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
     if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
@@ -1573,6 +2028,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     }
     auto w = cap.src.w, h = cap.src.h;
     auto q = rtConfig(c, w, h, gpu.AdapterLuid);
+    if (c.rtPipeline) {
+        rtRequirePipeline(q);
+    }
     auto surface = std::make_shared<Surface>();
     MONITORINFO mi{};
     mi.cbSize = sizeof mi;
@@ -1669,7 +2127,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     if (!renderer) {
         throw std::runtime_error("engine.rtPending");
     }
-    if (renderer != 4) {
+    if (renderer != 4 && !c.rtPipeline) {
         for (int i = 0; i < 4; ++i) {
             outputs[i] = image(d.get(), ow, oh, true);
             images[i].texture = outputs[i].texture.get();
@@ -1677,11 +2135,17 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             images[i].height = oh;
         }
     }
-    Image previous = image(d.get(), w, h);
+    Image previous;
+    if (!c.rtPipeline) {
+        previous = image(d.get(), w, h);
+    }
     // cap.src 与 previous 都是会话持有的持久纹理，不注册每次 WGC 提供的临时对象。
     RtSession session;
-    session.create(q);
-    int count = chihayaCudaOutputCount(session.value);
+    int count = 4;
+    if (!c.rtPipeline) {
+        session.create(q);
+        count = chihayaCudaOutputCount(session.value);
+    }
     if (count != c.factor || count < 2 || count > 4) {
         throw std::runtime_error("Chihaya output slot ABI mismatch");
     }
@@ -1700,6 +2164,10 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
         rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         check(d->CreateBlendState(&blend, overlay.alpha.put()));
+    }
+    if (c.rtPipeline) {
+        return renderChihayaPipeline(stop, host, hwnd, pid, c, q, d.get(), ctx.get(), cap,
+            *dx12, chain.get(), desc, overlay, surface, output, monitor, bounds);
     }
     ClipGuard clip;
     auto timer = frameTimer();
