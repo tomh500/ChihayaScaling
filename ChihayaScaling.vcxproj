@@ -91,6 +91,7 @@
     <BuildChannel Condition="'$(BuildChannel)'=='' and ('$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">Development</BuildChannel>
     <BuildChannel Condition="'$(BuildChannel)'==''">Release</BuildChannel>
     <CudnnBuildVersion>0</CudnnBuildVersion>
+    <DisableFastUpToDateCheck Condition="'$(Platform)'=='x64' and ('$(BuildChannel)'=='Nightly' or '$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/')))">true</DisableFastUpToDateCheck>
     <CudnnBuildVersion Condition="'$(Platform)'=='x64' and ('$(BuildChannel)'=='Nightly' or '$(ProductBranch)'=='dev' or $(ProductBranch.StartsWith('sq/'))) and Exists('$(CudnnIncludeDir)\cudnn.h') and Exists('$(CUDA_PATH)\include\nvrtc.h') and Exists('$(CUDA_PATH)\bin\nvrtc64_120_0.dll') and '$(CudnnRuntimeDirectory)'!=''">90701</CudnnBuildVersion>
     <ChannelId>0</ChannelId>
     <ChannelId Condition="'$(BuildChannel)'=='Release'">1</ChannelId>
