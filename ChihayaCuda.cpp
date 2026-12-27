@@ -1204,7 +1204,8 @@ struct Session {
         fusionSet(convolution, CUDNN_ATTR_CONVOLUTION_POST_PADDINGS, CUDNN_TYPE_INT64, 2, ones);
         fusionOk(fn_cudnnBackendFinalize(convolution), name + " convolution");
         auto conv = fusionDescriptor(plan, CUDNN_BACKEND_OPERATION_CONVOLUTION_FORWARD_DESCRIPTOR);
-        float one = 1, zero = 0, slope = .1f;
+        float one = 1, zero = 0;
+        double lowerClip = 0, slope = double(.1f);
         fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_CONV_DESC, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &convolution);
         fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_X, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &x);
         fusionSet(conv, CUDNN_ATTR_OPERATION_CONVOLUTION_FORWARD_W, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &w);
@@ -1229,8 +1230,8 @@ struct Session {
         auto activationMode = CUDNN_POINTWISE_RELU_FWD;
         fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, 1, &activationMode);
         fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_TYPE_DATA_TYPE, 1, &fp32);
-        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP, CUDNN_TYPE_FLOAT, 1, &zero);
-        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE, CUDNN_TYPE_FLOAT, 1, &slope);
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP, CUDNN_TYPE_DOUBLE, 1, &lowerClip);
+        fusionSet(activationDescriptor, CUDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE, CUDNN_TYPE_DOUBLE, 1, &slope);
         fusionOk(fn_cudnnBackendFinalize(activationDescriptor), name + " activation descriptor");
         auto activation = fusionDescriptor(plan, CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR);
         fusionSet(activation, CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, CUDNN_TYPE_BACKEND_DESCRIPTOR, 1, &activationDescriptor);
