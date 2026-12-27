@@ -70,10 +70,12 @@ std::string chihayaCudaDispatch(const ChihayaCudaInterop *session);
 // 调用前渲染器完成输入写入及上一组输出消费。外部缓冲必须提供跨 API 同步。
 // 返回时所有输出及完成信号已在 GPU 完成，首对输出可立即消费。
 // 输出数量恒为 factor，顺序为各中间相位，末尾为原尺寸或超分后的右端点。
+// endpointOnly 仅保证末槽有效，用于首帧或断流恢复；同时建立下一对的左端 SR 缓存。
 bool chihayaCudaProcess(ChihayaCudaInterop *session,
     const std::array<ChihayaCudaImage, 2> &input,
     const std::array<ChihayaCudaImage, 4> &output, int outputCount,
-    std::uint64_t leftSequence, bool reset, const ChihayaCudaSync &sync, std::string &error);
+    std::uint64_t leftSequence, bool reset, const ChihayaCudaSync &sync, std::string &error,
+    bool endpointOnly = false);
 
 }
 #endif

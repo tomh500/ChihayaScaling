@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <chrono>
 #include <fcntl.h>
 #include <io.h>
 #if defined(CHI_CUDA12)
@@ -427,9 +428,16 @@ struct Session {
     CUcontext previousCtx = nullptr;
     CUstream stream = nullptr;
     CUevent elapsedStart = nullptr, elapsedEnd = nullptr;
+    CUevent inputEnd = nullptr, inferenceEnd = nullptr;
+    CUevent flowStart = nullptr, flowEnd = nullptr;
+    CUevent composeStart = nullptr, composeEnd = nullptr;
+    CUevent srStart = nullptr, srEnd = nullptr;
     std::uint64_t completedPairs = 0;
     CUmodule main = nullptr, high = nullptr;
     CUgraphExec replay[2][2] = {};
+    CUgraphExec endpointReplay[2] = {};
+    int graphBuilds = 0;
+    double graphBuildMs = 0;
     std::map<string, CUfunction> functions;
     std::map<string, Layer> layers;
     Ptr time = 0, slots[2] = {}, side[4] = {}, scratch[2] = {};
@@ -527,6 +535,11 @@ struct Session {
                         if (exec) {
                             fn_cuGraphExecDestroy(exec);
                         }
+                    }
+                }
+                for (auto exec : endpointReplay) {
+                    if (exec) {
+                        fn_cuGraphExecDestroy(exec);
                     }
                 }
                 fn_cuStreamDestroy(stream);
@@ -716,6 +729,14 @@ struct Session {
         if (interop) {
             ok(fn_cuEventCreate(&elapsedStart, CU_EVENT_DEFAULT));
             ok(fn_cuEventCreate(&elapsedEnd, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&inputEnd, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&inferenceEnd, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&flowStart, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&flowEnd, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&composeStart, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&composeEnd, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&srStart, CU_EVENT_DEFAULT));
+            ok(fn_cuEventCreate(&srEnd, CU_EVENT_DEFAULT));
         }
         main = compile(p.source + "\n" + convolution, p.w, p.h);
         if (!p.compose.empty()) {
@@ -884,6 +905,7 @@ struct Session {
 
     void interpolate() {
         int n = p.w * p.h, m = p.grid.w * p.grid.h;
+        record(composeStart);
         if (p.factor == 2) {
             run("compose", n, raw, field, mask, low[0]);
         } else if (p.factor == 4) {
@@ -904,28 +926,57 @@ struct Session {
             run("compose", n, raw, field, mask, low[1]);
             run("compose", n, raw, uv + 16 * m, alpha + 4 * m, low[2]);
         }
+        record(composeEnd);
         if (p.scale == 2) {
+            record(srStart);
             for (int i = 0; i < p.factor - 1; ++i) {
                 upscale(low[i], out[i]);
             }
             upscale(raw + 4 * n, out[p.factor - 1]);
+            record(srEnd);
         }
     }
 
+    void record(CUevent event) {
+        if (event) {
+            ok(fn_cuEventRecord(event, stream));
+        }
+    }
+
+    double gpuTime(CUevent start, CUevent end) {
+        float value = 0;
+        ok(fn_cuEventElapsedTime(&value, start, end));
+        return value;
+    }
+
+    double hostTime() {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
     void capture(CUgraphExec &exec, bool cold) {
+        double begin = hostTime();
         int n = p.w * p.h;
         CUgraph graph = nullptr;
         ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
         try {
             if (high) {
+                record(srStart);
                 if (cold) {
                     upscale(raw, slots[slot]);
                 }
                 upscale(raw + 4 * n, slots[1 - slot]);
+                record(srEnd);
+                record(flowStart);
                 flow();
+                record(flowEnd);
+                record(composeStart);
                 run("high", 4 * n, slots[slot], field, mask, out[0], slots[1 - slot]);
+                record(composeEnd);
             } else {
+                record(flowStart);
                 flow();
+                record(flowEnd);
                 interpolate();
             }
         } catch (...) {
@@ -939,6 +990,45 @@ struct Session {
         auto status = fn_cuGraphInstantiateWithFlags(&exec, graph, 0);
         fn_cuGraphDestroy(graph);
         ok(status);
+        ++graphBuilds;
+        graphBuildMs += hostTime() - begin;
+    }
+
+    void endpoint(int left) {
+        if (p.scale == 2) {
+            auto &exec = endpointReplay[slot];
+            if (!exec) {
+                double begin = hostTime();
+                CUgraph graph = nullptr;
+                ok(fn_cuStreamBeginCapture(stream, CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+                try {
+                    record(srStart);
+                    Ptr target = out[p.factor - 1];
+                    if (high) {
+                        target = slots[slot];
+                    }
+                    upscale(raw + 4 * p.w * p.h, target);
+                    record(srEnd);
+                } catch (...) {
+                    fn_cuStreamEndCapture(stream, &graph);
+                    if (graph) {
+                        fn_cuGraphDestroy(graph);
+                    }
+                    throw;
+                }
+                ok(fn_cuStreamEndCapture(stream, &graph));
+                auto status = fn_cuGraphInstantiateWithFlags(&exec, graph, 0);
+                fn_cuGraphDestroy(graph);
+                ok(status);
+                ++graphBuilds;
+                graphBuildMs += hostTime() - begin;
+            }
+            ok(fn_cuGraphLaunch(exec, stream));
+            if (high) {
+                out[p.factor - 1] = slots[slot];
+            }
+        }
+        last = left + 1;
     }
 
     void enqueue(int left, bool reset) {
@@ -1129,7 +1219,9 @@ struct Session {
 
     void process(const std::array<ChihayaCudaImage, 2> &input,
         const std::array<ChihayaCudaImage, 4> &output, int count,
-        int left, bool reset, const ChihayaCudaSync &sync) {
+        int left, bool reset, const ChihayaCudaSync &sync, bool endpointOnly) {
+        double begin = hostTime();
+        graphBuildMs = 0;
         check(sync.waitCount >= 0 && sync.waitCount <= 2 &&
               sync.signalCount >= 0 && sync.signalCount <= 2, "external semaphore count");
         int expected = p.factor;
@@ -1165,6 +1257,7 @@ struct Session {
         }
         bool mapped = false;
         try {
+            double mapBegin = hostTime();
             for (int i = 0; i < sync.waitCount; ++i) {
                 wait(sync.wait[i]);
             }
@@ -1172,11 +1265,25 @@ struct Session {
                 ok(fn_cuGraphicsMapResources(unsigned(graphics.size()), graphics.data(), stream));
                 mapped = true;
             }
+            double mapMs = hostTime() - mapBegin;
             ok(fn_cuEventRecord(elapsedStart, stream));
-            copyImage(*list[0], raw, true);
+            if (!endpointOnly) {
+                copyImage(*list[0], raw, true);
+            }
             copyImage(*list[1], raw + 4 * p.w * p.h, true);
-            enqueue(left, reset);
-            for (int i = 0; i < count; ++i) {
+            record(inputEnd);
+            bool cold = high && (reset || left != last);
+            if (endpointOnly) {
+                endpoint(left);
+            } else {
+                enqueue(left, reset);
+            }
+            record(inferenceEnd);
+            int first = 0;
+            if (endpointOnly) {
+                first = count - 1;
+            }
+            for (int i = first; i < count; ++i) {
                 Ptr src = out[i];
                 if (p.scale == 1 && i == count - 1) {
                     src = raw + 4 * p.w * p.h;
@@ -1191,7 +1298,9 @@ struct Session {
             for (int i = 0; i < sync.signalCount; ++i) {
                 signal(sync.signal[i]);
             }
+            double syncBegin = hostTime();
             ok(fn_cuStreamSynchronize(stream));
+            double syncMs = hostTime() - syncBegin;
             float milliseconds = 0;
             ok(fn_cuEventElapsedTime(&milliseconds, elapsedStart, elapsedEnd));
             ++completedPairs;
@@ -1199,6 +1308,28 @@ struct Session {
             p.key["gpu_elapsed_scope"] = "CUDA input-copy + interpolation/SR + output-copy";
             p.key["completed_pairs"] = completedPairs;
             p.key["output_ready"] = true;
+            p.key["endpoint_only"] = endpointOnly;
+            p.key["sr_left_reused"] = high && !endpointOnly && !cold;
+            p.key["input_copy_gpu_ms"] = gpuTime(elapsedStart, inputEnd);
+            p.key["inference_gpu_ms"] = gpuTime(inputEnd, inferenceEnd);
+            p.key["output_copy_gpu_ms"] = gpuTime(inferenceEnd, elapsedEnd);
+            double fgMs = 0;
+            if (!endpointOnly) {
+                fgMs = gpuTime(flowStart, flowEnd) + gpuTime(composeStart, composeEnd);
+            }
+            p.key["fg_gpu_elapsed_ms"] = fgMs;
+            double srMs = 0;
+            if (p.scale == 2) {
+                srMs = gpuTime(srStart, srEnd);
+            }
+            p.key["sr_gpu_elapsed_ms"] = srMs;
+            p.key["host_map_ms"] = mapMs;
+            p.key["host_sync_ms"] = syncMs;
+            p.key["host_graph_build_ms"] = graphBuildMs;
+            p.key["graph_builds"] = graphBuilds;
+            p.key["host_process_ms"] = hostTime() - begin;
+            p.key["gpu_timing_scope"] = "CUDA stream events; FG=motion+compose; SR=endpoint upscales";
+            p.key["host_timing_scope"] = "CUDA process only; excludes capture and presentation";
         } catch (...) {
             if (mapped) {
                 fn_cuGraphicsUnmapResources(unsigned(graphics.size()), graphics.data(), stream);
@@ -1431,7 +1562,8 @@ std::string chihayaCudaDispatch(const ChihayaCudaInterop *session) {
 bool chihayaCudaProcess(ChihayaCudaInterop *session,
     const std::array<ChihayaCudaImage, 2> &input,
     const std::array<ChihayaCudaImage, 4> &output, int outputCount,
-    std::uint64_t leftSequence, bool reset, const ChihayaCudaSync &sync, std::string &error) {
+    std::uint64_t leftSequence, bool reset, const ChihayaCudaSync &sync, std::string &error,
+    bool endpointOnly) {
     error.clear();
     try {
         check(session != nullptr, "CUDA session missing");
@@ -1440,7 +1572,7 @@ bool chihayaCudaProcess(ChihayaCudaInterop *session,
 #if defined(CHI_CUDA12)
         auto &s = *session->session;
         CudaContextScope context(s);
-        s.process(input, output, outputCount, int(leftSequence), reset, sync);
+        s.process(input, output, outputCount, int(leftSequence), reset, sync, endpointOnly);
         return true;
 #else
         throw std::runtime_error("CUDA 12 SDK unavailable at build time");
