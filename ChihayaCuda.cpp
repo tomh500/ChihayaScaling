@@ -20,6 +20,7 @@
 #include <wrl/client.h>
 #if defined(CHI_CUDNN9)
 #include <cudnn.h>
+static_assert(CUDNN_VERSION == 90701, "Chihaya CUDA requires cuDNN 9.7.1 headers");
 #endif
 #endif
 
