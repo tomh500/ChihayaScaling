@@ -1643,9 +1643,15 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
             continue;
         }
-        double dt = cap.pts - last;
+        double dt = 0;
+        if (have) {
+            dt = cap.pts - last;
+            if (dt < 1) {
+                continue;
+            }
+        }
         last = cap.pts;
-        bool pair = have && dt >= 1 && dt <= 150;
+        bool pair = have && dt <= 150;
         if (pair) {
             intervals.push_back(dt);
             if (intervals.size() > 240) {
@@ -1670,11 +1676,13 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
 #endif
         std::string error;
         double begin = milliseconds();
-        // 每组冷启动，切镜不继承另一场景的 SR 端点。后续可单独验证同场景缓存候选。
-        if (!chihayaCudaProcess(session.value, input, images, count, sequence, true, sync, error)) {
+        // 连续组的左端就是上一组的右端。断流后只消费末槽，避免无效插帧再次拖过配对时限。
+        if (!chihayaCudaProcess(session.value, input, images, count, sequence, !pair, sync, error, !pair)) {
             throw std::runtime_error("Chihaya CUDA " + error);
         }
-        double cudaWall = milliseconds() - begin;
+        double ready = milliseconds();
+        double cudaWall = ready - begin;
+        double pacing = 0;
         auto present = [&](int slot) {
 #ifdef CHI_VULKAN
             if (vk) {
@@ -1703,20 +1711,31 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 }
                 present(i);
                 ++generated;
-                waitMs(timer.get(), begin + (i + 1) * std::clamp(dt, 4., 100.) / c.factor - milliseconds());
+                double beforeWait = milliseconds();
+                double due = begin + (i + 1) * std::clamp(dt, 4., 100.) / c.factor;
+                if (due > beforeWait) {
+                    waitMs(timer.get(), due - beforeWait);
+                    pacing += milliseconds() - beforeWait;
+                }
             }
         }
+        double presented = 0;
         if (!stop.stop_requested() && !host.pause) {
             present(count - 1);
+            presented = milliseconds();
         }
 #ifdef CHI_VULKAN
         if (vk) {
             vk->finishGroup();
         }
 #endif
+        if (!presented) {
+            have = false;
+            continue;
+        }
         surface->visible = true;
         clip.update(hwnd, output, c, overlay, ow, oh);
-        ctx->CopyResource(previous.texture.get(), cap.src.texture.get());
+        std::swap(previous, cap.src);
         have = true;
         ++sequence;
         ++frames;
@@ -1724,6 +1743,13 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double now = milliseconds();
         auto report = chihayaRunningState(c, w, h, bounds.right, bounds.bottom,
             frames, generated, now - started, cudaWall, std::move(dispatch));
+        report["capture_age_ms"] = begin - cap.pts;
+        report["capture_interval_ms"] = dt;
+        report["capture_skipped"] = skipped;
+        report["pair_valid"] = pair;
+        report["pacing_ms"] = pacing;
+        report["present_ms"] = presented - ready - pacing;
+        report["capture_to_present_ms"] = presented - cap.pts;
         if (now - statsAt >= 250) {
             chihayaStats(d.get(), overlay, c, renderer, report, intervals);
             statsAt = now;
