@@ -1770,6 +1770,17 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double period = chihayaPeriod(intervals);
         double step = period / count;
         double deadline = begin + period;
+        // 快推理遇到短捕获间隔时，新组不能紧跟上一组端点返回。
+        double groupDue = std::min(presentTimes.last + step, deadline);
+        double beforeGroupWait = milliseconds();
+        if (presentTimes.last > 0 && beforeGroupWait < groupDue) {
+            double now = beforeGroupWait;
+            while (now < groupDue && !stop.stop_requested() && !host.pause) {
+                waitMs(timer.get(), std::min(2., groupDue - now));
+                now = milliseconds();
+            }
+            pacing += now - beforeGroupWait;
+        }
         if (pair) {
             // 推理结束后才有可显示的帧。留不足半槽时跳过过期相位，等待不跨入下一源帧周期。
             int first = 0;
