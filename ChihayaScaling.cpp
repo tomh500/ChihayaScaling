@@ -4463,6 +4463,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             std::cin >> q;
             return chihayaResourcesProbe(q.at("root").get<std::string>());
         }
+        if (mode == L"--chihaya-cuda-convolution-probe") {
+            return chihayaCudaConvolutionProbe();
+        }
         if (mode == L"--chihaya-inactive-sr-probe") {
             return chihayaInactiveSrProbe();
         }

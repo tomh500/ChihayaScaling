@@ -398,6 +398,7 @@ Json request(const Json &profile, int standard) {
     if (standard == 2147483647 && rt) {
         result["chihaya_graph"] = s.value("ChihayaGraph", "");
         result["chihaya_sr_weights"] = s.value("ChihayaSrWeights", "base");
+        result["chihaya_convolution"] = s.value("ChihayaConvolution", 0);
         result["chihaya_scale"] = 1;
         if (s["Generate"] == true && s["SuperResolutionEnabled"] == true) {
             result["chihaya_scale"] = 2;
@@ -981,6 +982,10 @@ Config::Config(const Json &j) {
         rtGraph = j.value("chihaya_graph", "");
         rtSrWeights = j.value("chihaya_sr_weights", "base");
         rtUpscale = j.value("chihaya_scale", 1);
+        rtConvolution = j.value("chihaya_convolution", 0);
+        if (rtConvolution != 0 && rtConvolution != 1) {
+            throw std::runtime_error("engine.rtMode");
+        }
         if (rtUpscale != 1 && rtUpscale != 2) {
             throw std::runtime_error("engine.rtMode");
         }

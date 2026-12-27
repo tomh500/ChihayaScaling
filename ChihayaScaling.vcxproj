@@ -342,6 +342,8 @@
     <ClInclude Include="Render12.h" />
     <ClCompile Include="ChihayaCuda.cpp">
       <AdditionalIncludeDirectories>$(CUDA_PATH)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories Condition="Exists('$(CudnnIncludeDir)\cudnn.h')">$(CudnnIncludeDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="Exists('$(CudnnIncludeDir)\cudnn.h')">CHI_CUDNN9;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="Exists('$(CUDA_PATH)\include\nvrtc.h') and Exists('$(CUDA_PATH)\bin\nvrtc64_120_0.dll')">CHI_CUDA12;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClInclude Include="ChihayaCudaInterop.h" />
