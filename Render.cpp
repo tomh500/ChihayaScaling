@@ -1172,6 +1172,7 @@ static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &lui
     q.height = h;
     q.factor = c.factor;
     q.scale = c.rtUpscale;
+    q.convolution = c.rtConvolution;
     q.model = c.model;
     q.graph = c.rtGraph;
     q.srWeights = c.rtSrWeights;
@@ -1926,6 +1927,7 @@ int chihayaInteropProbe(const Json &request) {
         c.model = model;
         c.factor = request.value("factor", 2);
         c.rtUpscale = request.value("scale", 1);
+        c.rtConvolution = request.value("convolution", 0);
         c.rtGraph = request.value("graph", "");
         c.rtSrWeights = request.value("sr_weights", "base");
         c.renderer = request.value("renderer", "dx11");
