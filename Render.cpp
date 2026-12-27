@@ -1805,10 +1805,13 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         double ready = milliseconds();
         double cudaWall = ready - begin;
         double pacing = 0;
-        auto present = [&](int slot) {
+        double presentEnter = 0, presentReturn = 0;
+        auto submitPresent = [&](int slot) {
 #ifdef CHI_VULKAN
             if (vk) {
+                presentEnter = milliseconds();
                 vk->present(slot);
+                presentReturn = milliseconds();
                 return;
             }
 #endif
@@ -1824,26 +1827,58 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             if (desc.Flags) {
                 flags = DXGI_PRESENT_ALLOW_TEARING;
             }
+            presentEnter = milliseconds();
             check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
+            presentReturn = milliseconds();
         };
         double period = chihayaPeriod(intervals);
         double step = period / count;
         double deadline = begin + period;
+        Json phaseDiagnostics = Json::array();
+        Json expectedPhases = Json::array();
+        Json selectedPhases = Json::array();
+        for (int i = 0; i < count; ++i) {
+            expectedPhases.push_back((i + 1.) / count);
+        }
+        auto skipPhase = [&](int slot, const char *reason) {
+            phaseDiagnostics.push_back({{"slot", slot}, {"phase", (slot + 1.) / count},
+                {"event", "skip"}, {"reason", reason}, {"qpc_ms", milliseconds()},
+                {"deadline_qpc_ms", deadline}});
+        };
+        auto present = [&](int slot, double due, double waited) {
+            double submitEnter = milliseconds();
+            submitPresent(slot);
+            Json event{{"slot", slot}, {"phase", (slot + 1.) / count}, {"event", "present"},
+                {"target_submit_due_qpc_ms", due}, {"wait_before_submit_ms", waited},
+                {"submit_enter_qpc_ms", submitEnter}, {"present_enter_qpc_ms", presentEnter},
+                {"present_return_qpc_ms", presentReturn}, {"present_call_ms", presentReturn - presentEnter},
+                {"deadline_qpc_ms", deadline}, {"past_deadline", presentReturn > deadline}};
+            event["previous_return_gap_ms"] = nullptr;
+            if (presentTimes.last > 0) {
+                event["previous_return_gap_ms"] = presentReturn - presentTimes.last;
+            }
+            phaseDiagnostics.push_back(std::move(event));
+            selectedPhases.push_back((slot + 1.) / count);
+        };
         // 快推理遇到短捕获间隔时，新组不能紧跟上一组端点返回。
         double groupDue = std::min(presentTimes.last + step, deadline);
         double beforeGroupWait = milliseconds();
+        double slotWait = 0;
+        double slotDue = std::max(groupDue, ready);
         if (presentTimes.last > 0 && beforeGroupWait < groupDue) {
             double now = beforeGroupWait;
             while (now < groupDue && !stop.stop_requested() && !host.pause) {
                 waitMs(timer.get(), std::min(2., groupDue - now));
                 now = milliseconds();
             }
-            pacing += now - beforeGroupWait;
+            slotWait = now - beforeGroupWait;
+            pacing += slotWait;
         }
         if (pair) {
             // 推理结束后才有可显示的帧。留不足半槽时跳过过期相位，等待不跨入下一源帧周期。
             int first = 0;
             while (first < count - 1 && deadline - ready < (count - 1 - first) * step * .5) {
+                skipPhase(first, "insufficient_half_step_capacity");
                 ++first;
                 ++expired;
             }
@@ -1853,25 +1888,34 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 }
                 double before = milliseconds();
                 if (deadline - before < step * .5) {
+                    for (int j = i; j < count - 1; ++j) {
+                        skipPhase(j, "deadline_less_than_half_step");
+                    }
                     expired += count - 1 - i;
                     break;
                 }
                 double spacing = std::min(step, (deadline - before) / (count - 1 - i));
-                present(i);
+                present(i, slotDue, slotWait);
                 ++generated;
                 double beforeWait = milliseconds();
-                presentTimes.record(beforeWait, step);
+                presentTimes.record(presentReturn, step);
                 double due = before + spacing;
+                slotDue = due;
+                slotWait = 0;
                 if (due > beforeWait) {
                     waitMs(timer.get(), due - beforeWait);
-                    pacing += milliseconds() - beforeWait;
+                    slotWait = milliseconds() - beforeWait;
+                    pacing += slotWait;
                 }
+                phaseDiagnostics.back()["next_submit_due_qpc_ms"] = due;
+                phaseDiagnostics.back()["next_spacing_ms"] = spacing;
+                phaseDiagnostics.back()["wait_after_submit_ms"] = slotWait;
             }
         }
         double presented = 0;
         if (!stop.stop_requested() && !host.pause) {
-            present(count - 1);
-            presented = milliseconds();
+            present(count - 1, slotDue, slotWait);
+            presented = presentReturn;
             presentTimes.record(presented, step);
         }
 #ifdef CHI_VULKAN
@@ -1911,6 +1955,11 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         report["present_intervals"] = presentTimes.stats();
         report["present_step_ms"] = step;
         report["expired_phases"] = expired;
+        report["presentation_schedule"] = {{"ready_qpc_ms", ready}, {"deadline_qpc_ms", deadline},
+            {"ready_budget_ms", deadline - ready}, {"step_ms", step},
+            {"expected_phases", std::move(expectedPhases)}, {"selected_phases", std::move(selectedPhases)},
+            {"call_scope", "DXGI Present, or complete Vulkan present path"},
+            {"slots", std::move(phaseDiagnostics)}};
         if (now - statsAt >= 250) {
             chihayaStats(d.get(), overlay, c, renderer, report, intervals);
             statsAt = now;
