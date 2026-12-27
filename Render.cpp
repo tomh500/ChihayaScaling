@@ -1165,6 +1165,64 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
 }
 #endif
 #if defined(CHI_PREVIEW_BUILD)
+static int rtConvolutionGraph(const ChihayaCudaConfig &q, const char *pairGraph) {
+    if (q.factor == 2) {
+        if (q.graph == pairGraph) {
+            return 1;
+        }
+    } else if (q.factor == 4) {
+        if (q.graph == "swift") {
+            return 1;
+        }
+    }
+    return 0;
+}
+static int rtConvolutionModel(const ChihayaCudaConfig &q) {
+    if (q.model == "Chihaya-sq") {
+        return rtConvolutionGraph(q, "midpoint-x4");
+    } else if (q.model == "Chihaya-lemoe") {
+        return rtConvolutionGraph(q, "temporal-x2");
+    } else if (q.model == "Chihaya-yaoxi") {
+        return rtConvolutionGraph(q, "temporal-x2");
+    } else if (q.model == "Chihaya-tsuki") {
+        return rtConvolutionGraph(q, "temporal-x2");
+    }
+    return 0;
+}
+static int rtConvolutionScale(const ChihayaCudaConfig &q) {
+    if (q.scale == 1) {
+        return rtConvolutionModel(q);
+    } else if (q.scale == 2) {
+        return rtConvolutionModel(q);
+    }
+    return 0;
+}
+static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
+    if (q.standard != 2147483647) {
+        return 0;
+    }
+    if (q.plus) {
+        return 0;
+    }
+    if (q.backend != "cuda") {
+        return 0;
+    }
+    if (q.srWeights != "base") {
+        return 0;
+    }
+    if (q.renderer == "dx11") {
+        return rtConvolutionScale(q);
+    } else if (q.renderer == "dx11-enhanced") {
+        return rtConvolutionScale(q);
+    }
+    return 0;
+}
+static int rtSelectedConvolution(const ChihayaCudaConfig &q, int requested) {
+    if (requested == -1) {
+        return rtDefaultConvolution(q);
+    }
+    return requested;
+}
 static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &luid) {
     ChihayaCudaConfig q;
     q.standard = c.implementationStandard;
@@ -1172,7 +1230,6 @@ static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &lui
     q.height = h;
     q.factor = c.factor;
     q.scale = c.rtUpscale;
-    q.convolution = c.rtConvolution;
     q.model = c.model;
     q.graph = c.rtGraph;
     q.srWeights = c.rtSrWeights;
@@ -1212,6 +1269,7 @@ static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &lui
             }
         }
     }
+    q.convolution = rtSelectedConvolution(q, c.rtConvolution);
     return q;
 }
 struct RtSession {
@@ -1643,6 +1701,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             }
             auto nextConfig = q;
             nextConfig.plus = host.requestedPlus.load();
+            nextConfig.convolution = rtSelectedConvolution(nextConfig, c.rtConvolution);
             RtSession nextSession;
             try {
                 nextSession.create(nextConfig);
