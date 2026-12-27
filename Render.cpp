@@ -1229,7 +1229,7 @@ static int rtConvolutionBackend(const ChihayaCudaConfig &q) {
     } else if (q.renderer == "dx11-enhanced") {
         return rtConvolutionScale(q);
     } else if (q.renderer == "dx12") {
-        return rtConvolutionOrdinaryPair(q);
+        return rtConvolutionScale(q);
     } else if (q.renderer == "vulkan") {
         return rtConvolutionOrdinaryPair(q);
     }
