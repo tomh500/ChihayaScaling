@@ -2159,7 +2159,7 @@ int chihayaCudaHost() {
             check(q.at("diagnostic_directory").is_string(), "diagnostic directory type");
             string name = q.at("diagnostic_directory");
             check(!name.empty(), "diagnostic directory empty");
-            diagnosticDirectory = fs::u8path(name);
+            diagnosticDirectory = fs::path(std::u8string(name.begin(), name.end()));
             check(diagnosticDirectory.is_absolute(), "diagnostic directory must be absolute");
             bool supported = false;
             if (p.model == "Chihaya-yaoxi" && p.graph == "bolt344" && p.factor == 4 && p.scale == 1) {
