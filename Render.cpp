@@ -1260,6 +1260,53 @@ static int rtSelectedConvolution(const ChihayaCudaConfig &q, int requested) {
     }
     return requested;
 }
+static void rtRequireSrFusion(const ChihayaCudaConfig &q, bool pipeline) {
+    if (q.srFusion == 0) {
+        return;
+    }
+    if (q.srFusion != 1) {
+        throw std::runtime_error("Chihaya SR fusion selection is unsupported");
+    }
+    if (q.standard != 2147483647) {
+        throw std::runtime_error("Chihaya SR fusion requires Latest");
+    }
+    if (!pipeline) {
+        throw std::runtime_error("Chihaya SR fusion requires explicit pipeline mode");
+    }
+    if (q.model != "Chihaya-tsuki") {
+        throw std::runtime_error("Chihaya SR fusion requires Tsuki");
+    }
+    if (q.plus) {
+        throw std::runtime_error("Chihaya SR fusion requires ordinary mode");
+    }
+    if (q.renderer != "dx11-enhanced") {
+        throw std::runtime_error("Chihaya SR fusion requires DX11 Enhanced");
+    }
+    if (q.backend != "cuda") {
+        throw std::runtime_error("Chihaya SR fusion requires CUDA");
+    }
+    if (q.graph != "swift") {
+        throw std::runtime_error("Chihaya SR fusion requires Swift");
+    }
+    if (q.srWeights != "base") {
+        throw std::runtime_error("Chihaya SR fusion requires base SR weights");
+    }
+    if (q.factor != 4) {
+        throw std::runtime_error("Chihaya SR fusion requires FG4");
+    }
+    if (q.scale != 2) {
+        throw std::runtime_error("Chihaya SR fusion requires SR2");
+    }
+    if (q.width != 1280) {
+        throw std::runtime_error("Chihaya SR fusion requires 1280x720 input");
+    }
+    if (q.height != 720) {
+        throw std::runtime_error("Chihaya SR fusion requires 1280x720 input");
+    }
+    if (q.convolution != 1) {
+        throw std::runtime_error("Chihaya SR fusion requires cuDNN convolution 1");
+    }
+}
 static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &luid) {
     ChihayaCudaConfig q;
     q.standard = c.implementationStandard;
@@ -1307,6 +1354,8 @@ static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &lui
         }
     }
     q.convolution = rtSelectedConvolution(q, c.rtConvolution);
+    q.srFusion = c.rtSrFusion;
+    rtRequireSrFusion(q, c.rtPipeline);
     return q;
 }
 int chihayaConvolutionBuildProbe() {
@@ -1407,6 +1456,7 @@ static void chihayaStats(ID3D11Device *d, Overlay &overlay, const Config &c, int
 }
 static Json chihayaRunningState(const Config &c, int w, int h, int sw, int sh,
     int frames, int generated, double elapsed, double cudaWall, Json dispatch) {
+    int actualSrFusion = dispatch.value("sr_fusion", 0);
     return Json{{"state", "running"}, {"renderer", c.renderer}, {"requested_renderer", c.requestedRenderer},
         {"backend", "CUDA"}, {"compute_api", "CUDA"}, {"present_api", c.renderer},
         {"transfer_path", "GPU"}, {"frames", frames}, {"generated", generated},
@@ -1414,7 +1464,8 @@ static Json chihayaRunningState(const Config &c, int w, int h, int sw, int sh,
         {"fps", 1000. * frames / std::max(1., elapsed)},
         {"output_fps", 1000. * (frames + generated) / std::max(1., elapsed)},
         {"factor", c.factor}, {"gpu_timing_valid", false}, {"pair_ms", nullptr}, {"mid_ms", nullptr},
-        {"plus_optimizations", c.plusOptimizations}, {"generation", std::move(dispatch)},
+        {"plus_optimizations", c.plusOptimizations}, {"requested_sr_fusion", c.rtSrFusion},
+        {"sr_fusion", actualSrFusion}, {"generation", std::move(dispatch)},
         {"cuda_wall_ms", cudaWall}, {"dropped_options", c.droppedOptions}, {"player_experience_verified", false}};
 }
 int chihayaStatusContractProbe() {

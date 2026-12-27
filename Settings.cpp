@@ -1035,7 +1035,23 @@ Config::Config(const Json &j) {
     } else if (model == "Chihaya-tsuki") {
         configureRt();
     }
+    auto fusion = j.value("chihaya_sr_fusion", Json(0));
+    if (!fusion.is_number_integer()) {
+        throw std::runtime_error("Chihaya SR fusion selection must be an integer");
+    }
+    if (fusion != 0 && fusion != 1) {
+        throw std::runtime_error("Chihaya SR fusion selection is unsupported");
+    }
+    rtSrFusion = fusion.get<int>();
     rtPipeline = j.value("chihaya_pipeline", false);
+    if (rtSrFusion == 1) {
+        if (implementationStandard != 2147483647) {
+            throw std::runtime_error("Chihaya SR fusion requires Latest");
+        }
+        if (!rtPipeline) {
+            throw std::runtime_error("Chihaya SR fusion requires explicit pipeline mode");
+        }
+    }
     if (rtPipeline) {
         if (implementationStandard != 2147483647) {
             throw std::runtime_error("Chihaya pipeline requires Latest");

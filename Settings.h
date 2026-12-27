@@ -107,6 +107,7 @@ struct Config {
     std::string rtGraph, rtSrWeights = "base";
     int rtUpscale = 1;
     int rtConvolution = -1;
+    int rtSrFusion = 0;
     bool rtPipeline = false;
     bool pin, staticHud, decisive, coherent, contrail, linear;
     bool smart, fast, adaptive, pacer, followRefresh, responsive, clip, independent, cursorWarp;

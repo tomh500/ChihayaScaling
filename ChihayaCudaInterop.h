@@ -17,6 +17,7 @@ struct ChihayaCudaConfig {
     int factor = 0;
     int scale = 0;
     int convolution = 0;
+    int srFusion = 0;
     bool plus = false;
     std::string model;
     std::string graph;
