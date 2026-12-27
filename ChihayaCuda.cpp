@@ -2162,9 +2162,9 @@ int chihayaCudaHost() {
             diagnosticDirectory = fs::u8path(name);
             check(diagnosticDirectory.is_absolute(), "diagnostic directory must be absolute");
             bool supported = false;
-            if (p.model == "yaoxi" && p.graph == "bolt344" && p.factor == 4 && p.scale == 1) {
+            if (p.model == "Chihaya-yaoxi" && p.graph == "bolt344" && p.factor == 4 && p.scale == 1) {
                 supported = true;
-            } else if (p.model == "tsuki" && p.graph == "veil875" && p.factor == 2 && p.scale == 2) {
+            } else if (p.model == "Chihaya-tsuki" && p.graph == "veil875" && p.factor == 2 && p.scale == 2) {
                 supported = true;
             }
             check(supported, "diagnostic requires explicit supported Focus graph");
