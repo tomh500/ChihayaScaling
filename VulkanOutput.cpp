@@ -184,6 +184,12 @@ double VulkanOutput::midMs() const {
     }
     return 0;
 }
+double VulkanOutput::extraMs() const {
+    if (state->graph) {
+        return state->graph->extra;
+    }
+    return 0;
+}
 void VulkanOutput::selectPhase(int phase) {state->phase=phase;}
 uint64_t VulkanOutput::frayxelBytes() const {
     auto& f=*state->fx;
