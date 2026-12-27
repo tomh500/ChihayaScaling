@@ -60,7 +60,7 @@ WGC 默认捕获指定窗口。DXGI 裁切目标客户区，会包含遮挡窗�
 
 Windows 原生程序使用 C++/WinRT 和 MSVC 版 vcpkg 依赖，未支持 MinGW。WSL 默认用系统发行版，用 `CHIHAYA_WSL` 或 `build/wsl-distro.txt` 的一行名称可以改选发行版。g++ 失败会返回非零退出码。Linux 依赖与 `NINA_SOURCE` 见 [Linux.md](Linux.md)。
 
-Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。着色器由 `VulkanShaders.ps1` 编译到 VS 中间目录并嵌入程序。未找到 SDK 时只构建 DirectX 后端。
+Windows x64 可选安装 Vulkan SDK，确保 `VULKAN_SDK` 指向包含 `Include`、`Lib` 和 `Bin/glslangValidator.exe` 的目录，重新打开 Visual Studio 手动构建。也可用环境变量或 MSBuild 属性 `Glslang` 指向已有原生 `glslang.exe`。已有 Vulkan 头文件和库时，可在工程根目录运行 `vcpkg install --classic --x-install-root=build/shader-tools 'glslang[tools]:x64-windows'`。VS 的 VulkanShaders 目标直接调用 Windows 编译器，按入口生成中间头文件，无需 WSL。未找到 SDK 时只构建 DirectX 后端。
 
 Windows Vulkan 路径用 WGC 捕获后经 CPU 中转，GPU 插帧、缩放和呈现均使用 Vulkan。Frayxel 纯光流支持 RGBA16F 线性 scRGB 输入与输出，需要 `VK_EXT_swapchain_colorspace` 和相应显示表面格式；不支持时明确报告错误。FlyHigh Vulkan 的 HDR、跨卡传输、独立光标、OSD、切镜检测和智能降载仍待接入。`tests/Performance.ps1 -IncludeVulkan` 可额外测量 Vulkan 插帧 GPU 耗时。
 
@@ -75,7 +75,7 @@ Vulkan 需要能真正生成 SPIR-V 的 DXC。部分 Windows SDK 虽列出 `-spi
 ### 主程序
 
 - 使用 Visual Studio 2026、MSVC v145、Windows SDK 10.0.26100，打开 `ChihayaScaling.slnx`，选择 x64 Debug 或 Release。当前只验证了 x64。
-- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.0.2](https://github.com/tomh500/NinaUI/commit/000a61c72f664070fce165965b8802f3a80ef751)，同步重建头文件和静态库。
+- 使用已集成到 MSBuild 的 vcpkg classic 安装 `ninaui[modern]:x64-windows`、`nlohmann-json:x64-windows` 3.12.0 和 `yaml-cpp:x64-windows`。本轮与 CI 使用 [NinaUI 1.1.0](https://github.com/tomh500/NinaUI/commit/c3ba3b25490a24a89b15606bd607ea6c97f82335)，同步重建头文件和静态库。
 - 在项目根目录可用 `vcpkg install 'ninaui[modern]:x64-windows' nlohmann-json:x64-windows yaml-cpp:x64-windows --classic --editable --overlay-ports=../NinaUI/ports --x-install-root=build/vcpkg_installed`，将 `../NinaUI` 换为你的最新公开源码路径。工程优先识别此独立安装目录。更新 overlay 后使用全新安装目录，其他位置可通过 MSBuild 的 `VcpkgInstalledDir` 指定。
 - 在 Visual Studio 开发者命令行执行 `msbuild ChihayaScaling.slnx /m /p:Configuration=Release /p:Platform=x64`。HLSL 作为资源编入 exe，由系统 D3DCompiler 编译。运行不依赖 Rust、.NET、WinUI 或本地参考仓库。
 - 插帧需要另行取得匹配的 [FlyHigh 模型](https://github.com/getflyhigh/flyhigh-engine/tree/f1c4db41bcc291429d3142b73ff17f2dc55eb02a/models)。将原版模型目录及许可放在 exe 旁边。三个模型目录各含 `flyhighfg.bin`、`flyhighfg.json`、`graph.json`。ZIP 优先读取 `build/flyhigh/models`，其次读取输出目录下的 `models`。缺整个目录时只打缩放包并警告，模型不完整时中止打包。模型及其他第三方依赖均不提交。
