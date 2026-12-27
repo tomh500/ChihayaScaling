@@ -1839,6 +1839,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     ChihayaPresentTimes times;
     Json slots = Json::array();
     Json firstGroup;
+    std::deque<Json> groupHistory;
     RECT client{};
     GetClientRect(hwnd, &client);
     auto retire = [&](int index) {
@@ -1950,6 +1951,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                     preparedBank = preparedSlot = -1;
                     firstGroup = nullptr;
+                    groupHistory.clear();
                     {
                         std::lock_guard lock(mutex);
                         for (auto &bank : banks) {
@@ -2017,6 +2019,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                     preparedBank = preparedSlot = -1;
                     firstGroup = nullptr;
+                    groupHistory.clear();
                     have = false;
                     anchorPts = anchorDue = 0;
                     intervals.clear();
@@ -2210,6 +2213,20 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                             if (event.at("event") == "present") {
                                 selectedPhases.push_back(event.at("phase"));
                             }
+                        }
+                        groupHistory.push_back({{"epoch", bank.epoch}, {"sequence", bank.sequence},
+                            {"plus_optimizations", bank.dispatch.value("plus", false)},
+                            {"source_qpc_ms", bank.pts}, {"received_qpc_ms", bank.received},
+                            {"period_ms", bank.period}, {"original_due_qpc_ms", bank.originalDue},
+                            {"effective_due_qpc_ms", bank.due}, {"ready_qpc_ms", bank.ready},
+                            {"first_submit_qpc_ms", firstSubmit}, {"first_return_qpc_ms", firstReturn},
+                            {"endpoint_return_qpc_ms", returned}, {"selected_phases", selectedPhases}});
+                        if (groupHistory.size() > 16) {
+                            groupHistory.pop_front();
+                        }
+                        report["pipeline_group_history"] = Json::array();
+                        for (const auto &group : groupHistory) {
+                            report["pipeline_group_history"].push_back(group);
                         }
                         report["presentation_schedule"] = {{"slots", slots}, {"policy", "pipeline_source_anchor_receive_floor"},
                             {"cadence_guard", "absolute_phase_due_with_half_source_step_return_guard"},
