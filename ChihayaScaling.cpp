@@ -29,6 +29,7 @@ namespace chihaya {
 #ifdef CHI_PREVIEW_BUILD
 int chihayaInteropProbe(const Json &request);
 int chihayaReviewProbe();
+int chihayaConvolutionBuildProbe();
 int chihayaGalaxyReviewProbe();
 int chihayaStatusContractProbe();
 int chihayaEffectiveRequestProbe();
@@ -4446,6 +4447,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
             return settingsProbe();
         }
 #ifdef CHI_PREVIEW_BUILD
+        if (mode == L"--chihaya-convolution-build-probe") {
+            return chihayaConvolutionBuildProbe();
+        }
         if (mode == L"--chihaya-integration-probe") {
             return chihayaIntegrationProbe();
         }

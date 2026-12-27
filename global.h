@@ -4,6 +4,7 @@ extern int buildBranch;
 extern int buildChannel;
 extern bool debugBuild;
 extern bool previewBuild;
+extern int cudnnBuildVersion;
 extern int releaseStandard;
 extern int draftStandard;
 extern int defaultStandard;

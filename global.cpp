@@ -19,6 +19,11 @@ char programVersion[] = CHI_PROGRAM_VERSION;
 char programVersion[] = DISPLAY_VERSION;
 #endif
 int releaseStandard = 103;
+#ifdef CHI_CUDNN_BUILD_VERSION
+int cudnnBuildVersion = CHI_CUDNN_BUILD_VERSION;
+#else
+int cudnnBuildVersion = 0;
+#endif
 int draftStandard = 2147483647;
 #ifdef _DEBUG
 bool debugBuild = true;

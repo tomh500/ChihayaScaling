@@ -1239,6 +1239,9 @@ static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
     if (q.standard != 2147483647) {
         return 0;
     }
+    if (cudnnBuildVersion != 90701) {
+        return 0;
+    }
     if (!q.plus) {
         return rtConvolutionBackend(q);
     } else if (q.plus) {
@@ -1249,6 +1252,11 @@ static int rtDefaultConvolution(const ChihayaCudaConfig &q) {
 static int rtSelectedConvolution(const ChihayaCudaConfig &q, int requested) {
     if (requested == -1) {
         return rtDefaultConvolution(q);
+    }
+    if (requested == 1) {
+        if (cudnnBuildVersion != 90701) {
+            throw std::runtime_error("Chihaya cuDNN convolution is unavailable in this build");
+        }
     }
     return requested;
 }
@@ -1300,6 +1308,48 @@ static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &lui
     }
     q.convolution = rtSelectedConvolution(q, c.rtConvolution);
     return q;
+}
+int chihayaConvolutionBuildProbe() {
+    int expected = 0;
+    if (cudnnBuildVersion == 90701) {
+        expected = 1;
+    }
+    int cases = 0;
+    for (const char *model : {"Chihaya-sq", "Chihaya-lemoe", "Chihaya-yaoxi", "Chihaya-tsuki"}) {
+        Config c(Json{{"implementation_standard", 2147483647}, {"model", model},
+            {"fg", true}, {"factor", 2}, {"renderer", "dx11"}});
+        LUID luid{};
+        auto automatic = rtConfig(c, 1280, 720, luid);
+        if (automatic.convolution != expected) {
+            throw std::runtime_error("Chihaya automatic convolution disagrees with build capability");
+        }
+        ++cases;
+        c.rtConvolution = 0;
+        if (rtConfig(c, 1280, 720, luid).convolution != 0) {
+            throw std::runtime_error("Chihaya explicit scalar request changed");
+        }
+        ++cases;
+        c.rtConvolution = 1;
+        bool rejected = false;
+        try {
+            if (rtConfig(c, 1280, 720, luid).convolution != 1) {
+                throw std::runtime_error("Chihaya explicit cuDNN request changed");
+            }
+        } catch (const std::runtime_error &error) {
+            if (std::string_view(error.what()) != "Chihaya cuDNN convolution is unavailable in this build") {
+                throw;
+            }
+            rejected = true;
+        }
+        if (rejected != (expected == 0)) {
+            throw std::runtime_error("Chihaya unavailable cuDNN request was accepted");
+        }
+        ++cases;
+    }
+    std::cout << Json{{"ok", true}, {"scope", "new convolution build-capability contract"},
+        {"cases", cases}, {"cudnn_build_version", cudnnBuildVersion},
+        {"cuda_model_execution", false}}.dump() << std::endl;
+    return 0;
 }
 struct RtSession {
     ChihayaCudaInterop *value{};
