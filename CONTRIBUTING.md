@@ -179,3 +179,12 @@ g++ -std=c++14 -O2 -static tests/Lanczos.cpp -o _work/lanczos.exe
 ## 来源与许可
 
 本项目按上游 FluxScale 的 GPL v3 移植。见 [LICENSE](LICENSE) 和 [NOTICE.txt](NOTICE.txt)。FlyHigh 模型权重另有许可，上游标明非商业用途适用 CC BY-NC 4.0，商业使用需另行获得授权。模型、构建输出和 `_work/` 不纳入 Git。
+
+
+### Latest 四档 CUDA 卷积开发
+
+Visual Studio 仍打开 `ChihayaScaling.slnx` 构建 `Release|x64`。可选属性 `CudnnIncludeDir` 指向 NVIDIA cuDNN 9.7.1 的 include 目录，`CudnnRuntimeDirectory` 指向同版 CUDA 12 独立运行库目录；可在启动 VS 前设置同名环境变量。工程仅为开发分支或 Nightly 将所需 DLL 放入 EXE 旁的 `ChihayaCUDA/cudnn/`，不修改系统 PATH。运行时要求头与库版本一致，不能混用旧头或旧二进制。
+
+`ChihayaCudaResources` 仍指向完整模型资源包。模型、图和权重验证保持独立，cuDNN 不引入 Torch 或 Python 运行依赖。缺少可选 SDK 或隔离运行库时保留原标量实现；显式候选的实际后端及回退原因见运行状态。普通与 Plus、倍率和渲染后端的验证范围分别记录，不以离线输出或提交 FPS 代替实时呈现验收。
+
+`--chihaya-cuda-convolution-probe` 仅运行新增的合成卷积正确性专项。性能诊断中的 FG CUDA 事件区间包含 flow 与 compose，不包含捕获、互操作复制、主机同步和呈现；状态采样的分位数不等于全部处理帧的分位数。
