@@ -346,7 +346,7 @@ Plan prepare(const Json &q) {
             "SR fusion exact Swift kernel");
         p.key["sr_fusion"] = 1;
         p.key["sr_fusion_rounding_verified"] = false;
-        p.key["sr_fusion_scope"] = "offline five SR 32x32 layers; HALF virtual conv/bias; FP32 compute";
+        p.key["sr_fusion_scope"] = "five SR 32x32 layers; HALF virtual conv/bias; FP32 compute";
     }
     return p;
 }
@@ -864,7 +864,11 @@ struct Session {
 
     void init(int ordinal, const ChihayaCudaConfig *interop = nullptr) {
         if (p.srFusion == 1) {
-            check(interop == nullptr, "SR fusion is offline only");
+            if (interop) {
+                check(interop->srFusion == 1, "SR fusion interop selection mismatch");
+                check(interop->renderer == "dx11-enhanced", "SR fusion interop requires DX11 Enhanced");
+                check(interop->backend == "cuda", "SR fusion interop requires CUDA");
+            }
         }
         wchar_t path[32768];
         DWORD n = GetEnvironmentVariableW(L"CUDA_PATH", path, 32768);
@@ -2306,7 +2310,7 @@ ChihayaCudaInterop *chihayaCudaCreate(const ChihayaCudaConfig &config, std::stri
                         {"factor", config.factor}, {"scale", config.scale}, {"model", config.model},
                         {"graph", graph}, {"plus", config.plus}, {"renderer", config.renderer},
                         {"backend", config.backend}, {"surface", "SDR RGBA8"}, {"sr_weights", config.srWeights},
-                        {"convolution", config.convolution}};
+                        {"convolution", config.convolution}, {"sr_fusion", config.srFusion}};
         result->plan = prepare(request);
 #if defined(CHI_CUDA12)
         auto &p = result->plan;
