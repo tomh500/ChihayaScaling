@@ -396,7 +396,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     };
     std::optional<ui::ComboBox> target;
     std::optional<ui::ComboBox> profiles;
-    ui::ComboBox foreground(form, choices({"focusTarget"}));
+    auto focusSeconds = [&] {
+        if (implementationStandard == draftStandard) {
+            return draftFocusSeconds;
+        }
+        return releaseFocusSeconds;
+    };
+    auto focusLabel = [&](const char *key) {
+        auto text = tr(key);
+        text.replace(text.find("{0}"), 3, std::to_string(focusSeconds()));
+        return text;
+    };
+    ui::ComboBox foreground(form, ui::WidgetOptions{.items = {focusLabel("focusTarget")}});
     foreground.value(0).enabled(false);
     ui::Button refresh(form, tr("refresh")), add(form, tr("add")), save(form, tr("save"));
     ui::Button create(form, tr("newProfile")), license(form, tr("license"));
@@ -425,7 +436,11 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         terminology.checked(annotateJapanese);
     }
     terminology.hide();
-    ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, tr("focusStart"));
+    ui::CheckBox autoCrop(form, tr("cropAuto")), focusStart(form, focusLabel("focusStart"));
+    auto refreshFocusLabels = [&] {
+        focusStart.text(focusLabel("focusStart"));
+        ui::set_item_text(foreground, 0, focusLabel("focusTarget"));
+    };
     ui::CheckBox plus(form, tr("plusAcceleration"));
     auto standardLabels = [] {
         return choices({"standard010", "standard011", "standard012", "standard013", "standard014", "standardPreview"});
@@ -2422,6 +2437,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             return;
         }
         implementationStandard = next;
+        refreshFocusLabels();
         standardIndex = index;
         configureUiBackend();
         for (int i = 0; i < int(nav.size()); ++i) {
@@ -2561,7 +2577,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                                                                           {&pause, pauseKey},
                                                                           {&start, startKey},
                                                                           {&autoCrop, "cropAuto"},
-                                                                          {&focusStart, "focusStart"},
                                                                           {&plus, "plusAcceleration"},
                                                                           {&fg, "generation"},
                                                                           {&sr, "scaling"},
@@ -2607,7 +2622,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
         replaceLabels(*profiles, choices({"default"}));
         replaceLabels(*target, choices({"window"}));
-        replaceLabels(foreground, choices({"focusTarget"}));
+        refreshFocusLabels();
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
         replaceLabels(standard, standardLabels());
@@ -3810,7 +3825,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     return;
                 }
                 read();
-                int seconds = 5;
+                int seconds = focusSeconds();
                 if (hotkeyTarget) {
                     seconds = 0;
                 } else if (!pendingFocus) {

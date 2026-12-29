@@ -7,6 +7,8 @@ extern bool previewBuild;
 extern int cudnnBuildVersion;
 extern int releaseStandard;
 extern int draftStandard;
+extern int draftFocusSeconds;
+extern int releaseFocusSeconds;
 extern int defaultStandard;
 extern char branchName[];
 extern char buildRevision[];
