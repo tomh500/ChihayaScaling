@@ -29,6 +29,8 @@ static const Words japanese = {
     {"algorithmHint", "オフでは元のアルゴリズムを、オンでは独自の最適化を使用します。"},
     {"focusStart", "{0} 秒後に最前面のウィンドウを取得"},
     {"focusIn", "対象に切り替えてください。{0} 秒後に取得します。"},
+    {"focusWait", "{0} 秒以内に対象に切り替えてください。この画面で Esc を押すと中止します。"},
+    {"focusCanceled", "ウィンドウの選択を中止しました。"},
     {"focusMissing", "対象が見つからないため開始を中止しました。"},
     {"focusButton", "開始（5 秒）"},
     {"cropHud", "切り抜きと HUD"},

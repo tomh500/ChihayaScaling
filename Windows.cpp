@@ -995,6 +995,36 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
     }
     return result;
 }
+// NinaUI 的子控件不会向窗口转发按键，只在选窗期间接收本窗口的 Esc。
+static LRESULT CALLBACK focusCancelProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, focusCancelProc, id);
+    }
+    if (msg == WM_KEYDOWN && w == VK_ESCAPE && !(l & (1L << 30))) {
+        HWND start = reinterpret_cast<HWND>(data);
+        if (IsWindowEnabled(start) && IsWindowEnabled(GetAncestor(h, GA_ROOT))) {
+            SendMessageW(start, BM_CLICK, 0, 0);
+            return 0;
+        }
+    }
+    return DefSubclassProc(h, msg, w, l);
+}
+void focusCancelShortcut(ui::Window &win, ui::Window &form, ui::Button &start, bool enable) {
+    auto set = [&](HWND h) {
+        if (enable) {
+            SetWindowSubclass(h, focusCancelProc, 1, DWORD_PTR(ui::native::handle(start)));
+        } else {
+            RemoveWindowSubclass(h, focusCancelProc, 1);
+        }
+    };
+    for (auto root : {handle(win), handle(form)}) {
+        set(root);
+        for (auto child = GetWindow(root, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            set(child);
+        }
+    }
+}
+
 // NinaUI key events do not bubble from focused child controls. Keep these
 // accelerators local to the visible HUD tools and leave text editing alone.
 static LRESULT CALLBACK hudKeyProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {

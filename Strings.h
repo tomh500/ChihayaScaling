@@ -49,6 +49,8 @@ inline constexpr Translation dictionary[] = {
      "关闭时使用原版算法，开启后使用自研性能优化算法。"},
     {"focusStart","Use the foreground window after {0} s","{0} 秒倒计时后捕获前台窗口"},
     {"focusIn","Switch to the target window. Capturing in {0} s.","请切换到目标窗口，{0} 秒后捕获前台窗口"},
+    {"focusWait","Switch to the target window within {0} s. Esc cancels here.","请在 {0} 秒内切换到目标窗口，在本窗口按 Esc 取消"},
+    {"focusCanceled","Window selection canceled.","已取消选取窗口"},
     {"focusMissing","No eligible window in focus. Capture canceled.","未找到可捕获的前台窗口，已取消启动"},
     {"focusButton","Start (5 s)","开始 (5 秒)"},
     {"cropHud","Crop and HUD","裁剪与 HUD"},

@@ -3698,6 +3698,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 const char *countdownKey = "startingIn";
                 if (pendingFocus) {
                     countdownKey = "focusIn";
+                    if (implementationStandard == draftStandard) {
+                        countdownKey = "focusWait";
+                    }
                 }
                 auto message = tr(countdownKey);
                 auto remaining = std::to_string((deadline - now + 999) / 1000);
@@ -3709,6 +3712,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 }
                 showInfo(message);
                 return;
+            }
+            if (implementationStandard == draftStandard && pendingFocus) {
+                focusCancelShortcut(win, form, start, false);
             }
             deadline = 0;
             start.text(tr("stop"));
@@ -3798,6 +3804,18 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         flushStandard();
         try {
             if (running) {
+                if (implementationStandard == draftStandard && deadline && pendingFocus) {
+                    focusCancelShortcut(win, form, start, false);
+                    deadline = 0;
+                    pendingFocus = false;
+                    running = false;
+                    publish(host, {{"state", "idle"}});
+                    start.text(tr("start"));
+                    update();
+                    showInfo(tr("focusCanceled"));
+                    win.redraw();
+                    return;
+                }
                 deadline = 0;
                 pendingFocus = false;
                 // Keep pumping NinaUI events while DXGI releases its swap chain.
@@ -3833,6 +3851,9 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 }
                 if (seconds) {
                     deadline = GetTickCount64() + seconds * 1000;
+                    if (implementationStandard == draftStandard && pendingFocus) {
+                        focusCancelShortcut(win, form, start, true);
+                    }
                 } else {
                     launch(hotkeyTarget);
                 }

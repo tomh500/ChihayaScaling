@@ -29,6 +29,7 @@ void titleTheme(ui::Window&,bool dark);
 void styleToggleParent(ui::Window&,bool&);
 void replaceLabels(ui::ComboBox&, const ui::WidgetOptions&);
 void centerDialog(ui::Window& owner, ui::Window& shade, ui::Window& dialog);
+void focusCancelShortcut(ui::Window &win, ui::Window &form, ui::Button &start, bool enable);
 void hudShortcuts(ui::Window&, ui::Window&, ui::Button&, ui::Button&);
 void animate(ui::Widget&);
 struct Transition {
