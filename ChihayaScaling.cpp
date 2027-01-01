@@ -462,6 +462,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         standardIndex = 2;
     } else if (implementationStandard == 103) {
         standardIndex = 3;
+    } else if (implementationStandard == 104) {
+        standardIndex = 4;
     }
     standard.value(standardIndex);
     ui::set_tooltip(standard, tr("standardNextStart"));
