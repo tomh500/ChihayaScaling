@@ -1155,7 +1155,7 @@ void resizeMain(ui::Window &parent, ui::Window &form, ui::Button &settings) {
 }
 void setDraftUi(ui::Window &form, int standard) {
     HWND hwnd = handle(form);
-    if (standard == 2147483647) {
+    if (executionImplementationStandard(standard) == 2147483647) {
         SetPropW(hwnd, L"ChihayaDraftUi", reinterpret_cast<HANDLE>(1));
     } else {
         RemovePropW(hwnd, L"ChihayaDraftUi");
@@ -1544,7 +1544,7 @@ static LRESULT CALLBACK outputPointer(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
         }
         auto [x, y, w, height] = s.crop;
         float k = fitScale(float(out.right), float(out.bottom), float(w), float(height), s.ratio);
-        if (s.presentationStandard == 2147483647) {
+        if (executionImplementationStandard(s.presentationStandard) == 2147483647) {
             // 捕获坐标仍用原裁剪，倍率上限按神经超分后的图像计算。
             k = fitScale(float(out.right), float(out.bottom), float(w * s.presentationScale),
                 float(height * s.presentationScale), s.ratio) * s.presentationScale;
@@ -1944,7 +1944,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
     clear();
     RemoveWindowSubclass(hwnd, hotkeyProc, 1);
     bool autoGrab = false;
-    if (standard == 2147483647) {
+    if (executionImplementationStandard(standard) == 2147483647) {
         autoGrab = s.value("AutoGrabEnabled", false);
     }
     if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true && !autoGrab) {
@@ -1965,7 +1965,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
         }
         auto text = s.at(std::string(prefix) + "Key").get<std::string>();
         auto input = text;
-        if (standard == 2147483647) {
+        if (executionImplementationStandard(standard) == 2147483647) {
             // 上游会裁掉每个组合片段两端的空白字符。
             for (char &c : input) {
                 if (c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
@@ -1975,7 +1975,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
         }
         auto [mods, key] = parseKey(input);
         bool duplicate = false;
-        if (standard == 2147483647 && key) {
+        if (executionImplementationStandard(standard) == 2147483647 && key) {
             duplicate = !combinations.emplace(mods, key).second;
         }
         if (!key || duplicate || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {

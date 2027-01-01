@@ -274,7 +274,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     auto configureUiBackend = [&] {
         setDraftUi(form, implementationStandard);
         try {
-            if (implementationStandard == 2147483647 && ui::supports(ui::GraphicsBackend::GDIPlus)) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647 && ui::supports(ui::GraphicsBackend::GDIPlus)) {
                 win.backend(ui::GraphicsBackend::GDIPlus);
             } else if (ui::supports(ui::GraphicsBackend::Direct2D)) {
                 win.backend(ui::GraphicsBackend::Direct2D);
@@ -349,7 +349,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 float over = float(s.enabled && s.hovered), down = float(s.enabled && s.pressed);
                 float hover = fade.sample(over), depth = press.sample(down, 90);
                 if (hover != over || down != depth) {
-                    if (implementationStandard == 2147483647) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647) {
                         c.request_frame(ui::FrameClock::Display);
                     } else {
                         animate(b);
@@ -397,7 +397,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     std::optional<ui::ComboBox> target;
     std::optional<ui::ComboBox> profiles;
     auto focusSeconds = [&] {
-        if (implementationStandard == draftStandard) {
+        if (executionImplementationStandard(implementationStandard) == draftStandard) {
             return draftFocusSeconds;
         }
         return releaseFocusSeconds;
@@ -446,7 +446,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         return choices({"standard010", "standard011", "standard012", "standard013", "standard014", "standardPreview"});
     };
     ui::ComboBox standard(form, standardLabels());
-    ui::set_item_enabled(standard, 4, false);
+    ui::set_item_enabled(standard, 4, true);
     int standardIndex = 5;
     if (implementationStandard == 100) {
         standardIndex = 0;
@@ -512,7 +512,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     const int lsEngineIndex = int(frameChoices().items.size());
     ui::ComboBox frameEngine(form, frameChoices());
     auto usingRt = [&] {
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             return frameEngine.value() == chihayaIndex;
         }
         return false;
@@ -749,7 +749,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         return fg.checked() && frameEngine.value() == 1;
     };
     auto showFxPixel = [&] {
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             return fxBackend.value() == 1 && fxVersion.value() != 2 && fxVersion.value() != 3 &&
                    fxMode.value() != 5 && !(api.value() == 0 && hdr.checked());
         }
@@ -812,7 +812,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         form.redraw();
     });
     auto redrawChart = [&] {
-        if (implementationStandard == 2147483647 && section == 3) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && section == 3) {
             int top = 124 - form.scroll_offset();
             int bottom = std::min(form.size().height, top + 276);
             top = std::max(0, top);
@@ -991,7 +991,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         centerDialog(win, *shade, *licenses);
         int imageChart = chart;
         // 新模型展示图仅随工作草案切换，正式标准保留原图。
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             if (chart == 0) {
                 imageChart = 2;
             }
@@ -1059,7 +1059,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         int compactLayout = 0;
         if (compactLayout && implementationStandard == 103) {
             layout = 1;
-        } else if (compactLayout && implementationStandard == 2147483647) {
+        } else if (compactLayout && executionImplementationStandard(implementationStandard) == 2147483647) {
             layout = 1;
         }
         return layout;
@@ -1129,7 +1129,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
         resizeTarget(foreground, show && focus);
         auto positionButton = [&](ui::Button &button, int x, int w, bool shown) {
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 auto p = button.position();
                 auto s = button.size();
                 if (p.x != x || p.y != 72) {
@@ -1171,7 +1171,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     auto layout = [&] {
         std::vector<ui::Widget *> previous;
         std::vector<ui::Widget *> previousInputs;
-        bool reuse = implementationStandard == 2147483647 && layoutStandard == implementationStandard;
+        bool reuse = executionImplementationStandard(implementationStandard) == 2147483647 && layoutStandard == implementationStandard;
         if (reuse) {
             previous.swap(visible);
             previousInputs.swap(inputs);
@@ -1484,7 +1484,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             settingToggle(right, 242, autoCrop);
             settingField(right, 282, "countdown", countdown, 108);
             settingField(right, 322, "closeAction", closeAction, 204);
-            startupTray.enabled(implementationStandard == 2147483647);
+            startupTray.enabled(executionImplementationStandard(implementationStandard) == 2147483647);
             settingToggle(left, 322, startupTray);
             label(left, 395, 164, tr("implementationStandardShort"), 16);
             place(standard, 196, 390, 652);
@@ -1514,7 +1514,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             toggleRow(right, 320, autoCrop);
             field(right, 358, "countdown", countdown, 108);
             field(right, 396, "closeAction", closeAction, 204);
-            startupTray.enabled(implementationStandard == 2147483647);
+            startupTray.enabled(executionImplementationStandard(implementationStandard) == 2147483647);
             toggleRow(left, 396, startupTray);
             panel(left, 448, 92, nullptr, both);
             label(40, 460, 148, tr("implementationStandardShort"), 16);
@@ -1563,7 +1563,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         showAppIcon(form, show == 6, appIconX(), iconY, iconSize(), dark);
         layout();
         for (int i = 0; i < int(nav.size()); ++i) {
-            if (implementationStandard == 2147483647 && previous != section &&
+            if (executionImplementationStandard(implementationStandard) == 2147483647 && previous != section &&
                 order[i] != previous && order[i] != section) {
                 continue;
             }
@@ -1586,7 +1586,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 }
                 float hover = fade.sample(highlight), phase = slide.sample(float(active), 220);
                 if (hover != highlight || phase != float(active)) {
-                    if (implementationStandard == 2147483647) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647) {
                         c.request_frame(ui::FrameClock::Display);
                     } else {
                         animate(nav[i]);
@@ -1618,7 +1618,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
         b.position(8, buttonY).size(176, 42);
         b.on_click([&, id] {
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 if (id == section && !form.scroll_offset()) {
                     return;
                 }
@@ -1695,7 +1695,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             box->enabled(edit && fx);
         }
         fxWide.enabled(edit && fx && fxVersion.value() != 2);
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             fxPixel.enabled(edit && fx && showFxPixel());
         } else {
             fxPixel.enabled(edit && fx && fxVersion.value() != 2 && fxBackend.value() == 1 &&
@@ -1716,7 +1716,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             keys[i].enabled(edit);
             shortcuts[i].enabled(edit);
         }
-        bool autoGrabAvailable = edit && implementationStandard == 2147483647;
+        bool autoGrabAvailable = edit && executionImplementationStandard(implementationStandard) == 2147483647;
         keys[3].enabled(autoGrabAvailable);
         shortcuts[3].enabled(autoGrabAvailable);
         bool vulkan = usingVulkan();
@@ -1747,7 +1747,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         crosswind.enabled(advancedFg && !flux && quick && linear);
         vernier.enabled(advancedFg && !flux && quick && linear);
         bool fxHdr = fx && fxVersion.value() != 2 && (fxBackend.value() != 1 || !fxPixel.checked());
-        if (implementationStandard == 2147483647 && fx && fxVersion.value() != 2) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && fx && fxVersion.value() != 2) {
             fxHdr = !showFxPixel() || !fxPixel.checked();
         }
         nativeHdr.enabled(((advancedFg && quick) || fxHdr) && api.value() == 0 && (fxHdr || cfg["Warp"] != true));
@@ -1817,7 +1817,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         remove.enabled(edit && custom);
         useTarget.enabled(edit && chosen);
         start.enabled(running || chosen || focusStart.checked());
-        if (implementationStandard == 2147483647 && fg.checked() &&
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && fg.checked() &&
             (frameEngine.value() < 0 || (usingRt() && chihayaModel.value() < 0))) {
             start.enabled(running);
         }
@@ -1864,7 +1864,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         if (section == 0 &&
             (engineLayout != frameEngine.value() || lsLayout != selectedModel || expanded != expandGeneration() ||
              shown(&gdi) != vulkan || shown(&fxBackend) != (frameEngine.value() == 1 && fxVersion.value() != 2) ||
-             (implementationStandard == 2147483647 && frameEngine.value() == 1 && shown(&fxPixel) != showFxPixel()) ||
+             (executionImplementationStandard(implementationStandard) == 2147483647 && frameEngine.value() == 1 && shown(&fxPixel) != showFxPixel()) ||
              (fx && shown(&targetFps) != (fxVersion.value() != 2 && fxMode.value() == 5)) ||
              shown(&renderer) == fx)) {
             layout();
@@ -1877,7 +1877,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             cfg[prefixes[i] + "Enabled"] = keys[i].checked();
             cfg[prefixes[i] + "Key"] = shortcuts[i].text();
         }
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             cfg["AutoGrabEnabled"] = keys[3].checked();
             cfg["AutoGrabKey"] = shortcuts[3].text();
         }
@@ -1903,7 +1903,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             return v;
         };
         Json next = cfg;
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             next["GpuPriorityLevel"] = priorityLevel.value();
             next["AutoGrabEnabled"] = keys[3].checked();
             next["AutoGrabKey"] = shortcuts[3].text();
@@ -1918,7 +1918,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             next["FrameEngine"] = 3;
         } else if (frameEngine.value() == rifeIndex) {
             next["FrameEngine"] = 4;
-        } else if (implementationStandard == 2147483647 && frameEngine.value() == chihayaIndex) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && frameEngine.value() == chihayaIndex) {
             if (chihayaModel.value() == 0) {
                 next["FrameEngine"] = 5;
             } else if (chihayaModel.value() == 1) {
@@ -2064,7 +2064,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         fluxModel.items(std::move(fluxItems));
         fxMode.items(std::move(fxItems));
         motion.items(std::move(motionItems));
-        ui::set_item_enabled(fxVersion, 3, implementationStandard == 2147483647);
+        ui::set_item_enabled(fxVersion, 3, executionImplementationStandard(implementationStandard) == 2147483647);
         // 草案接口保持原始索引，禁用项可见，鼠标和键盘共用库内提交屏障。
         for (auto box : {&frameEngine, &filter, &fluxModel, &fxMode, &motion}) {
             int n = int(box->items().size());
@@ -2077,7 +2077,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             rtAvailable[i] = false;
         }
 #ifdef CHI_PREVIEW_BUILD
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             rtAvailable[0] = chihayaCudaAvailable("Chihaya-sq");
             rtAvailable[1] = chihayaCudaAvailable("Chihaya-lemoe");
             rtAvailable[2] = chihayaCudaAvailable("Chihaya-yaoxi");
@@ -2122,7 +2122,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         standardOriginal = settings(s);
         standardChoices();
         cfg = standardSettings(s, implementationStandard);
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             if (!originalPriority) {
                 priorityLevel.value(std::clamp(cfg.value("GpuPriorityLevel", 1), 0, 1));
             }
@@ -2150,7 +2150,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             frameEngine.value(fluxIndex);
         } else if (cfg["FrameEngine"] == 4) {
             frameEngine.value(rifeIndex);
-        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 5) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && cfg["FrameEngine"] == 5) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
             if (frameEngine.item_enabled(chihayaIndex)) {
@@ -2159,7 +2159,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     chihayaModel.value(0);
                 }
             }
-        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 6) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && cfg["FrameEngine"] == 6) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
             if (frameEngine.item_enabled(chihayaIndex)) {
@@ -2168,7 +2168,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     chihayaModel.value(1);
                 }
             }
-        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 7) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && cfg["FrameEngine"] == 7) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
             if (frameEngine.item_enabled(chihayaIndex)) {
@@ -2177,7 +2177,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     chihayaModel.value(2);
                 }
             }
-        } else if (implementationStandard == 2147483647 && cfg["FrameEngine"] == 8) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && cfg["FrameEngine"] == 8) {
             frameEngine.value(-1);
             chihayaModel.value(-1);
             if (frameEngine.item_enabled(chihayaIndex)) {
@@ -2293,7 +2293,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 shortcuts[i].text("F" + std::to_string(i + 8));
             }
         }
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             keys[3].checked(cfg.at("AutoGrabEnabled").get<bool>());
             shortcuts[3].text(cfg.at("AutoGrabKey").get<std::string>());
         } else {
@@ -2313,7 +2313,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             return;
         }
         info = std::move(message);
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             auto s = win.size();
             win.redraw({{192, s.height - 39}, {s.width - 192, 39}});
         } else {
@@ -2353,7 +2353,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     priorityLevel.on_change([&] {
         if (originalPriority) {
             changePriority(false);
-        } else if (implementationStandard == 2147483647 && persistDraftField) {
+        } else if (executionImplementationStandard(implementationStandard) == 2147483647 && persistDraftField) {
             persistDraftField("GpuPriorityLevel", priorityLevel.value());
         }
     });
@@ -2419,6 +2419,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             next = 102;
         } else if (index == 3) {
             next = 103;
+        } else if (index == 4) {
+            next = 104;
         } else if (index == 5) {
             next = 2147483647;
         } else {
@@ -2443,13 +2445,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         for (int i = 0; i < int(nav.size()); ++i) {
             styleNavigation(i);
         }
-        if (implementationStandard == 2147483647 && profiles && profiles->value() == 0) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && profiles && profiles->value() == 0) {
             nextProfile["ProcessName"] = "";
             nextProfile["Executable"] = nullptr;
             nextProfile["WindowKey"] = nullptr;
             nextProfile["AutoStart"] = false;
         }
-        if (next != 2147483647 && !originalPriority) {
+        if (executionImplementationStandard(next) != 2147483647 && !originalPriority) {
             priorityLevel.value(0);
         }
         if (section == 6) {
@@ -2520,7 +2522,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
     });
     startupTray.on_click([&] {
-        if (implementationStandard != 2147483647) {
+        if (executionImplementationStandard(implementationStandard) != 2147483647) {
             startupTray.checked(startupToTray());
             return;
         }
@@ -2626,7 +2628,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         replaceLabels(language, choices({"system"}));
         replaceLabels(theme, choices({"system", "light", "dark"}));
         replaceLabels(standard, standardLabels());
-        ui::set_item_enabled(standard, 4, false);
+        ui::set_item_enabled(standard, 4, true);
         consistency.text(tr("consistencyReport"));
         performance.text(tr("performanceReport"));
         ui::set_tooltip(standard, tr("standardNextStart"));
@@ -2830,7 +2832,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         s["AutoStart"] = false;
     };
     persistDraftField = [&](const char *key, Json value) {
-        if (implementationStandard != 2147483647 || !profiles || profiles->value() < 0 || dir.empty() || smoke) {
+        if (executionImplementationStandard(implementationStandard) != 2147483647 || !profiles || profiles->value() < 0 || dir.empty() || smoke) {
             return;
         }
         try {
@@ -2862,7 +2864,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
         try {
             auto next = snapshotProfile(false);
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 clearDefaultBinding(next);
             }
             if (next != pendingDefault) {
@@ -2998,7 +3000,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 apply(gameProfile(files[i]));
             } else if (exists) {
                 auto s = loadProfile(files[i]);
-                if (implementationStandard == 2147483647) {
+                if (executionImplementationStandard(implementationStandard) == 2147483647) {
                     clearDefaultBinding(s);
                 }
                 apply(s);
@@ -3011,7 +3013,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             if (!i && !dir.empty() && !smoke) {
                 if (exists) {
                     savedDefault = pendingDefault = snapshotProfile(false);
-                    if (implementationStandard == 2147483647) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647) {
                         savedDefault = loadProfile(files[i]);
                     }
                 } else {
@@ -3102,7 +3104,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             if (dir.empty()) {
                 throw std::runtime_error("saveFailed");
             }
-            if (implementationStandard == 2147483647 && profiles->value() == 0) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647 && profiles->value() == 0) {
                 clearDefaultBinding(cfg);
             }
             saveProfile(files.at(profiles->value()), cfg);
@@ -3148,7 +3150,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         try {
             auto imported = readProfile(wide(path));
             auto s = sharedProfile(imported);
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 s["AutoGrabEnabled"] = false;
                 s["AutoGrabKey"] = imported.value("AutoGrabKey", std::string("F11"));
                 s["GpuPriorityLevel"] = 1;
@@ -3193,7 +3195,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 auto path = dir.parent_path() / "Exports" / std::format("{}-{:%Y%m%d-%H%M%S}.yml", op, now);
                 if (op == "share") {
                     auto s = sharedProfile(cfg);
-                    if (implementationStandard == 2147483647) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647) {
                         s["AutoGrabEnabled"] = false;
                         s["AutoGrabKey"] = cfg.value("AutoGrabKey", std::string("F11"));
                         s["GpuPriorityLevel"] = 1;
@@ -3261,7 +3263,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     target->value(0);
                 }
                 cfg["AutoStart"] = false;
-                if (implementationStandard == 2147483647 && i == 0) {
+                if (executionImplementationStandard(implementationStandard) == 2147483647 && i == 0) {
                     clearDefaultBinding(cfg);
                 }
                 saveProfile(current, cfg);
@@ -3556,7 +3558,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         lsPrompt->show();
     };
     fxVersion.on_change([&] {
-        if (implementationStandard != 2147483647 && fxVersion.value() == 3) {
+        if (executionImplementationStandard(implementationStandard) != 2147483647 && fxVersion.value() == 3) {
             fxVersion.value(std::clamp(cfg.value("FxVersion", 0), 0, 2));
         }
         changed();
@@ -3631,7 +3633,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     cropClear.on_click([&] {
         cfg["Crop"] = nullptr;
         cropChanged();
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             persistDraftField("Crop", cfg["Crop"]);
         }
     });
@@ -3698,7 +3700,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 const char *countdownKey = "startingIn";
                 if (pendingFocus) {
                     countdownKey = "focusIn";
-                    if (implementationStandard == draftStandard) {
+                    if (executionImplementationStandard(implementationStandard) == draftStandard) {
                         countdownKey = "focusWait";
                     }
                 }
@@ -3713,7 +3715,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 showInfo(message);
                 return;
             }
-            if (implementationStandard == draftStandard && pendingFocus) {
+            if (executionImplementationStandard(implementationStandard) == draftStandard && pendingFocus) {
                 focusCancelShortcut(win, form, start, false);
             }
             deadline = 0;
@@ -3765,7 +3767,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 int previousFrame = history.frame;
                 track(history, s);
                 if (section == 3 && !history.paused) {
-                    if (implementationStandard == 2147483647) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647) {
                         if (previousFrame != history.frame) {
                             redrawChart();
                         }
@@ -3804,7 +3806,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         flushStandard();
         try {
             if (running) {
-                if (implementationStandard == draftStandard && deadline && pendingFocus) {
+                if (executionImplementationStandard(implementationStandard) == draftStandard && deadline && pendingFocus) {
                     focusCancelShortcut(win, form, start, false);
                     deadline = 0;
                     pendingFocus = false;
@@ -3835,7 +3837,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                     throw std::runtime_error("engine.lsMix");
                 }
                 pendingFocus = !hotkeyTarget && !boundGame && focusStart.checked();
-                if (implementationStandard == 2147483647 && autoGrab && !hotkeyTarget) {
+                if (executionImplementationStandard(implementationStandard) == 2147483647 && autoGrab && !hotkeyTarget) {
                     pendingFocus = true;
                 }
                 if (!hotkeyTarget && !pendingFocus && target->value() <= 0) {
@@ -3851,7 +3853,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 }
                 if (seconds) {
                     deadline = GetTickCount64() + seconds * 1000;
-                    if (implementationStandard == draftStandard && pendingFocus) {
+                    if (executionImplementationStandard(implementationStandard) == draftStandard && pendingFocus) {
                         focusCancelShortcut(win, form, start, true);
                     }
                 } else {
@@ -3904,13 +3906,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     form.on_paint([&](ui::Canvas &c) {
         int offset = form.scroll_offset();
         int height = win.size().height;
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             height = form.size().height;
         }
         c.fill_rect({{0, 0}, {888, height}}, background);
         c.translate(0, -float(offset));
         auto inView = [&](int y, int h) {
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 return y < offset + height && y + h > offset;
             }
             return true;
@@ -3987,7 +3989,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             } else if (api.value()) {
                 captureHint = "desktopHelp";
             }
-            if (implementationStandard == 2147483647) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647) {
                 lower = captureTop;
             }
             text(40, lower + 174, 372, tr(captureHint), 13);
@@ -4128,7 +4130,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             std::set<DWORD> active;
             std::map<DWORD, fs::path> programs;
             Json list;
-            bool draft = implementationStandard == 2147483647;
+            bool draft = executionImplementationStandard(implementationStandard) == 2147483647;
             if (!draft) {
                 bindings.clear();
             }
@@ -4262,7 +4264,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             } else if (!originalPriority) {
                 originalPriority = previousPriority;
             }
-            if (implementationStandard == 2147483647 && !code && !restoringPriority) {
+            if (executionImplementationStandard(implementationStandard) == 2147483647 && !code && !restoringPriority) {
                 persistDraftField("GpuPriorityLevel", priorityLevel.value());
             }
             priority.checked(originalPriority.has_value()).enabled(true);
@@ -4272,7 +4274,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 form.redraw();
             }
         }
-        if (implementationStandard == 2147483647) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647) {
             auto now = GetTickCount64();
             if (now >= nextThemeCheck) {
                 nextThemeCheck = now + 1000;
@@ -4303,7 +4305,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 message.replace(message.find("{0}"), 3, std::to_string(targets.size()));
                 if (error.empty()) {
                     showInfo(message);
-                    if (implementationStandard == 2147483647 && previousCrop != cfg["Crop"]) {
+                    if (executionImplementationStandard(implementationStandard) == 2147483647 && previousCrop != cfg["Crop"]) {
                         persistDraftField("Crop", cfg["Crop"]);
                     }
                 } else {
@@ -4326,7 +4328,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         if ((actions & 4) && running && !deadline) {
             command(host, {{"command", "toggle_osd"}});
         }
-        if (implementationStandard == 2147483647 && (actions & 8)) {
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && (actions & 8)) {
             if (running || !hotkeys.autoGrabExternal) {
                 toggle(false, nullptr, true);
             } else {
@@ -4358,7 +4360,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     resizeMain(win, form, nav.back());
     form.show();
     bool hiddenStartup = false;
-    if (implementationStandard == 2147483647 && startup && !smoke && !probePid) {
+    if (executionImplementationStandard(implementationStandard) == 2147483647 && startup && !smoke && !probePid) {
         hiddenStartup = tray.hide();
         if (!hiddenStartup) {
             showInfo(tr("trayFailed"));
@@ -4483,7 +4485,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
                                   {{"id", 101}, {"release", "0.1.1"}, {"fluxscale", "0.2.8"}, {"available", false}},
                                   {{"id", 102}, {"release", "0.1.2"}, {"fluxscale", "0.2.9"}, {"available", true}},
                                   {{"id", 103}, {"release", "0.1.3"}, {"fluxscale", "0.2.9"}, {"available", true}},
-                                  {{"id", 104}, {"release", "0.1.4"}, {"fluxscale", "0.2.10"}, {"available", false}},
+                                  {{"id", 104}, {"release", "0.1.4-last"}, {"execution", 2147483647}, {"fluxscale", "latest"}, {"available", true}},
                                   {{"id", draftStandard}, {"release", "preview"}, {"fluxscale", "latest"}, {"available", true}}
                               })}}.dump() << std::endl;
             return 0;
