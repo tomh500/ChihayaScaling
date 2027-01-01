@@ -208,12 +208,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
     }
     appSettings["LastOpenedVersion"] = std::string(programVersion);
-    if (executionImplementationStandard(implementationStandard) == 2147483647 && !smoke && !probePid) {
-        if (!firstInstance()) {
-            ui::stop_timer(previewTimer);
-            return 0;
-        }
-    }
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
@@ -275,6 +269,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     annotateJapanese = activeLocale == Locale::ja && appSettings.value("JapaneseReadings", Json(false)) == true;
     auto size = mainSize();
     ui::Window win({PRODUCT_NAME, size, true});
+    if (executionImplementationStandard(implementationStandard) == 2147483647 && !smoke && !probePid) {
+        if (!firstInstance(win)) {
+            ui::stop_timer(previewTimer);
+            return 0;
+        }
+    }
     ui::Window form(ui::WindowOptions{"Options", {888, size.height - 40}, false, ui::GraphicsBackend::Auto, {}, true});
     embedForm(win, form, dark, editHud);
     auto configureUiBackend = [&] {
@@ -2432,7 +2432,6 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         } else if (index == 5) {
             next = 2147483647;
         } else {
-            // 104 仅占位，待指定发布提交后再冻结实现。
             standard.value(standardIndex);
             return;
         }
@@ -2441,6 +2440,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             standard.value(standardIndex);
             showInfo(tr("standardPriorityActive"));
             return;
+        }
+        if (executionImplementationStandard(next) == 2147483647 && !smoke && !probePid) {
+            if (!firstInstance(win)) {
+                standard.value(standardIndex);
+                return;
+            }
         }
         if (!savePreference("ImplementationStandard", next)) {
             standard.value(standardIndex);
@@ -4398,11 +4403,13 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
             }
             savePreference("FinalNoticeVersion", std::string(releaseVersion));
             picking = false;
+            tray.restoreTo(nullptr);
             finalNotice->hide();
             revealStartup();
         };
         finalOk->position(532, 188).size(124, 32).on_click(acknowledge);
         finalNotice->on_close(acknowledge);
+        tray.restoreTo(&*finalNotice);
         finalNotice->show();
     } else {
         revealStartup();

@@ -200,14 +200,25 @@ bool setStartupToTray(bool enabled) {
     RegCloseKey(key);
     return result == ERROR_SUCCESS;
 }
-bool firstInstance() {
+bool firstInstance(ui::Window &win) {
+    static winrt::handle mutex;
+    if (mutex) {
+        if (!SetPropW(handle(win), instanceKey, HANDLE(1))) {
+            throw std::runtime_error("Instance");
+        }
+        return true;
+    }
     auto raw = CreateMutexW(nullptr, FALSE, L"Local\\ChihayaScaling.Main.72eb8469");
     auto error = GetLastError();
-    static winrt::handle mutex(raw);
-    if (!mutex) {
+    winrt::handle candidate(raw);
+    if (!candidate) {
         throw std::runtime_error("CreateMutex");
     }
     if (error != ERROR_ALREADY_EXISTS) {
+        if (!SetPropW(handle(win), instanceKey, HANDLE(1))) {
+            throw std::runtime_error("Instance");
+        }
+        mutex = std::move(candidate);
         return true;
     }
     HWND main{};
@@ -251,6 +262,11 @@ bool Tray::hide() {
     return true;
 }
 void Tray::restore() {
+    if (restoreTarget) {
+        ShowWindow(restoreTarget, SW_SHOW);
+        SetForegroundWindow(GetLastActivePopup(restoreTarget));
+        return;
+    }
     notify(owner, NIM_DELETE);
     int mode = SW_SHOW;
     if (IsIconic(owner)) {
@@ -258,6 +274,12 @@ void Tray::restore() {
     }
     ShowWindow(owner, mode);
     SetForegroundWindow(GetLastActivePopup(owner));
+}
+void Tray::restoreTo(ui::Window *win) {
+    restoreTarget = nullptr;
+    if (win) {
+        restoreTarget = handle(*win);
+    }
 }
 static LRESULT CALLBACK trayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto &tray = *reinterpret_cast<Tray *>(data);
@@ -300,7 +322,7 @@ static LRESULT CALLBACK trayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 }
 void Tray::attach(ui::Window &win) {
     owner = handle(win);
-    if (!SetWindowSubclass(owner, trayProc, 87, DWORD_PTR(this)) || !SetPropW(owner, instanceKey, HANDLE(1))) {
+    if (!SetWindowSubclass(owner, trayProc, 87, DWORD_PTR(this))) {
         throw std::runtime_error("Tray");
     }
 }
