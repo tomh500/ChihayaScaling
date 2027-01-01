@@ -48,6 +48,8 @@ bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark,std:
 bool showComparison(ui::Window&,int x,int y,int width,int height,int chart = 0);
 void openFluxLink(ui::Window&);
 bool firstInstance();
+bool startupToTray();
+bool setStartupToTray(bool enabled);
 struct Tray {
     HWND owner{};
     std::function<void()> close,quit;

@@ -121,6 +121,8 @@ inline constexpr Translation dictionary[] = {
     {"rememberClose","Remember my choice","记住我的选择"},
     {"restoreWindow","Show window","显示主窗口"},
     {"trayFailed","Cannot add the tray icon.","无法添加托盘图标。"},
+    {"startupTray","Start with Windows in the tray","开机启动到托盘"},
+    {"startupFailed","Cannot change startup registration.","无法更改开机启动设置。"},
     {"fullLicense","View full license","查看完整许可"},
     {"licenseError","Cannot open LICENSE","无法打开 LICENSE"},
     {"licenseSummary","© 2026 tomh500. Original contributions to ChihayaScaling are licensed under Nina 1.0 (Apache 2.0 with additional terms). Use, modification and redistribution are subject to those terms, including restrictions on copyleft distribution. No warranty of merchantability or fitness for a particular purpose is provided. Third-party components and models remain subject to their respective licenses.",

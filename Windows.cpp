@@ -144,6 +144,62 @@ DWORD setGpuPriority(int level) {
 static constexpr wchar_t instanceKey[] = L"ChihayaScaling.Main.72eb8469";
 static constexpr UINT trayEvent = WM_APP + 431, wakeEvent = WM_APP + 432;
 static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+static std::wstring startupCommand() {
+    auto exe = program(GetCurrentProcessId());
+    if (exe.empty()) {
+        return {};
+    }
+    return L"\"" + exe.wstring() + L"\" --startup-tray";
+}
+bool startupToTray() {
+    auto command = startupCommand();
+    if (command.empty()) {
+        return false;
+    }
+    std::wstring saved(32768, L'\0');
+    DWORD bytes = DWORD(saved.size() * sizeof(wchar_t));
+    auto result = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                              L"ChihayaScaling", RRF_RT_REG_SZ, nullptr, saved.data(), &bytes);
+    if (result != ERROR_SUCCESS || bytes < sizeof(wchar_t)) {
+        return false;
+    }
+    saved.resize(bytes / sizeof(wchar_t) - 1);
+    return saved == command;
+}
+bool setStartupToTray(bool enabled) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr,
+                        0, KEY_SET_VALUE | KEY_QUERY_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    LSTATUS result = ERROR_INVALID_DATA;
+    if (enabled) {
+        auto command = startupCommand();
+        if (!command.empty()) {
+            result = RegSetValueExW(key, L"ChihayaScaling", 0, REG_SZ,
+                                   reinterpret_cast<const BYTE *>(command.c_str()),
+                                   DWORD((command.size() + 1) * sizeof(wchar_t)));
+        }
+    } else {
+        std::wstring saved(32768, L'\0');
+        DWORD bytes = DWORD(saved.size() * sizeof(wchar_t));
+        result = RegGetValueW(key, nullptr, L"ChihayaScaling", RRF_RT_REG_SZ, nullptr, saved.data(), &bytes);
+        if (result == ERROR_SUCCESS && bytes >= sizeof(wchar_t)) {
+            saved.resize(bytes / sizeof(wchar_t) - 1);
+            if (saved == startupCommand()) {
+                result = RegDeleteValueW(key, L"ChihayaScaling");
+            } else {
+                // 同名值可能属于另一安装目录，关闭当前副本的开关不能删除它。
+                result = ERROR_INVALID_DATA;
+            }
+        }
+        if (result == ERROR_FILE_NOT_FOUND) {
+            result = ERROR_SUCCESS;
+        }
+    }
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS;
+}
 bool firstInstance() {
     auto raw = CreateMutexW(nullptr, FALSE, L"Local\\ChihayaScaling.Main.72eb8469");
     auto error = GetLastError();

@@ -102,6 +102,8 @@ static const Words japanese = {
     {"rememberClose", "選択を記憶する"},
     {"restoreWindow", "ウィンドウを表示"},
     {"trayFailed", "トレイに追加できませんでした。"},
+    {"startupTray", "Windows 起動時にトレイで開始"},
+    {"startupFailed", "自動起動の設定を変更できません。"},
     {"licenseError", "LICENSE を開けません"},
     {"licenseSummary",
      "© 2026 tomh500。ChihayaScaling の独自部分は Nina 1.0（Apache 2.0 "

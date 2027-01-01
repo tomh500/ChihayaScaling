@@ -151,7 +151,7 @@ static void readings(ui::Canvas &canvas, const std::string &face, const std::str
     }
 }
 
-static int mainWindow(bool smoke, DWORD probePid = 0) {
+static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
     ui::Application app;
     Preview preview;
     Host host;
@@ -414,6 +414,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     }
     ui::ComboBox closeAction(form, choices({"askClose", "toTray", "exitApp"}));
     closeAction.value(closeMode).hide();
+    ui::CheckBox startupTray(form, tr("startupTray"));
+    startupTray.checked(startupToTray()).hide();
     ui::ComboBox language(form, choices({"system", "English", "简体中文", "中文（繁體）", "日本語"}));
     language.value(locale);
     ui::CheckBox terminology(form, tr("terminology"));
@@ -1467,6 +1469,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             settingToggle(right, 242, autoCrop);
             settingField(right, 282, "countdown", countdown, 108);
             settingField(right, 322, "closeAction", closeAction, 204);
+            startupTray.enabled(implementationStandard == 2147483647);
+            settingToggle(left, 322, startupTray);
             label(left, 395, 164, tr("implementationStandardShort"), 16);
             place(standard, 196, 390, 652);
             label(196, 430, 652, tr("standardNextStart"), 13);
@@ -1495,6 +1499,8 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             toggleRow(right, 320, autoCrop);
             field(right, 358, "countdown", countdown, 108);
             field(right, 396, "closeAction", closeAction, 204);
+            startupTray.enabled(implementationStandard == 2147483647);
+            toggleRow(left, 396, startupTray);
             panel(left, 448, 92, nullptr, both);
             label(40, 460, 148, tr("implementationStandardShort"), 16);
             place(standard, 196, 458, 636);
@@ -2497,6 +2503,16 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
             closeAction.value(closeMode);
         }
     });
+    startupTray.on_click([&] {
+        if (implementationStandard != 2147483647) {
+            startupTray.checked(startupToTray());
+            return;
+        }
+        if (!setStartupToTray(startupTray.checked())) {
+            startupTray.checked(startupToTray());
+            showInfo(tr("startupFailed"));
+        }
+    });
     theme.on_change([&] {
         if (savePreference("Theme", theme.value())) {
             applyTheme(theme.value());
@@ -2601,6 +2617,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
         ui::set_tooltip(standard, tr("standardNextStart"));
         styleButtons();
         replaceLabels(closeAction, choices({"askClose", "toTray", "exitApp"}));
+        startupTray.text(tr("startupTray"));
         replaceLabels(presetChoice, choices({"Competitive", "Balanced", "Casual", "Video", "srCustom"}));
         replaceLabels(model, choices({"classicModel", "fullModel", "lightModel"}));
         replaceLabels(frameEngine, frameChoices());
@@ -4304,8 +4321,17 @@ static int mainWindow(bool smoke, DWORD probePid = 0) {
     });
     resizeMain(win, form, nav.back());
     form.show();
-    win.show();
-    if (!smoke && !appSettings.contains("LosslessEnabled") &&
+    bool hiddenStartup = false;
+    if (implementationStandard == 2147483647 && startup && !smoke && !probePid) {
+        hiddenStartup = tray.hide();
+        if (!hiddenStartup) {
+            showInfo(tr("trayFailed"));
+        }
+    }
+    if (!hiddenStartup) {
+        win.show();
+    }
+    if (!hiddenStartup && !smoke && !appSettings.contains("LosslessEnabled") &&
         (!probePid || GetEnvironmentVariableW(L"CHIHAYA_PROBE_LSFG", nullptr, 0))) {
         askLsfg();
     }
@@ -4568,7 +4594,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
         if (mode == L"--fsr3-test" || mode == L"--fsr3-test-low") {
             return testFsr3(mode.ends_with(L"-low"));
         }
-        return mainWindow(mode == L"--smoke");
+        return mainWindow(mode == L"--smoke", 0, mode == L"--startup-tray");
     } catch (const std::exception &e) {
         OutputDebugStringA(e.what());
         if (mode == L"--quality-pro-direct-lds-2d" || mode == L"--quality-base-direct-lds-rows" ||
