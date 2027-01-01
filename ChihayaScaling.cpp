@@ -4364,20 +4364,46 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
     });
     resizeMain(win, form, nav.back());
-    form.show();
-    bool hiddenStartup = false;
-    if (executionImplementationStandard(implementationStandard) == 2147483647 && startup && !smoke && !probePid) {
-        hiddenStartup = tray.hide();
-        if (!hiddenStartup) {
-            showInfo(tr("trayFailed"));
+    auto revealStartup = [&] {
+        form.show();
+        bool hiddenStartup = false;
+        if (executionImplementationStandard(implementationStandard) == 2147483647 && startup && !smoke && !probePid) {
+            hiddenStartup = tray.hide();
+            if (!hiddenStartup) {
+                showInfo(tr("trayFailed"));
+            }
         }
-    }
-    if (!hiddenStartup) {
-        win.show();
-    }
-    if (!hiddenStartup && !smoke && !appSettings.contains("LosslessEnabled") &&
-        (!probePid || GetEnvironmentVariableW(L"CHIHAYA_PROBE_LSFG", nullptr, 0))) {
-        askLsfg();
+        if (!hiddenStartup) {
+            win.show();
+        }
+        if (!hiddenStartup && !smoke && !appSettings.contains("LosslessEnabled") &&
+            (!probePid || GetEnvironmentVariableW(L"CHIHAYA_PROBE_LSFG", nullptr, 0))) {
+            askLsfg();
+        }
+    };
+    std::optional<ui::Window> finalNotice;
+    std::optional<ui::Label> finalBody;
+    std::optional<ui::Button> finalOk;
+    if (!smoke && !probePid && appSettings.value("FinalNoticeVersion", Json(nullptr)) != std::string(releaseVersion)) {
+        picking = true;
+        finalNotice.emplace(ui::WindowOptions{tr("finalNoticeTitle"), {680, 240}, false});
+        finalBody.emplace(*finalNotice, tr("finalNoticeBody"));
+        finalBody->position(24, 52).size(632, 116);
+        finalOk.emplace(*finalNotice, tr("finalNoticeOk"));
+        auto acknowledge = [&] {
+            if (!picking) {
+                return;
+            }
+            savePreference("FinalNoticeVersion", std::string(releaseVersion));
+            picking = false;
+            finalNotice->hide();
+            revealStartup();
+        };
+        finalOk->position(532, 188).size(124, 32).on_click(acknowledge);
+        finalNotice->on_close(acknowledge);
+        finalNotice->show();
+    } else {
+        revealStartup();
     }
     if (smoke) {
         auxiliaryTimer = ui::start_timer(500, [&, step = 0]() mutable {

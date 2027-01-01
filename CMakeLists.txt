@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(ChihayaScaling VERSION 0.1.3 LANGUAGES CXX)
+project(ChihayaScaling VERSION 0.1.4 LANGUAGES CXX)
 set(NINA_SOURCE "" CACHE PATH "Local NinaUI source tree")
 if(NINA_SOURCE)
   add_subdirectory("${NINA_SOURCE}" nina EXCLUDE_FROM_ALL)
@@ -56,7 +56,7 @@ if(channel_id GREATER 1)
   target_compile_definitions(ChihayaScaling PRIVATE CHI_PREVIEW_BUILD)
 endif()
 set_source_files_properties(global.cpp PROPERTIES COMPILE_DEFINITIONS
-  "CHI_BRANCH_ID=${branch_id};CHI_CHANNEL_ID=${channel_id};CHI_BRANCH_NAME=\"${branch}\";CHI_REVISION=\"${revision}\";CHI_RELEASE_TEXT=\"${PROJECT_VERSION}\";DISPLAY_VERSION=\"${PROJECT_VERSION}\"")
+  "CHI_BRANCH_ID=${branch_id};CHI_CHANNEL_ID=${channel_id};CHI_BRANCH_NAME=\"${branch}\";CHI_REVISION=\"${revision}\";CHI_RELEASE_TEXT=\"${PROJECT_VERSION}-last\";DISPLAY_VERSION=\"${PROJECT_VERSION}-last\"")
 # CUDA rendering currently belongs to the Windows VS target; Linux keeps its native path.
 find_program(CHI_GLSLANG NAMES glslangValidator glslang)
 set(filters_default OFF)

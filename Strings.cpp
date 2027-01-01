@@ -106,6 +106,9 @@ static const Words japanese = {
     {"trayFailed", "トレイに追加できませんでした。"},
     {"startupTray", "Windows 起動時にトレイで開始"},
     {"startupFailed", "自動起動の設定を変更できません。"},
+    {"finalNoticeTitle", "最終バージョンのお知らせ"},
+    {"finalNoticeOk", "確認"},
+    {"finalNoticeBody", "やむを得ない事情により、本プロジェクトの今後の更新を終了することになりました。0.1.4-last が最終バージョンです。これまでのご利用とご支援に感謝いたします。"},
     {"licenseError", "LICENSE を開けません"},
     {"licenseSummary",
      "© 2026 tomh500。ChihayaScaling の独自部分は Nina 1.0（Apache 2.0 "
