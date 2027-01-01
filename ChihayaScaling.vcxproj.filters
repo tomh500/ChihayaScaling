@@ -75,6 +75,8 @@
     <ClCompile Include="Strings.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Camera.cpp"><Filter>源文件</Filter></ClCompile>
     <ClInclude Include="Camera.h"><Filter>头文件</Filter></ClInclude>
+    <ClCompile Include="ChihayaLatestGraph.cpp"><Filter>源文件</Filter></ClCompile>
+    <ClInclude Include="ChihayaLatestGraph.h"><Filter>头文件</Filter></ClInclude>
     <ClCompile Include="Render.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Render12.cpp"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="Fsr3.cpp"><Filter>源文件</Filter></ClCompile>

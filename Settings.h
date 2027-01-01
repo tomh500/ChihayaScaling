@@ -126,6 +126,10 @@ struct Config {
     Json frayxelStats(int w, int h, uint64_t bytes, bool balancedActive=false) const;
 };
 
+bool chihayaDx12PipelineResources(int standard, bool plus, std::string_view model,
+    std::string_view graph, int factor, int scale, std::string_view srWeights,
+    int convolution, int srFusion);
+
 float fitScale(float width, float height, float sourceWidth, float sourceHeight, float ratio);
 // Called once per second, with the measured GPU cost per input interval.
 struct Governor {

@@ -348,6 +348,10 @@
     <ClCompile Include="Strings.cpp" />
     <ClCompile Include="Camera.cpp" />
     <ClInclude Include="Camera.h" />
+    <ClCompile Include="ChihayaLatestGraph.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClInclude Include="ChihayaLatestGraph.h" />
     <ClCompile Include="Render.cpp" />
     <ClCompile Include="Render12.cpp" />
     <ClCompile Include="Fsr3.cpp" />

@@ -1,6 +1,7 @@
 // FluxScale protocol 1. The NinaUI front end uses the same dispatcher in-process.
 #include "pch.h"
 #include "Ui.h"
+#include "Monitor.h"
 #include <charconv>
 #include <iostream>
 #include <winrt/base.h>
@@ -24,13 +25,16 @@ void publish(Host& host, Json s) {
 }
 
 static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Config cfg) {
+    runtimeStage(cfg, "engine.worker.enter");
     try {
         if (cfg.lossless()) {
             runLsfg(stop, host, hwnd, pid, cfg);
             publish(host, {{"state", "idle"}});
             return;
         }
+        runtimeStage(cfg, "engine.apartment.before");
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        runtimeStage(cfg, "engine.apartment.after");
         struct Apartment {
             ~Apartment() {
                 // Drop cached WGC activation factories before the last MTA exits.
@@ -41,12 +45,15 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
         int retries = 0;
         while (!stop.stop_requested() && alive(hwnd, pid)) {
             try {
+                runtimeStage(cfg, "engine.render.before");
                 render(stop, host, hwnd, pid, cfg);
+                runtimeStage(cfg, "engine.render.after");
                 break;
             } catch (const std::runtime_error& e) {
                 if (stop.stop_requested()) {
                     break;
                 }
+                runtimeStage(cfg, "engine.render.exception", {{"message", e.what()}});
                 std::string_view key = e.what();
                 if (!cfg.frayxel && !cfg.fsr3() && (cfg.fallback || cfg.automaticRenderer) && cfg.renderer != "dx11" &&
                     key == "engine.dx12") {
@@ -101,12 +108,16 @@ static void worker(std::stop_token stop, Host& host, HWND hwnd, DWORD pid, Confi
         }
         publish(host, {{"state", "idle"}});
     } catch (const winrt::hresult_error& e) {
+        runtimeStage(cfg, "engine.worker.exception", {{"hresult", e.code().value}});
         publish(host, {{"state", "error"}, {"message", "engine.capture"}, {"code", e.code().value}});
     } catch (const std::exception& e) {
+        runtimeStage(cfg, "engine.worker.exception", {{"message", e.what()}});
         publish(host, {{"state", "error"}, {"message", e.what()}});
     } catch (...) {
+        runtimeStage(cfg, "engine.worker.exception.unknown");
         publish(host, {{"state", "error"}, {"message", "engine.gpuError"}});
     }
+    runtimeStage(cfg, "engine.worker.exit");
 }
 
 static int startStandard(const Json& request) {
@@ -301,6 +312,8 @@ Json command(Host& host, const Json& r) {
         if (cfg.lossless() && host.lsfgLibrary.empty()) {
             throw std::runtime_error("engine.lsfgMissing");
         }
+        host.runtimeDiagnostics = rtScale(cfg.implementationStandard, cfg.model) > 0;
+        runtimeStage(cfg, "engine.start", {{"source_hwnd", value}, {"source_pid", pid}});
         host.pause = host.hide = false;
         {
             std::lock_guard lock(host.mutex);
@@ -349,7 +362,14 @@ Json command(Host& host, const Json& r) {
     } else if (cmd == "toggle_osd") {
         host.hide = !host.hide;
     } else if (cmd == "stop" || cmd == "shutdown") {
+        if (host.runtimeDiagnostics) {
+            runtimeStage("engine.stop.before", {{"command", cmd}});
+        }
         host.worker = {};
+        if (host.runtimeDiagnostics) {
+            runtimeStage("engine.stop.after", {{"command", cmd}});
+        }
+        host.runtimeDiagnostics = false;
         publish(host, {{"state", "idle"}});
     } else if (cmd != "status") {
         throw std::runtime_error("unknown command: " + cmd);

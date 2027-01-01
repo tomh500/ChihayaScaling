@@ -723,6 +723,73 @@ static Json fsfgDropped(const Json &j, const Config &c) {
     return dropped;
 }
 
+static bool chihayaPipelineGraph(std::string_view graph, int factor, std::string_view pairGraph) {
+    if (factor == 2) {
+        if (graph.empty()) {
+            return true;
+        }
+        return graph == pairGraph;
+    } else if (factor == 4) {
+        if (graph.empty()) {
+            return true;
+        }
+        return graph == "swift";
+    }
+    return false;
+}
+static bool chihayaPipelineModel(std::string_view model, std::string_view graph, int factor) {
+    if (model == "Chihaya-sq") {
+        return chihayaPipelineGraph(graph, factor, "midpoint-x4");
+    } else if (model == "Chihaya-lemoe") {
+        return chihayaPipelineGraph(graph, factor, "temporal-x2");
+    } else if (model == "Chihaya-yaoxi") {
+        return chihayaPipelineGraph(graph, factor, "temporal-x2");
+    } else if (model == "Chihaya-tsuki") {
+        return chihayaPipelineGraph(graph, factor, "temporal-x2");
+    }
+    return false;
+}
+bool chihayaDx12PipelineResources(int standard, bool plus, std::string_view model,
+    std::string_view graph, int factor, int scale, std::string_view srWeights,
+    int convolution, int srFusion) {
+    if (standard != 2147483647) {
+        return false;
+    }
+    if (!plus) {
+        if (!chihayaPipelineModel(model, graph, factor)) {
+            return false;
+        }
+    } else if (plus) {
+        if (!chihayaPipelineModel(model, graph, factor)) {
+            return false;
+        }
+    }
+    if (srWeights != "base") {
+        return false;
+    }
+    if (scale != 1) {
+        if (scale != 2) {
+            return false;
+        }
+    }
+    if (convolution == -1) {
+        convolution = 0;
+        if (cudnnBuildVersion == 90701) {
+            convolution = 1;
+        }
+    }
+    if (convolution != 1) {
+        return false;
+    }
+    if (cudnnBuildVersion != 90701) {
+        return false;
+    }
+    if (srFusion != 0) {
+        return false;
+    }
+    return true;
+}
+
 Config::Config(const Json &j) {
     autoCrop = j.value("auto_crop", false);
     plusOptimizations = j.value("plus_optimizations", false);
@@ -1066,6 +1133,16 @@ Config::Config(const Json &j) {
     if (rtPipeline) {
         if (implementationStandard != 2147483647) {
             throw std::runtime_error("Chihaya pipeline requires Latest");
+        }
+        if (renderer == "dx12") {
+            if (!fg || captureOnly) {
+                throw std::runtime_error("Chihaya DX12 pipeline requires frame generation");
+            }
+            if (!chihayaDx12PipelineResources(implementationStandard, plusOptimizations, model,
+                rtGraph, factor, rtUpscale, rtSrWeights, rtConvolution, rtSrFusion)) {
+                throw std::runtime_error("Chihaya DX12 pipeline requires an exact base FG2/FG4 graph, SR1/SR2, cuDNN1 and fusion0");
+            }
+            return;
         }
         if (model != "Chihaya-tsuki") {
             throw std::runtime_error("Chihaya pipeline requires Tsuki");
