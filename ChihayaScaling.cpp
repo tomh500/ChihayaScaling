@@ -208,6 +208,12 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         }
     }
     appSettings["LastOpenedVersion"] = std::string(programVersion);
+    if (executionImplementationStandard(implementationStandard) == 2147483647 && !smoke && !probePid) {
+        if (!firstInstance()) {
+            ui::stop_timer(previewTimer);
+            return 0;
+        }
+    }
     auto systemLanguage = GetUserDefaultUILanguage();
     if (probePid && GetEnvironmentVariableW(L"CHIHAYA_PROBE_JAPANESE", nullptr, 0)) {
         systemLanguage = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
