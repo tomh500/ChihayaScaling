@@ -1,6 +1,6 @@
 // FluxScale render/usage.rs and UI History.cs
 #include "pch.h"
-#include "Settings.h"
+#include "ChihayaScaling.h"
 #include "Monitor.h"
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -8,6 +8,52 @@
 #include <map>
 
 namespace chihaya {
+void runtimeStage(const char* stage, const Json& details) noexcept {
+    wchar_t enabled[2]{};
+    if (GetEnvironmentVariableW(L"CHI_RT_STAGE_LOG", enabled, 2) != 1 || enabled[0] != L'1') {
+        return;
+    }
+    try {
+        LARGE_INTEGER counter{}, frequency{};
+        QueryPerformanceCounter(&counter);
+        QueryPerformanceFrequency(&frequency);
+        auto root = profilesDir();
+        if (root.empty()) {
+            return;
+        }
+        auto directory = root.parent_path() / L"Logs";
+        fs::create_directories(directory);
+        auto path = directory / std::format(L"runtime-stage-{}.jsonl", GetCurrentProcessId());
+        Json event = {{"stage", stage}, {"pid", GetCurrentProcessId()},
+            {"tid", GetCurrentThreadId()}, {"qpc", counter.QuadPart},
+            {"qpc_frequency", frequency.QuadPart}, {"details", details}};
+        static std::mutex writeMutex;
+        std::lock_guard lock(writeMutex);
+        std::ofstream file(path, std::ios::app);
+        file << event.dump(-1, ' ', false, Json::error_handler_t::replace) << '\n';
+        file.flush();
+    } catch (...) {
+        // 诊断失败不能改变会话的执行和停止路径。
+    }
+}
+void runtimeStage(const Config& cfg, const char* stage, const Json& details) noexcept {
+    wchar_t enabled[2]{};
+    if (GetEnvironmentVariableW(L"CHI_RT_STAGE_LOG", enabled, 2) != 1 || enabled[0] != L'1') {
+        return;
+    }
+    if (rtScale(cfg.implementationStandard, cfg.model) == 0) {
+        return;
+    }
+    try {
+        Json event = details;
+        event["model"] = cfg.model;
+        event["renderer"] = cfg.renderer;
+        event["factor"] = cfg.factor;
+        event["plus"] = cfg.plusOptimizations;
+        runtimeStage(stage, event);
+    } catch (...) {
+    }
+}
 void monitorGpu(Usage &out, LUID id) {
     auto key = std::format(L"luid_0x{:08x}_0x{:08x}_phys_", DWORD(id.HighPart), id.LowPart);
     out.thread = std::jthread([key, &out](std::stop_token stop) {

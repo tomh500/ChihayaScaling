@@ -5,6 +5,9 @@
 #include <atomic>
 
 namespace chihaya {
+struct Config;
+void runtimeStage(const char*, const Json& = Json::object()) noexcept;
+void runtimeStage(const Config&, const char*, const Json& = Json::object()) noexcept;
 struct Usage {
     std::atomic<int> busy{-1}, dedicated{-1};
     std::jthread thread;

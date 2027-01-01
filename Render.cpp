@@ -1308,6 +1308,12 @@ static void rtRequireSrFusion(const ChihayaCudaConfig &q, bool pipeline) {
     }
 }
 static ChihayaCudaConfig rtConfig(const Config &c, int w, int h, const LUID &luid) {
+    if (w < 32 || w > 2560) {
+        throw std::runtime_error("Chihaya input width must be between 32 and 2560");
+    }
+    if (h < 32 || h > 1440) {
+        throw std::runtime_error("Chihaya input height must be between 32 and 1440");
+    }
     ChihayaCudaConfig q;
     q.standard = c.implementationStandard;
     q.width = w;
@@ -1600,6 +1606,69 @@ struct ChihayaPresentTimes {
     }
 };
 
+struct RtDeliveryStats {
+    std::deque<int> phases;
+    uint64_t pairs = 0, complete = 0, degraded = 0, endpoints = 0;
+
+    void record(Json &report, int requested, bool pair, const Json &slots, const char *fallback) {
+        int delivered = 0;
+        for (const auto &slot : slots) {
+            if (slot.value("event", "") == "present") {
+                ++delivered;
+            }
+        }
+        bool missing = pair && delivered != requested;
+        std::string reason;
+        if (missing) {
+            reason = fallback;
+            for (const auto &slot : slots) {
+                if (slot.value("event", "") == "skip") {
+                    reason = slot.value("reason", reason);
+                    break;
+                }
+            }
+        }
+        std::string state = "initial_or_discontinuous_endpoint";
+        if (pair) {
+            ++pairs;
+            if (missing) {
+                ++degraded;
+                state = "degraded";
+            } else {
+                ++complete;
+                state = "complete";
+            }
+            phases.push_back(delivered);
+            if (phases.size() > 120) {
+                phases.pop_front();
+            }
+        } else {
+            ++endpoints;
+        }
+        int full = 0, total = 0;
+        for (int value : phases) {
+            total += value;
+            if (value == requested) {
+                ++full;
+            }
+        }
+        report["requested_factor"] = requested;
+        report["factor"] = delivered;
+        report["delivered_phase_count"] = delivered;
+        report["phase_degraded"] = missing;
+        report["degrade_reason"] = reason;
+        report["delivery_state"] = state;
+        report["phase_delivery"] = {{"paired_groups", pairs}, {"complete_groups", complete},
+            {"degraded_groups", degraded}, {"endpoint_groups", endpoints},
+            {"window_pairs", phases.size()}, {"window_complete_pairs", full},
+            {"window_delivered_phases", total}, {"window_complete_ratio", nullptr},
+            {"scope", "actual Present calls per processed source pair; initial/discontinuous endpoints excluded"}};
+        if (!phases.empty()) {
+            report["phase_delivery"]["window_complete_ratio"] = double(full) / phases.size();
+        }
+    }
+};
+
 struct RtPointerWorker {
     std::atomic<bool> enabled = false;
     std::atomic<bool> failed = false;
@@ -1607,7 +1676,7 @@ struct RtPointerWorker {
     ChihayaPresentTimes updateTimes;
     uint64_t updateCalls = 0, mappedDraws = 0;
     bool running = false, highResolution = false, mappedVisible = false;
-    bool windowCreated = false, pausedByHost = false, sourceStopped = false;
+    bool windowCreated = false, ownerlessWindow = false, pausedByHost = false, sourceStopped = false;
     std::jthread worker;
 
     RtPointerWorker(std::stop_token source, Host &host, HWND hwnd, HWND output,
@@ -1616,11 +1685,20 @@ struct RtPointerWorker {
         int rawW = overlay.rawW;
         int rawH = overlay.rawH;
         worker = std::jthread([this, source, &host, hwnd, output, c, crop, rawW, rawH, w, h](std::stop_token stop) {
+            runtimeStage(c, "pointer.enter", {{"source_hwnd", uintptr_t(hwnd)}, {"output_hwnd", uintptr_t(output)},
+                {"output_thread", GetWindowThreadProcessId(output, nullptr)}});
+            struct Exit {
+                const Config &config;
+                ~Exit() {
+                    runtimeStage(config, "pointer.exit");
+                }
+            } exit{c};
             Overlay pointer;
             pointer.crop = crop;
             pointer.rawW = rawW;
             pointer.rawH = rawH;
             ClipGuard clip;
+            clip.ownerless = true;
             auto timer = frameTimer();
             {
                 std::lock_guard lock(statsMutex);
@@ -1628,16 +1706,28 @@ struct RtPointerWorker {
                 highResolution = bool(timer);
             }
             try {
+                bool firstUpdate = true;
                 while (!stop.stop_requested() && !source.stop_requested()) {
                     bool paused = host.pause.load();
                     if (enabled.load() && !paused) {
+                        if (firstUpdate) {
+                            runtimeStage(c, "pointer.first_update.begin");
+                        }
                         clip.update(hwnd, output, c, pointer, w, h);
+                        if (firstUpdate) {
+                            runtimeStage(c, "pointer.first_update.end", {{"window_created", clip.layer != nullptr}});
+                            firstUpdate = false;
+                        }
                         std::lock_guard lock(statsMutex);
                         ++updateCalls;
                         updateTimes.record(milliseconds(), 4.);
                         mappedDraws = pointer.draws;
                         mappedVisible = clip.hidden && clip.last.x != LONG_MIN;
                         windowCreated = clip.layer != nullptr;
+                        ownerlessWindow = false;
+                        if (clip.layer) {
+                            ownerlessWindow = GetWindow(clip.layer, GW_OWNER) == nullptr;
+                        }
                         pausedByHost = false;
                     } else {
                         clip.restore();
@@ -1654,15 +1744,20 @@ struct RtPointerWorker {
                     waitMs(timer.get(), 4);
                 }
             } catch (...) {
+                runtimeStage(c, "pointer.exception");
                 failed = true;
             }
+            runtimeStage(c, "pointer.restore.begin");
             clip.restore();
+            runtimeStage(c, "pointer.restore.end");
             {
                 std::lock_guard lock(statsMutex);
                 running = false;
                 mappedVisible = false;
                 sourceStopped = source.stop_requested();
             }
+            runtimeStage(c, "pointer.body_exit", {{"source_stop", source.stop_requested()},
+                {"worker_stop", stop.stop_requested()}});
         });
     }
     void restore() {
@@ -1682,29 +1777,20 @@ struct RtPointerWorker {
             {"high_resolution_timer", highResolution}, {"requested_wait_ms", 4.},
             {"update_calls_completed", updateCalls}, {"mapped_draws", mappedDraws},
             {"window_created", windowCreated}, {"mapped_visible", mappedVisible},
+            {"window_ownerless", ownerlessWindow},
             {"host_paused", pausedByHost}, {"source_stopped", sourceStopped},
             {"last_update_qpc_ms", updateTimes.last}, {"update_intervals", std::move(intervals)}};
     }
 };
 
-static bool rtDx12PipelineGraph(const ChihayaCudaConfig &q) {
-    if (q.factor == 2) {
-        return q.graph == "temporal-x2";
-    } else if (q.factor == 4) {
-        return q.graph == "swift";
-    }
-    return false;
-}
 static bool rtDx12PipelineSize(const ChihayaCudaConfig &q) {
-    if (q.width != 1920) {
+    if (q.width < 32 || q.width > 2560) {
         return false;
     }
-    if (q.height == 1080) {
-        return true;
-    } else if (q.height == 1117) {
-        return true;
+    if (q.height < 32 || q.height > 1440) {
+        return false;
     }
-    return false;
+    return true;
 }
 static bool rtDx12PipelineResources(const ChihayaCudaConfig &q) {
     if (q.standard != 2147483647) {
@@ -1716,31 +1802,176 @@ static bool rtDx12PipelineResources(const ChihayaCudaConfig &q) {
     if (q.backend != "cuda") {
         return false;
     }
-    if (q.srWeights != "base") {
-        return false;
-    }
-    if (q.scale != 2) {
-        return false;
-    }
     if (!rtDx12PipelineSize(q)) {
         return false;
     }
-    if (q.convolution != 1) {
-        return false;
-    }
-    if (q.srFusion != 0) {
-        return false;
-    }
     // Session 在创建时继续校验各模型 catalog、精确图、motion 和 SR 摘要。
-    if (q.model == "Chihaya-lemoe") {
-        return rtDx12PipelineGraph(q);
-    } else if (q.model == "Chihaya-yaoxi") {
-        return rtDx12PipelineGraph(q);
-    }
-    return false;
+    return chihayaDx12PipelineResources(q.standard, q.plus, q.model, q.graph, q.factor,
+        q.scale, q.srWeights, q.convolution, q.srFusion);
 }
+static int rtDx12PipelineModelPolicy(const ChihayaCudaConfig &q) {
+    int mode = 0;
+    if (q.model == "Chihaya-sq") {
+        mode = 2;
+    } else if (q.model == "Chihaya-lemoe") {
+        mode = 2;
+    } else if (q.model == "Chihaya-yaoxi") {
+        mode = 2;
+    } else if (q.model == "Chihaya-tsuki") {
+        mode = 2;
+    }
+    if (q.scale != 2 || q.width != 1920) {
+        return mode;
+    }
+    if (q.height != 1080 && q.height != 1117) {
+        return mode;
+    }
+    if (q.model == "Chihaya-lemoe") {
+        mode = 1;
+    } else if (q.model == "Chihaya-yaoxi") {
+        mode = 1;
+    }
+    return mode;
+}
+static int rtDx12PipelinePolicy(const ChihayaCudaConfig &q) {
+    if (q.standard != 2147483647) {
+        return 0;
+    }
+    if (q.renderer != "dx12") {
+        return 0;
+    }
+    if (q.backend != "cuda") {
+        return 0;
+    }
+    if (!q.plus) {
+        return rtDx12PipelineModelPolicy(q);
+    } else if (q.plus) {
+        return rtDx12PipelineModelPolicy(q);
+    }
+    return 0;
+}
+static int rtDx12CadenceMode(const ChihayaCudaConfig &q, int requested) {
+    // 节拍候选的体验收益尚未验收，只随已有显式流水线请求启用。
+    if (requested != 1) {
+        return 0;
+    }
+    if (rtDx12PipelinePolicy(q) == 0) {
+        return 0;
+    }
+    return 1;
+}
+struct RtDx12Cadence {
+    struct Sample {
+        double dt;
+        int frames;
+    };
+    std::deque<Sample> window;
+    std::deque<double> changes;
+    double period = 0;
+    double previousEndpoint = 0;
+    int gaps = 0, rejected = 0, rateChanges = 0;
+
+    void reset() {
+        window.clear();
+        changes.clear();
+        period = 0;
+        previousEndpoint = 0;
+        gaps = rejected = rateChanges = 0;
+    }
+    double observe(double dt, int factor) {
+        if (!std::isfinite(dt) || dt < 4 || dt > 150) {
+            changes.clear();
+            ++rejected;
+            return period;
+        }
+        changes.push_back(dt);
+        if (changes.size() > 3) {
+            changes.pop_front();
+        }
+        if (period > 0 && changes.size() == 3) {
+            // 单独识别连续变化，避免稳定窗口拖慢真实帧率切换。
+            double low = *std::min_element(changes.begin(), changes.end());
+            double high = *std::max_element(changes.begin(), changes.end());
+            double mean = (changes[0] + changes[1] + changes[2]) / 3.;
+            double band = std::max(1.25, period * .1);
+            bool changed = false;
+            if (high < period - band) {
+                changed = true;
+            } else if (low > period + band) {
+                changed = true;
+            }
+            if (changed && high - low <= mean * .5) {
+                window.clear();
+                for (int i = 0; i < 3; ++i) {
+                    window.push_back({changes[i], 1});
+                }
+                period = std::clamp(mean, 4., 100.);
+                ++rateChanges;
+                return period;
+            }
+        }
+        int frames = 1;
+        if (period > 0) {
+            double ratio = dt / period;
+            // 首个间隔可能只跨一次显示刷新。超出原有二、三帧缺口容差时，先用两段跨度估计。
+            bool shortStart = factor == 4 && window.size() == 1 && changes.size() == 2 &&
+                dt <= 100 && ratio > 3.25;
+            if (ratio >= 1.6 && !shortStart) {
+                frames = int(std::llround(ratio));
+                if (frames < 2 || frames > 3 || std::abs(dt - frames * period) > period * .25) {
+                    ++rejected;
+                    return period;
+                }
+                ++gaps;
+            } else if (ratio < .5) {
+                ++rejected;
+                return period;
+            }
+        }
+        window.push_back({dt, frames});
+        if (window.size() > 12) {
+            window.pop_front();
+        }
+        double elapsed = 0;
+        int steps = 0;
+        // WGC 的显示周期量化误差会在跨源间隔累积时抵消。
+        for (int i = 0; i < int(window.size()); ++i) {
+            elapsed += window[i].dt;
+            steps += window[i].frames;
+        }
+        period = std::clamp(elapsed / steps, 4., 100.);
+        return period;
+    }
+    double alignFour(bool pair, double due, double sourcePeriod, double ready, double now) {
+        if (!pair) {
+            previousEndpoint = 0;
+            return 0;
+        }
+        double step = sourcePeriod * .25;
+        double overlap = previousEndpoint - due;
+        // 只参考上一组原定端点，不能把实际 Present 阻塞或本次修正逐组累加。
+        previousEndpoint = due + 3 * step;
+        if (overlap <= 0 || ready > due || now >= due + step) {
+            return 0;
+        }
+        return std::min(overlap, step * .5);
+    }
+    Json stats() const {
+        int steps = 0;
+        for (int i = 0; i < int(window.size()); ++i) {
+            steps += window[i].frames;
+        }
+        return {{"mode", 1}, {"period_ms", period}, {"window_intervals", window.size()},
+            {"source_steps", steps}, {"gap_intervals", gaps}, {"rejected_intervals", rejected},
+            {"rate_changes", rateChanges}, {"change_intervals", changes.size()},
+            {"scope", "source PTS only; three consistent long intervals may represent a new rate or repeated drops"}};
+    }
+};
 static void rtRequirePipelineResources(const ChihayaCudaConfig &q) {
-    if (rtDx12PipelineResources(q)) {
+    if (q.renderer == "dx12") {
+        if (!rtDx12PipelineResources(q)) {
+            throw std::runtime_error("Chihaya DX12 pipeline requires an exact base FG2/FG4 graph, SR1/SR2, cuDNN1 and fusion0");
+        }
         return;
     }
     if (q.standard != 2147483647) {
@@ -1794,13 +2025,33 @@ static void rtRequirePipelineActive(const ChihayaCudaConfig &q) {
     if (!q.plus) {
         rtRequirePipeline(q);
     } else if (q.plus) {
-        // 配置入口仍拒绝 Plus 启动；这里只恢复已在 worker 中提交的模式。
+        // 旧 Enhanced 配置入口拒绝 Plus 启动；这里只恢复 worker 已提交的模式。
         rtRequirePipelineSwitch(q);
     }
 }
 static bool rtDefaultPipelineResources(const ChihayaCudaConfig &q) {
-    if (rtDx12PipelineResources(q)) {
-        return true;
+    if (q.renderer == "dx12") {
+        if (!rtDx12PipelineResources(q)) {
+            return false;
+        }
+        // 扩展组合尚未完成实际运行验收，自动选择保留原有范围。
+        if (q.scale != 2) {
+            return false;
+        }
+        if (q.width != 1920) {
+            return false;
+        }
+        if (q.height != 1080) {
+            if (q.height != 1117) {
+                return false;
+            }
+        }
+        if (q.model == "Chihaya-lemoe") {
+            return true;
+        } else if (q.model == "Chihaya-yaoxi") {
+            return true;
+        }
+        return false;
     }
     if (q.standard != 2147483647) {
         return false;
@@ -1943,8 +2194,10 @@ struct RtPipelineBank {
     uint64_t sequence = 0, epoch = 0;
     bool pair = false;
     double pts = 0, received = 0, begin = 0, ready = 0, due = 0, originalDue = 0, period = 0;
+    double floorDue = 0;
     double copyBegin = 0, copied = 0, flushed = 0, enqueued = 0;
     Json dispatch;
+    Json cadence;
 };
 
 static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c,
@@ -1952,11 +2205,17 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     Render12 &renderer, IDXGISwapChain1 *chain, const DXGI_SWAP_CHAIN_DESC1 &desc,
     Overlay &overlay, const std::shared_ptr<Surface> &surface, HWND output, HMONITOR monitor,
     const RECT &bounds) {
+    runtimeStage(c, "pipeline.enter", {{"width", q.width}, {"height", q.height}, {"factor", q.factor}});
     rtRequirePipelineActive(q);
     int count = q.factor;
+    int policyMode = rtDx12PipelinePolicy(q);
+    int cadenceMode = rtDx12CadenceMode(q, c.rtPipelineRequested);
+    RtDx12Cadence cadence;
     double receiveFloorPeriods = 1.;
-    if (rtDx12PipelineResources(q)) {
+    if (policyMode == 1) {
         receiveFloorPeriods = .75;
+    } else if (policyMode == 2) {
+        receiveFloorPeriods = 1.;
     }
     auto protection = winrt::com_ptr<ID3D11Multithread>();
     check(ctx->QueryInterface(IID_PPV_ARGS(protection.put())));
@@ -1990,8 +2249,11 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     ChihayaCudaConfig switchConfig;
     std::string switchError;
     auto initialConfig = q;
+    const Config diagnosticConfig = c;
     int producerWaitMode = 0;
-    if (rtDx12PipelineResources(q)) {
+    if (policyMode == 1) {
+        producerWaitMode = 1;
+    } else if (policyMode == 2) {
         producerWaitMode = 1;
     }
     winrt::handle producerWake(CreateEventW(nullptr, FALSE, FALSE, nullptr));
@@ -2015,9 +2277,12 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     std::jthread producer([&](std::stop_token token) {
         // 停止回调也覆盖异常展开时 jthread 析构，事件句柄晚于线程释放。
         std::stop_callback producerStop(token, notifyProducer);
+        runtimeStage(diagnosticConfig, "producer.enter");
         try {
             RtSession session;
+            runtimeStage(diagnosticConfig, "producer.session.begin");
             session.create(initialConfig);
+            runtimeStage(diagnosticConfig, "producer.session.end");
             if (chihayaCudaOutputCount(session.value) != count) {
                 throw std::runtime_error("Chihaya pipeline output slot ABI mismatch");
             }
@@ -2026,6 +2291,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 initializedAt = milliseconds();
                 initialized = true;
             }
+            bool firstWork = true;
             while (!token.stop_requested() && !stop.stop_requested()) {
                 if (host.pause) {
                     waitProducer();
@@ -2113,11 +2379,18 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 auto &bank = banks[index];
                 std::string error;
                 bank.begin = milliseconds();
+                if (firstWork) {
+                    runtimeStage(diagnosticConfig, "producer.first_process.begin");
+                }
                 if (!chihayaCudaProcess(session.value, bank.inputs, bank.outputs, count, bank.sequence,
                     !bank.pair, {}, error, !bank.pair)) {
                     throw std::runtime_error("Chihaya pipeline CUDA " + error);
                 }
                 bank.ready = milliseconds();
+                if (firstWork) {
+                    runtimeStage(diagnosticConfig, "producer.first_process.end");
+                    firstWork = false;
+                }
                 auto dispatch = Json::parse(chihayaCudaDispatch(session.value));
                 {
                     std::lock_guard lock(mutex);
@@ -2126,14 +2399,19 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 }
             }
         } catch (...) {
+            runtimeStage(diagnosticConfig, "producer.exception");
             std::lock_guard lock(mutex);
             failure = std::current_exception();
         }
+        runtimeStage(diagnosticConfig, "producer.body_exit");
     });
     // 映射光标是独立窗口，不能跟随整组 CUDA 推理的完成频率更新。
     RtPointerWorker clip(stop, host, hwnd, output, c, overlay, q.width * q.scale, q.height * q.scale);
+    runtimeStage(c, "pipeline.pointer_started");
     auto timer = frameTimer();
     bool have = false, paused = false, captureStarted = false, switching = false;
+    bool firstPresented = false;
+    bool firstReceive = true, firstReceived = false;
     ChihayaCudaConfig requestedConfig;
     uint64_t requestedRevision = 0, appliedRevision = 0;
     uint64_t epoch = 0, sequence = 0;
@@ -2145,6 +2423,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     int preparedBank = -1, preparedSlot = -1;
     std::deque<double> intervals;
     ChihayaPresentTimes times;
+    RtDeliveryStats delivery;
     Json slots = Json::array();
     Json firstGroup;
     std::deque<Json> groupHistory;
@@ -2234,6 +2513,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 continue;
             }
             if (!captureStarted) {
+                runtimeStage(c, "pipeline.capture_drain.begin");
                 if (cap.pending) {
                     cap.pending.Close();
                     cap.pending = nullptr;
@@ -2246,6 +2526,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 // 初始化前积压的帧不进入首个 bank，避免把建 Session 的时间变成排队延迟。
                 resumeAfter = milliseconds();
                 captureStarted = true;
+                runtimeStage(c, "pipeline.capture_drain.end");
             }
             bool inactive = host.pause || IsIconic(hwnd) || ((c.full || c.dxgi) && GetForegroundWindow() != hwnd);
             {
@@ -2273,7 +2554,9 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     have = false;
                     anchorPts = anchorDue = 0;
                     intervals.clear();
+                    cadence.reset();
                     times = {};
+                    delivery = {};
                     surface->visible = false;
                     clip.restore();
                     publish(host, {{"state", "paused"}, {"chihaya_pipeline", true}, {"frames", frames},
@@ -2336,7 +2619,9 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     have = false;
                     anchorPts = anchorDue = 0;
                     intervals.clear();
+                    cadence.reset();
                     times = {};
+                    delivery = {};
                     captureStarted = false;
                 }
             }
@@ -2381,9 +2666,14 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                 }
                 if (active >= 0) {
-                    banks[active].state = 4;
+                    auto &bank = banks[active];
+                    bank.state = 4;
+                    if (cadenceMode == 1 && count == 4) {
+                        bank.due += cadence.alignFour(bank.pair, bank.floorDue, bank.period,
+                            bank.ready, milliseconds());
+                    }
                     slot = 0;
-                    if (!banks[active].pair) {
+                    if (!bank.pair) {
                         slot = count - 1;
                     }
                     slots = Json::array();
@@ -2452,11 +2742,18 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         flags = DXGI_PRESENT_ALLOW_TEARING;
                     }
                     double presentEnter = milliseconds();
+                    if (!firstPresented) {
+                        runtimeStage(c, "pipeline.first_present.begin");
+                    }
                     check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
                     double returned = milliseconds();
                     if (firstSubmit == 0) {
                         firstSubmit = presentEnter;
                         firstReturn = returned;
+                    }
+                    if (!firstPresented) {
+                        runtimeStage(c, "pipeline.first_present.end");
+                        firstPresented = true;
                     }
                     Json event{{"event", "present"}, {"slot", slot}, {"phase", (slot + 1.) / count},
                         {"target_submit_due_qpc_ms", due}, {"submit_enter_qpc_ms", enter},
@@ -2486,7 +2783,15 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                             frames, generated, returned - started, bank.ready - bank.begin, bank.dispatch);
                         report["chihaya_pipeline"] = true;
                         report["pipeline_banks"] = 2;
+                        report["pipeline_policy_mode"] = policyMode;
                         report["pipeline_receive_floor_periods"] = receiveFloorPeriods;
+                        report["pipeline_policy_extra_floor_ms"] = 0.;
+                        if (policyMode == 2) {
+                            report["pipeline_policy_extra_floor_ms"] = bank.period * .25;
+                        }
+                        if (cadenceMode == 1) {
+                            report["pipeline_source_cadence"] = bank.cadence;
+                        }
                         report["pipeline_producer_wake_mode"] = producerWaitMode;
                         report["pipeline_factor"] = count;
                         report["pipeline_initialized"] = true;
@@ -2497,7 +2802,10 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                         report["pipeline_switch_revision"] = appliedRevision;
                         report["pipeline_original_anchor_due_qpc_ms"] = bank.originalDue;
                         report["pipeline_receive_floor_due_qpc_ms"] = bank.received + bank.period * receiveFloorPeriods;
-                        report["pipeline_receive_floor_offset_ms"] = bank.due - bank.originalDue;
+                        report["pipeline_receive_floor_offset_ms"] = bank.floorDue - bank.originalDue;
+                        if (cadenceMode == 1 && count == 4) {
+                            report["pipeline_adjacent_offset_ms"] = bank.due - bank.floorDue;
+                        }
                         report["pipeline_H_target_ms"] = bank.due - bank.received;
                         report["pipeline_H_original_target_ms"] = bank.originalDue - bank.received;
                         report["pipeline_first_render_prepare_qpc_ms"] = firstPrepare;
@@ -2542,6 +2850,8 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                                 selectedPhases.push_back(event.at("phase"));
                             }
                         }
+                        delivery.record(report, count, bank.pair, slots,
+                            "pipeline_phase_deadline_or_cadence_conflict");
                         groupHistory.push_back({{"epoch", bank.epoch}, {"sequence", bank.sequence},
                             {"plus_optimizations", bank.dispatch.value("plus", false)},
                             {"source_qpc_ms", bank.pts}, {"received_qpc_ms", bank.received},
@@ -2549,6 +2859,9 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                             {"effective_due_qpc_ms", bank.due}, {"ready_qpc_ms", bank.ready},
                             {"first_submit_qpc_ms", firstSubmit}, {"first_return_qpc_ms", firstReturn},
                             {"endpoint_return_qpc_ms", returned}, {"selected_phases", selectedPhases}});
+                        if (cadenceMode == 1 && count == 4) {
+                            groupHistory.back()["adjacent_offset_ms"] = bank.due - bank.floorDue;
+                        }
                         if (groupHistory.size() > 16) {
                             groupHistory.pop_front();
                         }
@@ -2575,7 +2888,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                                 {"endpoint_return_after_initialized_ms", returned - initializedAt},
                                 {"epoch_capture_start_qpc_ms", resumeAfter}, {"period_ms", bank.period},
                                 {"original_anchor_due_qpc_ms", bank.originalDue}, {"effective_due_qpc_ms", bank.due},
-                                {"receive_floor_offset_ms", bank.due - bank.originalDue}, {"slots", slots}};
+                                {"receive_floor_offset_ms", bank.floorDue - bank.originalDue}, {"slots", slots}};
                         }
                         report["pipeline_first_group"] = firstGroup;
                         report["pointer_worker"] = clip.stats();
@@ -2622,7 +2935,15 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                 }
             }
+            if (free >= 0 && firstReceive) {
+                runtimeStage(c, "pipeline.first_receive.begin");
+                firstReceive = false;
+            }
             if (free >= 0 && next(cap, hwnd, ctx, skipped, timer.get(), nullptr, true) && cap.pts >= resumeAfter) {
+                if (!firstReceived) {
+                    runtimeStage(c, "pipeline.first_receive.end", {{"pts_ms", cap.pts}, {"epoch", epoch}});
+                    firstReceived = true;
+                }
                 double received = milliseconds();
                 double dt = cap.pts - lastPts;
                 if (have && dt < 1) {
@@ -2636,6 +2957,14 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                     }
                 }
                 double period = chihayaPeriod(intervals);
+                if (cadenceMode == 1) {
+                    if (pair) {
+                        period = cadence.observe(dt, count);
+                    } else {
+                        cadence.reset();
+                        period = 0;
+                    }
+                }
                 if (period <= 0) {
                     period = 1000. / 30;
                 }
@@ -2661,6 +2990,9 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 bank.pts = cap.pts;
                 bank.received = received;
                 bank.period = period;
+                if (cadenceMode == 1) {
+                    bank.cadence = cadence.stats();
+                }
                 bank.due = received;
                 if (pair) {
                     bank.due = anchorDue + cap.pts - anchorPts;
@@ -2669,6 +3001,7 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
                 if (pair) {
                     bank.due = std::max(bank.originalDue, received + period * receiveFloorPeriods);
                 }
+                bank.floorDue = bank.due;
                 bank.sequence = sequence++;
                 bank.epoch = epoch;
                 lastPts = cap.pts;
@@ -2684,9 +3017,11 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
             }
         }
     } catch (...) {
+        runtimeStage(c, "pipeline.exception.join.begin");
         producer.request_stop();
         notifyProducer();
         producer.join();
+        runtimeStage(c, "pipeline.exception.join.end");
         clip.restore();
         if (active >= 0) {
             retire(active);
@@ -2694,9 +3029,11 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
         drain();
         throw;
     }
+    runtimeStage(c, "pipeline.stop.join.begin");
     producer.request_stop();
     notifyProducer();
     producer.join();
+    runtimeStage(c, "pipeline.stop.join.end");
     clip.restore();
     if (active >= 0) {
         retire(active);
@@ -2704,10 +3041,12 @@ static void renderChihayaPipeline(std::stop_token stop, Host &host, HWND hwnd, D
     drain();
     ctx->ClearState();
     ctx->Flush();
+    runtimeStage(c, "pipeline.body_exit");
 }
 
 // 新模型独享捕获、输出槽、CUDA 上下文和调度，不进入已锁定模型的计算与调优。
 static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid, Config &c) {
+    runtimeStage(c, "render.enter", {{"source_hwnd", uintptr_t(hwnd)}, {"source_pid", pid}});
     if (c.implementationStandard != 2147483647 || c.hdr || !c.fg || c.captureOnly || c.fsr3() || c.frayxel) {
         throw std::runtime_error("engine.rtPending");
     }
@@ -2715,7 +3054,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         throw std::runtime_error("engine.rtResources");
     }
     com_ptr<IDXGIFactory2> factory;
+    runtimeStage(c, "render.factory.begin");
     check(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
+    runtimeStage(c, "render.factory.end");
     auto monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
     com_ptr<IDXGIAdapter1> adapter;
     com_ptr<IDXGIOutput1> desktop;
@@ -2780,14 +3121,18 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     }
     com_ptr<ID3D11Device> d;
     com_ptr<ID3D11DeviceContext> ctx;
+    runtimeStage(c, "render.device.begin");
     check(D3D11CreateDevice(adapter.get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         nullptr, 0, D3D11_SDK_VERSION, d.put(), nullptr, ctx.put()));
+    runtimeStage(c, "render.device.end");
     Capture cap;
+    runtimeStage(c, "render.capture_open.begin");
     if (c.dxgi) {
         openDesktop(cap, hwnd, d.get(), desktop.get(), c);
     } else {
         openWgc(cap, hwnd, d.get(), c);
     }
+    runtimeStage(c, "render.capture_open.end", {{"width", cap.src.w}, {"height", cap.src.h}});
     auto w = cap.src.w, h = cap.src.h;
     auto q = rtConfig(c, w, h, gpu.AdapterLuid);
     c.rtPipeline = rtSelectedPipeline(q, c.rtPipelineRequested);
@@ -2813,7 +3158,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         std::lock_guard lock(host.mutex);
         host.surface = surface;
     }
+    runtimeStage(c, "render.surface.published");
     HWND output{};
+    runtimeStage(c, "render.surface_hwnd.wait");
     while (!(output = surface->hwnd.load())) {
         if (stop.stop_requested() || surface->closed) {
             return;
@@ -2823,6 +3170,8 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         }
         Sleep(1);
     }
+    runtimeStage(c, "render.surface_hwnd.ready", {{"hwnd", uintptr_t(output)},
+        {"thread", GetWindowThreadProcessId(output, nullptr)}});
     RECT bounds{};
     GetClientRect(output, &bounds);
     int ow = w * q.scale, oh = h * q.scale;
@@ -2861,6 +3210,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
     int renderer = 0;
+    runtimeStage(c, "render.renderer.begin");
     if (c.renderer == "dx11") {
         renderer = 1;
         check(factory->CreateSwapChainForHwnd(d.get(), output, &desc, nullptr, nullptr, chain.put()));
@@ -2890,6 +3240,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     if (!renderer) {
         throw std::runtime_error("engine.rtPending");
     }
+    runtimeStage(c, "render.renderer.end");
     if (renderer != 4 && !c.rtPipeline) {
         for (int i = 0; i < 4; ++i) {
             outputs[i] = image(d.get(), ow, oh, true);
@@ -2906,7 +3257,9 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
     RtSession session;
     int count = c.factor;
     if (!c.rtPipeline) {
+        runtimeStage(c, "render.session.begin");
         session.create(q);
+        runtimeStage(c, "render.session.end");
         count = chihayaCudaOutputCount(session.value);
     }
     if (count != c.factor || count < 2 || count > 4) {
@@ -2933,14 +3286,17 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             *dx12, chain.get(), desc, overlay, surface, output, monitor, bounds);
     }
     RtPointerWorker clip(stop, host, hwnd, output, c, overlay, ow, oh);
+    runtimeStage(c, "render.pointer_started");
     auto timer = frameTimer();
     bool have = false, paused = false;
+    bool firstReceive = true, firstReceived = false, firstPresented = false;
     int frames = 0, generated = 0, skipped = 0;
     uint64_t sequence = 0;
     double last = 0, resumeAfter = 0, started = milliseconds();
     double statsAt = started - 250;
     std::deque<double> intervals;
     ChihayaPresentTimes presentTimes;
+    RtDeliveryStats delivery;
     int expired = 0;
     RECT client{};
     GetClientRect(hwnd, &client);
@@ -2966,6 +3322,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                     have = false;
                     intervals.clear();
                     presentTimes = {};
+                    delivery = {};
                 }
             } catch (const std::exception &e) {
                 std::lock_guard lock(host.mutex);
@@ -2984,6 +3341,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
                 chihayaCudaReset(session.value);
                 intervals.clear();
                 presentTimes = {};
+                delivery = {};
                 publish(host, {{"state", "paused"}, {"frames", frames}, {"plus_optimizations", c.plusOptimizations},
                     {"requested_chihaya_pipeline", c.rtPipelineRequested}, {"chihaya_pipeline", c.rtPipeline},
                     {"pipeline_automatic_selection", c.rtPipelineRequested == -1}});
@@ -3016,8 +3374,16 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         if (!EqualRect(&client, &current)) {
             throw std::runtime_error("engine.resize");
         }
+        if (firstReceive) {
+            runtimeStage(c, "render.first_receive.begin");
+            firstReceive = false;
+        }
         if (!next(cap, hwnd, ctx.get(), skipped, timer.get()) || cap.pts < resumeAfter) {
             continue;
+        }
+        if (!firstReceived) {
+            runtimeStage(c, "render.first_receive.end", {{"pts_ms", cap.pts}});
+            firstReceived = true;
         }
         double received = milliseconds();
         double dt = 0;
@@ -3054,19 +3420,32 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         std::string error;
         double begin = milliseconds();
         // 连续组的左端就是上一组的右端。断流后只消费末槽，避免无效插帧再次拖过配对时限。
+        if (sequence == 0) {
+            runtimeStage(c, "render.first_process.begin");
+        }
         if (!chihayaCudaProcess(session.value, input, images, count, sequence, !pair, sync, error, !pair)) {
             throw std::runtime_error("Chihaya CUDA " + error);
+        }
+        if (sequence == 0) {
+            runtimeStage(c, "render.first_process.end");
         }
         double ready = milliseconds();
         double cudaWall = ready - begin;
         double pacing = 0;
         double presentEnter = 0, presentReturn = 0;
         auto submitPresent = [&](int slot) {
+            if (!firstPresented) {
+                runtimeStage(c, "render.first_present.begin");
+            }
 #ifdef CHI_VULKAN
             if (vk) {
                 presentEnter = milliseconds();
                 vk->present(slot);
                 presentReturn = milliseconds();
+                if (!firstPresented) {
+                    runtimeStage(c, "render.first_present.end");
+                    firstPresented = true;
+                }
                 return;
             }
 #endif
@@ -3085,6 +3464,10 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
             presentEnter = milliseconds();
             check(chain->Present(UINT(!c.nosync && !c.vrr), flags), "engine.surface");
             presentReturn = milliseconds();
+            if (!firstPresented) {
+                runtimeStage(c, "render.first_present.end");
+                firstPresented = true;
+            }
         };
         double period = chihayaPeriod(intervals);
         double step = period / count;
@@ -3272,6 +3655,7 @@ static void renderChihaya(std::stop_token stop, Host &host, HWND hwnd, DWORD pid
         report["present_intervals"] = presentTimes.stats();
         report["present_step_ms"] = step;
         report["expired_phases"] = expired;
+        delivery.record(report, count, pair, phaseDiagnostics, selectionReason);
         report["presentation_schedule"] = {{"ready_qpc_ms", ready}, {"deadline_qpc_ms", deadline},
             {"ready_budget_ms", deadline - ready}, {"step_ms", step},
             {"post_group_wait_budget_ms", selectionBudget},

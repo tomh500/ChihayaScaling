@@ -31,6 +31,7 @@ struct ClipGuard {
     RECT old{}, applied{};
     bool active = false, hidden = false, initialized = false;
     bool managed = false;
+    bool ownerless = false;
     HWND layer{};
     void confine(const RECT &);
     void updateLossless(HWND, DWORD, bool);

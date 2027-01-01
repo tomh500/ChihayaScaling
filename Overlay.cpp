@@ -465,8 +465,13 @@ void ClipGuard::showPointer(HWND output, const Config &c, Overlay &o, int w, int
         suspend();
     };
     if (!layer) {
+        HWND owner = output;
+        if (ownerless) {
+            owner = nullptr;
+        }
+        // 独立指针线程不能让置顶同步等待正在停止渲染的 UI owner。
         layer = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                                L"Static", L"ChihayaScaling Pointer", WS_POPUP, 0, 0, 1, 1, output, nullptr,
+                                L"Static", L"ChihayaScaling Pointer", WS_POPUP, 0, 0, 1, 1, owner, nullptr,
                                 GetModuleHandleW(nullptr), nullptr);
         if (!layer) {
             if (releaseOnFailure) {
