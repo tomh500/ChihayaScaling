@@ -324,7 +324,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
         return ui::Color{channel(a.red, b.red), channel(a.green, b.green), channel(a.blue, b.blue)};
     };
     auto style = [&](ui::Button &b, bool primary = false) {
-        int buttonStandard = implementationStandard;
+        int buttonStandard = executionImplementationStandard(implementationStandard);
         if ((buttonStandard == 103 || buttonStandard == 2147483647) && !annotateJapanese) {
             ui::modern::Theme theme;
             theme.surface = surface;
@@ -3220,7 +3220,7 @@ static int mainWindow(bool smoke, DWORD probePid = 0, bool startup = false) {
                 if (path.empty()) {
                     return;
                 }
-                listProfiles(restoreProfiles(dir, wide(path), implementationStandard));
+                listProfiles(restoreProfiles(dir, wide(path), executionImplementationStandard(implementationStandard)));
                 load();
             } else if (op == "copy" || op == "rename" || op == "create") {
                 auto dest = gamePath(dir, wide(profileName.text()), false);
