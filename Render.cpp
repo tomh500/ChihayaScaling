@@ -3747,7 +3747,7 @@ int chihayaInteropProbe(const Json &request) {
             throw std::runtime_error("Chihaya probe dimensions or iteration count");
         }
         Config c(Json{{"fg", false}, {"filter", 1}});
-        c.implementationStandard = request.value("standard", 2147483647);
+        c.implementationStandard = executionImplementationStandard(request.value("standard", 2147483647));
         c.model = model;
         c.factor = request.value("factor", 2);
         c.rtUpscale = request.value("scale", 1);

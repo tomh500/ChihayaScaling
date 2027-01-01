@@ -115,6 +115,7 @@ Json settings(const Json &profile) {
 }
 
 Json preset(Json s, int index, int standard) {
+    standard = executionImplementationStandard(standard);
     s["CustomPreset"] = false;
     // Only overwrite fields reset by Appearance.LoadPreset.
     for (auto key : {"Full",         "SuperResolutionEnabled",
@@ -163,6 +164,7 @@ Json preset(Json s, int index, int standard) {
 }
 
 Json request(const Json &profile, int standard) {
+    standard = executionImplementationStandard(standard);
     auto s = settings(profile);
     auto releaseRt = [&] {
         if (s["FrameEngine"] == 5) {
@@ -572,6 +574,7 @@ void saveProfile(const fs::path &path, const Json &profile) {
 }
 
 Json standardSettings(const Json& profile, int standard) {
+    standard = executionImplementationStandard(standard);
     Json s = settings(profile);
     auto legacyRt = [&] {
         if (s["FrameEngine"] == 5) {
@@ -661,6 +664,13 @@ int defaultImplementationStandard() {
     return defaultStandard;
 }
 
+int executionImplementationStandard(int standard) {
+    if (standard == 104) {
+        return 2147483647;
+    }
+    return standard;
+}
+
 int readImplementationStandard(const Json& value, int fallback) {
     if (value.is_number_integer()) {
         if (value == 100) {
@@ -671,10 +681,11 @@ int readImplementationStandard(const Json& value, int fallback) {
             return 102;
         } else if (value == 103) {
             return 103;
+        } else if (value == 104) {
+            return 104;
         } else if (value == 2147483647) {
             return 2147483647;
         }
-        // 下一正式标准发布前不启用：else if (value == 104) { return 104; }
     }
     return fallback;
 }
@@ -752,6 +763,7 @@ static bool chihayaPipelineModel(std::string_view model, std::string_view graph,
 bool chihayaDx12PipelineResources(int standard, bool plus, std::string_view model,
     std::string_view graph, int factor, int scale, std::string_view srWeights,
     int convolution, int srFusion) {
+    standard = executionImplementationStandard(standard);
     if (standard != 2147483647) {
         return false;
     }
@@ -798,6 +810,7 @@ Config::Config(const Json &j) {
         implementationStandard = readImplementationStandard(j.at("implementation_standard"), -1);
         require(implementationStandard >= 0);
     }
+    implementationStandard = executionImplementationStandard(implementationStandard);
     if (j.contains("crop") && validRect(j.at("crop")) && j.at("crop") != Json{0, 0, 10000, 10000}) {
         crop = j.at("crop");
     }

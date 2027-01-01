@@ -29,6 +29,7 @@ void titleTheme(ui::Window&,bool dark);
 void styleToggleParent(ui::Window&,bool&);
 void replaceLabels(ui::ComboBox&, const ui::WidgetOptions&);
 void centerDialog(ui::Window& owner, ui::Window& shade, ui::Window& dialog);
+void focusCancelShortcut(ui::Window &win, ui::Window &form, ui::Button &start, bool enable);
 void hudShortcuts(ui::Window&, ui::Window&, ui::Button&, ui::Button&);
 void animate(ui::Widget&);
 struct Transition {
@@ -47,13 +48,17 @@ void showAppIcon(ui::Window&, bool visible, int x, int y, int size, bool dark);
 bool showBadge(ui::Window&, bool visible, int layout, int offset, bool dark,std::function<void()>&);
 bool showComparison(ui::Window&,int x,int y,int width,int height,int chart = 0);
 void openFluxLink(ui::Window&);
-bool firstInstance();
+bool firstInstance(ui::Window&);
+bool startupToTray();
+bool setStartupToTray(bool enabled);
 struct Tray {
     HWND owner{};
+    HWND restoreTarget{};
     std::function<void()> close,quit;
     void attach(ui::Window&);
     bool hide();
     void restore();
+    void restoreTo(ui::Window*);
     ~Tray();
 };
 bool openLicense(ui::Window&);

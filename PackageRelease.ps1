@@ -24,7 +24,7 @@ function Ask([string]$Text, [string]$Default) {
 
 function FileVersion([string]$Path) {
     $value = (Get-Item -LiteralPath $Path).VersionInfo.ProductVersion
-    if ($value -match '^(?:Release )?(\d+\.\d+\.\d+)(?:\.0)?$') {
+    if ($value -match '^(?:Release )?(\d+\.\d+\.\d+(?:-last)?)(?:\.0)?$') {
         return $Matches[1]
     }
     return ''
@@ -111,10 +111,11 @@ if (!$builtVersion) {
 if (!$Version) {
     $Version = Ask 'Release version' $builtVersion
 }
-if ($Version -notmatch '^\d+\.\d+\.\d+$' -or $Version -ne $builtVersion) {
+if (($Version -notmatch '^\d+\.\d+\.\d+$' -and $Version -ne '0.1.4-last') -or $Version -ne $builtVersion) {
     throw "Version must match the built executable: $builtVersion"
 }
-foreach ($part in $Version.Split('.')) {
+$numericVersion = $Version -replace '-last$', ''
+foreach ($part in $numericVersion.Split('.')) {
     if ([long]$part -gt 65535) {
         throw 'MSIX version components must not exceed 65535.'
     }
@@ -144,7 +145,14 @@ if ([version]$StoreVersion -le $highestStoreVersion) {
 }
 $standards = & $exe --standards | ConvertFrom-Json
 $selected = @($standards.standards | Where-Object { $_.release -eq $Version -and $_.available })
-if ($LASTEXITCODE -ne 0 -or $selected.Count -ne 1 -or $standards.default -ne $selected[0].id) {
+$expectedStandard = $null
+if ($selected.Count -eq 1) {
+    $expectedStandard = $selected[0].id
+}
+if ($Version -eq '0.1.4-last') {
+    $expectedStandard = $standards.latest_release
+}
+if ($LASTEXITCODE -ne 0 -or $selected.Count -ne 1 -or $standards.default -ne $expectedStandard) {
     throw "The default standard must match the selected Release $Version."
 }
 

@@ -25,6 +25,8 @@ int cudnnBuildVersion = CHI_CUDNN_BUILD_VERSION;
 int cudnnBuildVersion = 0;
 #endif
 int draftStandard = 2147483647;
+int draftFocusSeconds = 3;
+int releaseFocusSeconds = 5;
 #ifdef _DEBUG
 bool debugBuild = true;
 #else

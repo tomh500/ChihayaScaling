@@ -144,14 +144,81 @@ DWORD setGpuPriority(int level) {
 static constexpr wchar_t instanceKey[] = L"ChihayaScaling.Main.72eb8469";
 static constexpr UINT trayEvent = WM_APP + 431, wakeEvent = WM_APP + 432;
 static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-bool firstInstance() {
+static std::wstring startupCommand() {
+    auto exe = program(GetCurrentProcessId());
+    if (exe.empty()) {
+        return {};
+    }
+    return L"\"" + exe.wstring() + L"\" --startup-tray";
+}
+bool startupToTray() {
+    auto command = startupCommand();
+    if (command.empty()) {
+        return false;
+    }
+    std::wstring saved(32768, L'\0');
+    DWORD bytes = DWORD(saved.size() * sizeof(wchar_t));
+    auto result = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                              L"ChihayaScaling", RRF_RT_REG_SZ, nullptr, saved.data(), &bytes);
+    if (result != ERROR_SUCCESS || bytes < sizeof(wchar_t)) {
+        return false;
+    }
+    saved.resize(bytes / sizeof(wchar_t) - 1);
+    return saved == command;
+}
+bool setStartupToTray(bool enabled) {
+    HKEY key{};
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, nullptr,
+                        0, KEY_SET_VALUE | KEY_QUERY_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) {
+        return false;
+    }
+    LSTATUS result = ERROR_INVALID_DATA;
+    if (enabled) {
+        auto command = startupCommand();
+        if (!command.empty()) {
+            result = RegSetValueExW(key, L"ChihayaScaling", 0, REG_SZ,
+                                   reinterpret_cast<const BYTE *>(command.c_str()),
+                                   DWORD((command.size() + 1) * sizeof(wchar_t)));
+        }
+    } else {
+        std::wstring saved(32768, L'\0');
+        DWORD bytes = DWORD(saved.size() * sizeof(wchar_t));
+        result = RegGetValueW(key, nullptr, L"ChihayaScaling", RRF_RT_REG_SZ, nullptr, saved.data(), &bytes);
+        if (result == ERROR_SUCCESS && bytes >= sizeof(wchar_t)) {
+            saved.resize(bytes / sizeof(wchar_t) - 1);
+            if (saved == startupCommand()) {
+                result = RegDeleteValueW(key, L"ChihayaScaling");
+            } else {
+                // 同名值可能属于另一安装目录，关闭当前副本的开关不能删除它。
+                result = ERROR_INVALID_DATA;
+            }
+        }
+        if (result == ERROR_FILE_NOT_FOUND) {
+            result = ERROR_SUCCESS;
+        }
+    }
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS;
+}
+bool firstInstance(ui::Window &win) {
+    static winrt::handle mutex;
+    if (mutex) {
+        if (!SetPropW(handle(win), instanceKey, HANDLE(1))) {
+            throw std::runtime_error("Instance");
+        }
+        return true;
+    }
     auto raw = CreateMutexW(nullptr, FALSE, L"Local\\ChihayaScaling.Main.72eb8469");
     auto error = GetLastError();
-    static winrt::handle mutex(raw);
-    if (!mutex) {
+    winrt::handle candidate(raw);
+    if (!candidate) {
         throw std::runtime_error("CreateMutex");
     }
     if (error != ERROR_ALREADY_EXISTS) {
+        if (!SetPropW(handle(win), instanceKey, HANDLE(1))) {
+            throw std::runtime_error("Instance");
+        }
+        mutex = std::move(candidate);
         return true;
     }
     HWND main{};
@@ -195,6 +262,11 @@ bool Tray::hide() {
     return true;
 }
 void Tray::restore() {
+    if (restoreTarget) {
+        ShowWindow(restoreTarget, SW_SHOW);
+        SetForegroundWindow(GetLastActivePopup(restoreTarget));
+        return;
+    }
     notify(owner, NIM_DELETE);
     int mode = SW_SHOW;
     if (IsIconic(owner)) {
@@ -202,6 +274,12 @@ void Tray::restore() {
     }
     ShowWindow(owner, mode);
     SetForegroundWindow(GetLastActivePopup(owner));
+}
+void Tray::restoreTo(ui::Window *win) {
+    restoreTarget = nullptr;
+    if (win) {
+        restoreTarget = handle(*win);
+    }
 }
 static LRESULT CALLBACK trayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
     auto &tray = *reinterpret_cast<Tray *>(data);
@@ -244,7 +322,7 @@ static LRESULT CALLBACK trayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PT
 }
 void Tray::attach(ui::Window &win) {
     owner = handle(win);
-    if (!SetWindowSubclass(owner, trayProc, 87, DWORD_PTR(this)) || !SetPropW(owner, instanceKey, HANDLE(1))) {
+    if (!SetWindowSubclass(owner, trayProc, 87, DWORD_PTR(this))) {
         throw std::runtime_error("Tray");
     }
 }
@@ -939,6 +1017,36 @@ static LRESULT CALLBACK formProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_P
     }
     return result;
 }
+// NinaUI 的子控件不会向窗口转发按键，只在选窗期间接收本窗口的 Esc。
+static LRESULT CALLBACK focusCancelProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(h, focusCancelProc, id);
+    }
+    if (msg == WM_KEYDOWN && w == VK_ESCAPE && !(l & (1L << 30))) {
+        HWND start = reinterpret_cast<HWND>(data);
+        if (IsWindowEnabled(start) && IsWindowEnabled(GetAncestor(h, GA_ROOT))) {
+            SendMessageW(start, BM_CLICK, 0, 0);
+            return 0;
+        }
+    }
+    return DefSubclassProc(h, msg, w, l);
+}
+void focusCancelShortcut(ui::Window &win, ui::Window &form, ui::Button &start, bool enable) {
+    auto set = [&](HWND h) {
+        if (enable) {
+            SetWindowSubclass(h, focusCancelProc, 1, DWORD_PTR(ui::native::handle(start)));
+        } else {
+            RemoveWindowSubclass(h, focusCancelProc, 1);
+        }
+    };
+    for (auto root : {handle(win), handle(form)}) {
+        set(root);
+        for (auto child = GetWindow(root, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+            set(child);
+        }
+    }
+}
+
 // NinaUI key events do not bubble from focused child controls. Keep these
 // accelerators local to the visible HUD tools and leave text editing alone.
 static LRESULT CALLBACK hudKeyProc(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
@@ -1069,7 +1177,7 @@ void resizeMain(ui::Window &parent, ui::Window &form, ui::Button &settings) {
 }
 void setDraftUi(ui::Window &form, int standard) {
     HWND hwnd = handle(form);
-    if (standard == 2147483647) {
+    if (executionImplementationStandard(standard) == 2147483647) {
         SetPropW(hwnd, L"ChihayaDraftUi", reinterpret_cast<HANDLE>(1));
     } else {
         RemovePropW(hwnd, L"ChihayaDraftUi");
@@ -1458,7 +1566,7 @@ static LRESULT CALLBACK outputPointer(HWND h, UINT msg, WPARAM wp, LPARAM lp, UI
         }
         auto [x, y, w, height] = s.crop;
         float k = fitScale(float(out.right), float(out.bottom), float(w), float(height), s.ratio);
-        if (s.presentationStandard == 2147483647) {
+        if (executionImplementationStandard(s.presentationStandard) == 2147483647) {
             // 捕获坐标仍用原裁剪，倍率上限按神经超分后的图像计算。
             k = fitScale(float(out.right), float(out.bottom), float(w * s.presentationScale),
                 float(height * s.presentationScale), s.ratio) * s.presentationScale;
@@ -1858,7 +1966,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
     clear();
     RemoveWindowSubclass(hwnd, hotkeyProc, 1);
     bool autoGrab = false;
-    if (standard == 2147483647) {
+    if (executionImplementationStandard(standard) == 2147483647) {
         autoGrab = s.value("AutoGrabEnabled", false);
     }
     if (s.at("ToggleEnabled") != true && s.at("PauseEnabled") != true && s.at("OsdEnabled") != true && !autoGrab) {
@@ -1879,7 +1987,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
         }
         auto text = s.at(std::string(prefix) + "Key").get<std::string>();
         auto input = text;
-        if (standard == 2147483647) {
+        if (executionImplementationStandard(standard) == 2147483647) {
             // 上游会裁掉每个组合片段两端的空白字符。
             for (char &c : input) {
                 if (c == '\t' || c == '\r' || c == '\n' || c == '\v' || c == '\f') {
@@ -1889,7 +1997,7 @@ std::string bindKeys(ui::Window &win, Hotkeys &keys, const Json &s, int standard
         }
         auto [mods, key] = parseKey(input);
         bool duplicate = false;
-        if (standard == 2147483647 && key) {
+        if (executionImplementationStandard(standard) == 2147483647 && key) {
             duplicate = !combinations.emplace(mods, key).second;
         }
         if (!key || duplicate || !RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, key)) {
