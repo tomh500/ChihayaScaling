@@ -21,6 +21,7 @@ void publish(Host& host, Json s) {
         s["switch_error"] = host.switchError;
     }
     s["implementation_standard"] = host.implementationStandard;
+    s["execution_implementation_standard"] = executionImplementationStandard(host.implementationStandard);
     host.state = std::move(s);
 }
 
@@ -144,7 +145,7 @@ static uintptr_t galaxyWindowFlags(HWND hwnd, DWORD pid) {
 }
 
 static Config galaxyConfig(const Json& request, uintptr_t flags) {
-    if (!flags || startStandard(request) != 2147483647) {
+    if (!flags || executionImplementationStandard(startStandard(request)) != 2147483647) {
         return Config(request);
     }
     constexpr uintptr_t sr = 1, fg = 2, lowLatency = 4;
@@ -286,7 +287,7 @@ Json command(Host& host, const Json& r) {
             return captureSnapshot(hwnd, r.contains("dxgi") && r.at("dxgi") == true);
         }
         uintptr_t flags = 0;
-        if (startStandard(r) == 2147483647) {
+        if (executionImplementationStandard(startStandard(r)) == 2147483647) {
             flags = galaxyWindowFlags(hwnd, DWORD(pid));
         }
         Config cfg = galaxyConfig(r, flags);
@@ -318,7 +319,7 @@ Json command(Host& host, const Json& r) {
         {
             std::lock_guard lock(host.mutex);
             host.usingLossless = cfg.lossless();
-            host.implementationStandard = cfg.implementationStandard;
+            host.implementationStandard = startStandard(r);
             host.requestedPlus = cfg.plusOptimizations;
             host.switchError.clear();
             ++host.plusRevision;

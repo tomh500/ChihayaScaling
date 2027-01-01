@@ -240,7 +240,8 @@ void stillsSr(Plan &p, const fs::path &root) {
 }
 
 Plan prepare(const Json &q) {
-    check(q.at("standard") == 2147483647 && q.at("standard").is_number_integer(), "Latest only");
+    int standard = readImplementationStandard(q.at("standard"), -1);
+    check(executionImplementationStandard(standard) == 2147483647, "Latest only");
     Plan p;
     p.model = q.at("model");
     auto convolution = q.value("convolution", Json(0));

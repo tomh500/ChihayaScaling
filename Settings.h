@@ -7,6 +7,7 @@
 namespace chihaya {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+int executionImplementationStandard(int standard);
 inline bool isFsfg(std::string_view model) {
     return model == "fsfg-base" || model == "fsfg-lite" || model == "fsfg-pro";
 }
@@ -18,6 +19,7 @@ struct RtGrid {
     int w = 0, h = 0, stride = 0;
 };
 inline int rtScale(int standard, std::string_view model) {
+    standard = executionImplementationStandard(standard);
     if (standard != 2147483647) {
         return 0;
     }
