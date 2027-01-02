@@ -36,6 +36,7 @@ public:
     bool frayxelBalancedActive() const;
     double pairMs() const;
     double midMs() const;
+    double extraMs() const;
 #endif
     void present(const void* bgra, unsigned pitch, ScaleFilter filter, float strength=0.85f);
     void present(const void* bgra, unsigned pitch, bool linear) {

@@ -1155,6 +1155,9 @@ static void renderVulkan(std::stop_token stop, Host &host, HWND hwnd, DWORD pid,
                            {"smart", false},
                            {"monitor_hz", hz},
                            {"target_fps", target}};
+            if (factor>2 && vk.extraMs()>0) {
+                report["gpu_extra_ms"]=vk.extraMs();
+            }
             if (c.frayxel) {
                 report["generation"] = c.frayxelStats(w, h, vk.frayxelBytes(), vk.frayxelBalancedActive());
             } else if (c.fg) {
